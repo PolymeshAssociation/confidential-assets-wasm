@@ -37,8 +37,8 @@ pub fn scale_convert<T1: codec::Encode, T2: codec::Decode>(t1: &T1) -> T2 {
 /// Conver `JsValue` (String or `N` byte array) to `N` length array
 pub fn jsvalue_to_array<const N: usize>(value: &JsValue) -> Result<[u8; N], JsValue> {
     if let Some(js_str) = value.as_string() {
-        let off = if js_str.starts_with("0x") { 2 } else { 0 };
-        if (js_str.len() - off) != N * 2 {
+        let hex_str = polymesh_dart::strip_hex_prefix(&js_str);
+        if hex_str.len() != N * 2 {
             return Err(JsValue::from_str(&format!(
                 "Byte array must be {} bytes ({} hex characters)",
                 N,
@@ -46,7 +46,7 @@ pub fn jsvalue_to_array<const N: usize>(value: &JsValue) -> Result<[u8; N], JsVa
             )));
         }
         let mut array = [0u8; N];
-        hex::decode_to_slice(&js_str[off..], &mut array).map_err(|e| {
+        hex::decode_to_slice(hex_str, &mut array).map_err(|e| {
             JsValue::from_str(&format!(
                 "Failed to decode byte array from hex string: {}",
                 e
@@ -84,6 +84,17 @@ pub fn jsvalue_to_settlement_ref(value: &JsValue) -> Result<SettlementRef, JsVal
     Ok(SettlementRef(bytes))
 }
 
+/// Proof context for a bundle that `submitter` submits, or the empty context when `submitter` is
+/// `None`, `null` or `undefined`. `submitter` is a 32-byte account ID as a hex string or `Uint8Array`.
+pub fn submitter_context(submitter: Option<JsValue>) -> Result<Vec<u8>, JsValue> {
+    match submitter.filter(|v| !v.is_null_or_undefined()) {
+        Some(submitter) => Ok(polymesh_dart::non_relayer_batch_proof_context(
+            &jsvalue_to_array::<32>(&submitter)?,
+        )),
+        None => Ok(Vec::new()),
+    }
+}
+
 /// Convert `SettlementRef` to `JsValue` (hex string)
 pub fn settlement_ref_to_jsvalue(settlement_ref: &SettlementRef) -> JsValue {
     JsValue::from_str(&format!("0x{}", hex::encode(settlement_ref.0)))
@@ -100,11 +111,8 @@ pub fn block_hash_to_jsvalue(hash: Option<BlockHash>) -> JsValue {
 
 /// Decode a hex string (with optional "0x"/"0X" prefix) into bytes
 pub fn hex_to_bytes(hex_str: &str) -> Result<Vec<u8>, JsValue> {
-    let hex_str = hex_str
-        .strip_prefix("0x")
-        .or_else(|| hex_str.strip_prefix("0X"))
-        .unwrap_or(hex_str);
-    hex::decode(hex_str).map_err(|e| JsValue::from_str(&format!("Invalid hex string: {}", e)))
+    hex::decode(polymesh_dart::strip_hex_prefix(hex_str))
+        .map_err(|e| JsValue::from_str(&format!("Invalid hex string: {}", e)))
 }
 
 /// Convert JS string or byte array to `Vec<u8>`
@@ -137,16 +145,16 @@ pub fn bytes_to_jsvalue(bytes: &[u8]) -> JsValue {
 /// Convert `JsValue` to `Balance`
 ///
 /// Accepts:
-/// - JavaScript number (e.g., `1000`)
+/// - JavaScript number up to `Number.MAX_SAFE_INTEGER` (e.g., `1000`)
 /// - JavaScript BigInt (e.g., `1000n`)
 /// - Decimal string (e.g., `"1000"`)
 /// - Hex string with 0x prefix (e.g., `"0x3e8"`)
 pub fn jsvalue_to_balance(value: &JsValue) -> Result<Balance, JsValue> {
     // Try as number first
     if let Some(num) = value.as_f64() {
-        if num < 0.0 || num > u64::MAX as f64 || num.fract() != 0.0 {
+        if num < 0.0 || num > js_sys::Number::MAX_SAFE_INTEGER || num.fract() != 0.0 {
             return Err(JsValue::from_str(
-                "Balance number must be a non-negative integer within u64 range",
+                "Balance number must be a non-negative integer no greater than Number.MAX_SAFE_INTEGER. Use a BigInt for larger values",
             ));
         }
         return Ok(num as u64);
@@ -155,9 +163,6 @@ pub fn jsvalue_to_balance(value: &JsValue) -> Result<Balance, JsValue> {
     // Try as BigInt
     if let Ok(bigint) = js_sys::BigInt::new(value) {
         let bigint_str = format!("{}", bigint);
-
-        log::info!("Convert JS BigInt to string: '{bigint_str}'");
-
         return bigint_str
             .parse::<u64>()
             .map_err(|e| JsValue::from_str(&format!("BigInt out of range for u64: {}", e)));
@@ -184,17 +189,31 @@ pub fn jsvalue_to_balance(value: &JsValue) -> Result<Balance, JsValue> {
     ))
 }
 
-/// Convert `Balance` to `JsValue`
+/// Convert `Balance` to `JsValue`. Returns a number up to `Number.MAX_SAFE_INTEGER` and a `BigInt`
+/// above it.
 pub fn balance_to_jsvalue(balance: Balance) -> JsValue {
-    JsValue::from_f64(balance as f64)
+    if balance <= js_sys::Number::MAX_SAFE_INTEGER as u64 {
+        JsValue::from_f64(balance as f64)
+    } else {
+        js_sys::BigInt::from(balance).into()
+    }
 }
 
-/// Initialize the WASM module. This should be called once when loading the module.
-/// It sets up panic hooks for better error messages in the browser console.
+/// Initialize the WASM module: sets up the console logger and the panic hook for better
+/// error messages in the browser console.
+///
+/// It runs automatically when the module loads (`#[wasm_bindgen(start)]`) and is also
+/// exported, so callers may call it again. It is idempotent: later calls do nothing.
+/// Without this guard a second call re-registered the global logger, and `wasm_logger`
+/// reported "attempted to set a logger after the logging system was already initialized"
+/// with `console.error`.
 #[wasm_bindgen(start)]
 pub fn init() {
-    wasm_logger::init(wasm_logger::Config::default());
-    utils::set_panic_hook();
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        wasm_logger::init(wasm_logger::Config::default());
+        utils::set_panic_hook();
+    });
 }
 
 /// Get the version of the polymesh-dart-wasm library

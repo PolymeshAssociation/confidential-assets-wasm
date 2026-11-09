@@ -1,4 +1,4 @@
-use codec::{Decode, Encode};
+use codec::{Decode, DecodeAll, Encode};
 use polymesh_dart::{
     curve_tree::get_account_curve_tree_parameters,
     AccountAssetRegistrationProof as NativeAccountAssetRegistrationProof,
@@ -6,7 +6,7 @@ use polymesh_dart::{
     AccountPublicKeys as NativeAccountPublicKeys,
     AccountRegistrationProof as NativeAccountRegistrationProof, AssetId,
     EncryptionKeyPair as NativeEncryptionKeyPair, EncryptionPublicKey as NativeEncryptionPublicKey,
-    LegId, LegRef, LegRole, LegRoleKind, MasterSeed as NativeMasterSeed,
+    LegId, LegRef, LegRole, MasterSeed as NativeMasterSeed,
     MediatorAffirmationProof as NativeMediatorAffirmationProof,
 };
 use rand::RngCore as _;
@@ -18,7 +18,7 @@ use wasm_bindgen::prelude::*;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{
-    jsvalue_to_balance, jsvalue_to_identity_id, jsvalue_to_settlement_ref,
+    account::checked_leg_amount, jsvalue_to_identity_id, jsvalue_to_settlement_ref,
     AccountAssetRegistration, AccountAssetState, MediatorAffirmationProof, SettlementLegEncrypted,
 };
 
@@ -33,19 +33,24 @@ impl MasterSeed {
     /// Creates a new MasterSeed from a hexadecimal seed string.
     ///
     /// # Arguments
-    /// * `seed` - A seed phrase or "0x"-prefixed hexadecimal string used to derive the master seed.
+    /// * `seed` - A "0x"- or "0X"-prefixed hexadecimal string, or else a string whose raw bytes are used.
+    ///   Must decode to at least 32 bytes.
     ///
     /// # Returns
     /// A new `MasterSeed` object containing the generated seed.
     ///
+    /// # Errors
+    /// * Throws an error if the hex is invalid or the seed is shorter than 32 bytes.
+    ///
     /// # Example
     /// ```javascript
-    /// const masterSeed = new MasterSeed("my-secure-seed-phrase");
+    /// const masterSeed = new MasterSeed("0x" + generateRandomSeed());
     /// ```
     #[wasm_bindgen(constructor)]
     pub fn new(seed: &str) -> Result<MasterSeed, JsValue> {
         Ok(MasterSeed {
-            inner: NativeMasterSeed::from_seed(seed),
+            inner: NativeMasterSeed::from_seed(seed)
+                .map_err(|e| JsValue::from_str(&format!("Invalid master seed: {}", e)))?,
         })
     }
 
@@ -99,7 +104,7 @@ impl AccountKeys {
     /// Creates new account keys from a hexadecimal seed string.
     ///
     /// # Arguments
-    /// * `seed_hex` - A 32-byte hexadecimal string (64 hex characters), with or without "0x" prefix.
+    /// * `seed_hex` - A 32-byte hexadecimal string (64 hex characters), with or without a "0x"/"0X" prefix.
     ///
     /// # Returns
     /// A new `AccountKeys` object containing the generated secret keys.
@@ -115,8 +120,7 @@ impl AccountKeys {
     /// ```
     #[wasm_bindgen(constructor)]
     pub fn new(seed_hex: &str) -> Result<AccountKeys, JsValue> {
-        let seed_hex = seed_hex.strip_prefix("0x").unwrap_or(seed_hex);
-        let seed_bytes = hex::decode(seed_hex)
+        let seed_bytes = hex::decode(polymesh_dart::strip_hex_prefix(seed_hex))
             .map_err(|e| JsValue::from_str(&format!("Invalid hex seed: {}", e)))?;
 
         if seed_bytes.len() != 32 {
@@ -289,6 +293,7 @@ impl AccountKeys {
             0,
             &did.0[..],
             &params,
+            None,
         )
         .map_err(|e| {
             JsValue::from_str(&format!(
@@ -311,6 +316,9 @@ impl AccountKeys {
     /// * `accept` - Boolean indicating whether to accept (true) or reject (false) the leg.
     /// * `asset_id` - The asset ID of the settlement leg.
     /// * `amount` - The expected amount (can be null/undefined to skip check).
+    /// * `submitter` - Optional account ID of the signer that submits the proof inside an
+    ///   `InstantSettlementProof`, as 32 bytes (hex string or `Uint8Array`, e.g.
+    ///   `PolymeshSigner.accountIdBytes()`). Omit it for a standalone transaction.
     ///
     /// # Returns
     /// A `MediatorAffirmationProof` that can be submitted to the blockchain.
@@ -328,51 +336,39 @@ impl AccountKeys {
         accept: bool,
         asset_id: AssetId,
         amount: JsValue,
+        submitter: Option<JsValue>,
     ) -> Result<MediatorAffirmationProof, JsValue> {
+        let ctx = crate::submitter_context(submitter)?;
         let settlement_ref = jsvalue_to_settlement_ref(&settlement_ref)?;
         let leg_ref = LegRef::new(settlement_ref, leg_id);
         let mut rng = rand::rngs::OsRng;
-        let leg_enc = &leg_enc.inner;
-
-        // Decrypt leg.
-        let (leg, leg_role) = leg_enc
-            .try_decrypt_with_key(&self.inner.enc, None, None)
-            .map_err(|e| JsValue::from_str(&format!("Failed to decrypt settlement leg: {}", e)))?;
-
-        // Verify asset id matches.
-        if leg.asset_id != asset_id {
-            return Err(JsValue::from_str("Settlement leg asset id does not match"));
-        }
-        // Verify amount matches if provided.
-        if !amount.is_null_or_undefined() {
-            let amount = jsvalue_to_balance(&amount)?;
-            if leg.amount != amount {
-                return Err(JsValue::from_str("Settlement leg amount does not match"));
-            }
-        }
-
-        // Only mediators can affirm/reject
-        let key_index = match leg_role {
-            LegRole {
-                kind: LegRoleKind::Mediator,
-                index: Some(idx),
-            } => idx,
-            _ => {
-                return Err(JsValue::from_str(
-                    "Only mediators can affirm or reject settlement legs",
-                ))
-            }
-        };
+        let (mediator_index, _) = leg_enc
+            .inner
+            .find_mediator(&self.inner.enc, &self.inner.acct.public)
+            .map_err(|e| JsValue::from_str(&format!("Failed to find mediator: {}", e)))?
+            .ok_or_else(|| {
+                JsValue::from_str("Only mediators can affirm or reject settlement legs")
+            })?;
+        let mediator_index = mediator_index as u8;
+        checked_leg_amount(
+            leg_enc,
+            LegRole::mediator(mediator_index),
+            self,
+            asset_id,
+            &amount,
+        )?;
 
         let med_enc = leg_enc
-            .mediator_encryption(key_index)
+            .inner
+            .mediator_encryption(mediator_index)
             .map_err(|e| JsValue::from_str(&format!("Failed to get mediator encryption: {}", e)))?;
-        let proof = NativeMediatorAffirmationProof::new(
+        let proof = NativeMediatorAffirmationProof::new_with_context(
             &mut rng,
             &leg_ref,
+            &ctx,
             &med_enc,
             &self.inner,
-            key_index,
+            mediator_index,
             accept,
         )
         .map_err(|e| {
@@ -383,6 +379,22 @@ impl AccountKeys {
         })?;
 
         Ok(MediatorAffirmationProof { inner: proof })
+    }
+
+    /// Checks that both secret keys are non-zero and match their public keys.
+    ///
+    /// # Errors
+    /// * Throws an error naming the inconsistent key pair.
+    ///
+    /// # Example
+    /// ```javascript
+    /// keys.checkConsistency();
+    /// ```
+    #[wasm_bindgen(js_name = checkConsistency)]
+    pub fn check_consistency(&self) -> Result<(), JsValue> {
+        self.inner
+            .check_consistency()
+            .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     /// Clears the secret keys from memory by zeroing them out.
@@ -564,12 +576,13 @@ impl AccountPublicKeys {
         if bytes_array.length() > 0 {
             let bytes_vec = bytes_array.to_vec();
             if !bytes_vec.is_empty() {
-                let native = NativeAccountPublicKeys::decode(&mut &bytes_vec[..]).map_err(|e| {
-                    JsValue::from_str(&format!(
-                        "Failed to decode account public keys from Uint8Array: {}",
-                        e
-                    ))
-                })?;
+                let native =
+                    NativeAccountPublicKeys::decode_all(&mut &bytes_vec[..]).map_err(|e| {
+                        JsValue::from_str(&format!(
+                            "Failed to decode account public keys from Uint8Array: {}",
+                            e
+                        ))
+                    })?;
                 return Ok(AccountPublicKeys::from_native(native));
             }
         }
@@ -614,7 +627,7 @@ impl AccountPublicKeys {
     /// ```
     #[wasm_bindgen(js_name = fromBytes)]
     pub fn from_bytes(bytes: &[u8]) -> Result<AccountPublicKeys, JsValue> {
-        let inner = NativeAccountPublicKeys::decode(&mut &bytes[..])
+        let inner = NativeAccountPublicKeys::decode_all(&mut &bytes[..])
             .map_err(|e| JsValue::from_str(&format!("Failed to decode public keys: {}", e)))?;
         Ok(AccountPublicKeys::from_native(inner))
     }
@@ -742,9 +755,9 @@ impl AccountPublicKey {
     /// const key2 = new AccountPublicKey(new Uint8Array(32));
     ///
     /// // From Polkadot.js Codec
-    /// const assetDetail = await api.query.confidentialAssets.dartAssetDetails(assetId);
-    /// const auditor = assetDetail.auditors[0]; // Auditor key from chain storage
-    /// const key4 = new AccountPublicKey(auditor); // Automatically calls toU8a()
+    /// const assetKeys = (await api.query.confidentialAssets.keys(assetId)).unwrap();
+    /// const mediator = [...assetKeys.mediators][0]; // Mediator key from chain storage
+    /// const key4 = new AccountPublicKey(mediator); // Automatically calls toU8a()
     /// ```
     #[wasm_bindgen(constructor)]
     pub fn new(js_value: JsValue) -> Result<AccountPublicKey, JsValue> {
@@ -765,7 +778,7 @@ impl AccountPublicKey {
         if bytes_array.length() > 0 {
             let bytes_vec = bytes_array.to_vec();
             if !bytes_vec.is_empty() {
-                return NativeAccountPublicKey::decode(&mut &bytes_vec[..])
+                return NativeAccountPublicKey::decode_all(&mut &bytes_vec[..])
                     .map(|key| AccountPublicKey { inner: key })
                     .map_err(|e| {
                         JsValue::from_str(&format!(
@@ -785,7 +798,7 @@ impl AccountPublicKey {
                     let bytes_array = js_sys::Uint8Array::new(&bytes_js);
                     if bytes_array.length() > 0 {
                         let bytes_vec = bytes_array.to_vec();
-                        return NativeAccountPublicKey::decode(&mut &bytes_vec[..])
+                        return NativeAccountPublicKey::decode_all(&mut &bytes_vec[..])
                             .map(|key| AccountPublicKey { inner: key })
                             .map_err(|e| {
                                 JsValue::from_str(&format!(
@@ -834,7 +847,7 @@ impl AccountPublicKey {
     /// ```
     #[wasm_bindgen(js_name = fromBytes)]
     pub fn from_bytes(bytes: &[u8]) -> Result<AccountPublicKey, JsValue> {
-        let inner = NativeAccountPublicKey::decode(&mut &bytes[..]).map_err(|e| {
+        let inner = NativeAccountPublicKey::decode_all(&mut &bytes[..]).map_err(|e| {
             JsValue::from_str(&format!("Failed to decode account public key: {}", e))
         })?;
         Ok(AccountPublicKey { inner })
@@ -898,7 +911,10 @@ impl AccountPublicKey {
 /// const encKey = new EncryptionPublicKey(uint8Array);
 ///
 /// // Use in AssetState
-/// const assetState = new AssetState(assetId, [mediatorEncKey], [auditorEncKey]);
+/// const assetState = new AssetState(assetId, {
+///     encKeys: [auditorEncKey.toJs(), mediatorEncKey.toJs()],
+///     mediators: [mediatorAccountKey.toJs()],
+/// });
 /// ```
 #[wasm_bindgen]
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -940,9 +956,9 @@ impl EncryptionPublicKey {
     /// const key2 = new EncryptionPublicKey(new Uint8Array(32));
     ///
     /// // From Polkadot.js Codec
-    /// const assetDetail = await api.query.confidentialAssets.dartAssetDetails(assetId);
-    /// const mediator = assetDetail.mediators[0]; // Mediator key from chain storage
-    /// const key4 = new EncryptionPublicKey(mediator); // Automatically calls toU8a()
+    /// const assetKeys = (await api.query.confidentialAssets.keys(assetId)).unwrap();
+    /// const encKey = [...assetKeys.encKeys][0]; // Auditor or mediator key from chain storage
+    /// const key4 = new EncryptionPublicKey(encKey); // Automatically calls toU8a()
     /// ```
     #[wasm_bindgen(constructor)]
     pub fn new(js_value: JsValue) -> Result<EncryptionPublicKey, JsValue> {
@@ -963,7 +979,7 @@ impl EncryptionPublicKey {
         if bytes_array.length() > 0 {
             let bytes_vec = bytes_array.to_vec();
             if !bytes_vec.is_empty() {
-                return NativeEncryptionPublicKey::decode(&mut &bytes_vec[..])
+                return NativeEncryptionPublicKey::decode_all(&mut &bytes_vec[..])
                     .map(|key| EncryptionPublicKey { inner: key })
                     .map_err(|e| {
                         JsValue::from_str(&format!(
@@ -983,7 +999,7 @@ impl EncryptionPublicKey {
                     let bytes_array = js_sys::Uint8Array::new(&bytes_js);
                     if bytes_array.length() > 0 {
                         let bytes_vec = bytes_array.to_vec();
-                        return NativeEncryptionPublicKey::decode(&mut &bytes_vec[..])
+                        return NativeEncryptionPublicKey::decode_all(&mut &bytes_vec[..])
                             .map(|key| EncryptionPublicKey { inner: key })
                             .map_err(|e| {
                                 JsValue::from_str(&format!(
@@ -1032,7 +1048,7 @@ impl EncryptionPublicKey {
     /// ```
     #[wasm_bindgen(js_name = fromBytes)]
     pub fn from_bytes(bytes: &[u8]) -> Result<EncryptionPublicKey, JsValue> {
-        let inner = NativeEncryptionPublicKey::decode(&mut &bytes[..]).map_err(|e| {
+        let inner = NativeEncryptionPublicKey::decode_all(&mut &bytes[..]).map_err(|e| {
             JsValue::from_str(&format!("Failed to decode encryption public key: {}", e))
         })?;
         Ok(EncryptionPublicKey { inner })

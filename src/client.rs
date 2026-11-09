@@ -4,8 +4,14 @@ use js_sys::Uint8Array;
 use codec::{Decode, Encode};
 use polymesh_api::{Api, ChainApi};
 use polymesh_api_client::{DefaultSigner, Signer};
+use std::collections::BTreeMap;
+
+use polymesh_dart::curve_tree::{
+    CompressedCurveTreeRoot, CurveTreeConfig, CurveTreeParameters, ValidateCurveTreeRoot,
+};
 use polymesh_dart::{
-    AssetId, AssetState as NativeAssetState, BlockNumber, LeafIndex, WrappedCanonical,
+    AssetId, AssetKeysLookup as NativeAssetKeysLookup, AssetState as NativeAssetState, BlockNumber,
+    LeafIndex, WrappedCanonical,
 };
 use wasm_bindgen::prelude::*;
 
@@ -13,7 +19,7 @@ use crate::curve_tree::{AccountLeafPathAndRoot, AssetLeafPathAndRoot, FeeAccount
 use crate::keys::AccountPublicKey;
 use crate::{
     identity_id_to_jsvalue, jsvalue_to_settlement_ref, scale_convert, AssetLeafPath, AssetState,
-    AssetTreeRoot, SettlementLegsEncrypted,
+    AssetTreeRoot, InstantSettlementProof, SettlementLegsEncrypted,
 };
 
 mod curve_tree;
@@ -56,6 +62,9 @@ pub use signer::*;
 pub struct PolymeshClient {
     pub(crate) api: Api,
     pub(crate) finalize: bool,
+    /// Held while an Alice transaction is submitted and until it is included, so concurrent
+    /// calls take sequential nonces.
+    pub(crate) alice_lock: futures_util::lock::Mutex<()>,
 }
 
 #[wasm_bindgen]
@@ -92,6 +101,7 @@ impl PolymeshClient {
         Ok(PolymeshClient {
             api,
             finalize: true,
+            alice_lock: futures_util::lock::Mutex::new(()),
         })
     }
 
@@ -230,11 +240,13 @@ impl PolymeshClient {
 
     /// Onboard a new signer (CDD + POLYX funding).
     ///
-    /// This is only supported on a development/test chains.
+    /// This is only supported on a development/test chains. Alice transactions from one client
+    /// run one after another. Alice transactions from other clients can still take the same nonce.
     #[wasm_bindgen(js_name = onboardSigner)]
     pub async fn onboard_signer(&self, new_signer: &PolymeshSigner) -> Result<(), JsValue> {
         let account_id = new_signer.signer.account();
         // Use `Alice` to onboard the new signer
+        let _alice_guard = self.alice_lock.lock().await;
         let mut alice = PolymeshSigner::alice(&self.api, self.finalize);
 
         alice
@@ -242,6 +254,49 @@ impl PolymeshClient {
             .await
             .map_err(|e| JsValue::from_str(&format!("Failed to onboard signer: {}", e)))?;
 
+        Ok(())
+    }
+
+    /// Give a signer's identity the default DART role claims (development/test chains only).
+    ///
+    /// The confidential-assets pallet requires asset creators, auditors and mediators to hold
+    /// `KnowYourCustomer(Custom("DART:<Role>"))` from a trusted issuer. `Alice` issues the claims,
+    /// which only works where Alice's identity is a trusted issuer, as on the development chain.
+    /// Elsewhere the transaction fails or the claims are ignored. On other chains the trusted
+    /// issuer calls `PolymeshSigner.addConfidentialRoleClaims`. If `requiredClaims(Mediator)` is
+    /// unset on chain, mediators are checked against `requiredClaims(Auditor)`, so they need the
+    /// `"Auditor"` claim. Alice transactions from one client run one after another. Alice
+    /// transactions from other clients can still take the same nonce.
+    ///
+    /// # Arguments
+    /// * `signer` - An onboarded signer whose identity receives the claims.
+    /// * `roles` - Any of `"AssetCreator"`, `"Auditor"` and `"Mediator"`.
+    ///
+    /// # Errors
+    /// * Throws if the signer has no identity, `roles` is empty, a role is unknown, or the
+    ///   transaction fails.
+    ///
+    /// # Example
+    /// ```javascript
+    /// await client.onboardSigner(issuer);
+    /// await client.onboardConfidentialRoles(issuer, ["AssetCreator"]);
+    /// ```
+    #[wasm_bindgen(js_name = onboardConfidentialRoles)]
+    pub async fn onboard_confidential_roles(
+        &self,
+        signer: &PolymeshSigner,
+        roles: Vec<String>,
+    ) -> Result<(), JsValue> {
+        let did = signer.get_did().await?.ok_or_else(|| {
+            JsValue::from_str("Signer has no identity. Call `onboardSigner` first.")
+        })?;
+        let scopes = signer::role_claim_scopes(&roles)?;
+        let _alice_guard = self.alice_lock.lock().await;
+        let mut alice = PolymeshSigner::alice(&self.api, self.finalize);
+        alice
+            .add_custom_kyc_claims(did, scopes)
+            .await
+            .map_err(|e| JsValue::from_str(&format!("Failed to add role claims: {}", e)))?;
         Ok(())
     }
 
@@ -340,12 +395,104 @@ impl PolymeshClient {
             .ok_or_else(|| {
                 JsValue::from_str(&format!("No DART asset found for Asset ID {}", asset_id))
             })?;
+        let frozen = self
+            .api
+            .query()
+            .confidential_assets()
+            .asset_frozen(asset_id)
+            .await
+            .map_err(|e| {
+                JsValue::from_str(&format!(
+                    "Failed to query frozen status for Asset ID {}: {}",
+                    asset_id, e
+                ))
+            })?
+            .is_some();
         Ok(AssetState {
             inner: NativeAssetState {
                 asset_id,
+                frozen,
                 keys: scale_convert(&keys),
             },
         })
+    }
+
+    /// Verifies the settlement proof and every leg affirmation of an instant settlement proof with
+    /// the submitter's context. Checks the leg references and mediator affirmations, verifies the
+    /// settlement proof against the asset tree and the sender and receiver affirmations against the
+    /// account tree. The tree roots of the proofs' root blocks and the keys of revealed assets are
+    /// read from the chain. Does not check settlement or nullifier reuse.
+    ///
+    /// # Arguments
+    /// * `proof` - The instant settlement proof.
+    /// * `submitter` - The account that will submit the proof, as 32 bytes (hex string or
+    ///   `Uint8Array`, e.g. `signer.accountIdBytes()`). `null` or `undefined` verifies with an empty
+    ///   context.
+    ///
+    /// # Errors
+    /// * Throws an error if a root or an asset cannot be read from the chain.
+    /// * Throws an error naming the first check the proof fails.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const proof = builder.build();
+    /// await client.verifyInstantSettlement(proof, issuer.accountIdBytes());
+    /// await issuer.executeInstantSettlement(proof);
+    /// ```
+    #[wasm_bindgen(js_name = verifyInstantSettlement)]
+    pub async fn verify_instant_settlement(
+        &self,
+        proof: &InstantSettlementProof,
+        submitter: Option<JsValue>,
+    ) -> Result<(), JsValue> {
+        let ctx = crate::submitter_context(submitter)?;
+        let proof = &proof.inner;
+        let query = self.api.query();
+
+        let mut asset_lookup = NativeAssetKeysLookup::new();
+        for asset_id in proof.settlement.revealed_asset_ids() {
+            asset_lookup.add(self.get_asset_state(asset_id).await?.inner);
+        }
+
+        let mut asset_roots = FetchedRoots::default();
+        let block = proof.settlement.root_block;
+        let root = query
+            .confidential_assets()
+            .asset_curve_tree_roots(block)
+            .await
+            .map_err(|e| JsValue::from_str(&format!("Failed to query asset tree root: {}", e)))?;
+        if let Some(root) = root {
+            asset_roots.roots.insert(block, scale_convert(&root));
+        }
+
+        let mut account_roots = FetchedRoots::default();
+        for leg in &proof.leg_affirmations {
+            for block in [leg.sender.root_block, leg.receiver.root_block] {
+                if account_roots.roots.contains_key(&block) {
+                    continue;
+                }
+                let root = query
+                    .confidential_assets()
+                    .account_curve_tree_roots(block)
+                    .await
+                    .map_err(|e| {
+                        JsValue::from_str(&format!("Failed to query account tree root: {}", e))
+                    })?;
+                if let Some(root) = root {
+                    account_roots.roots.insert(block, scale_convert(&root));
+                }
+            }
+        }
+
+        proof
+            .verify_with_context(
+                &ctx,
+                asset_roots,
+                account_roots,
+                &asset_lookup,
+                &mut rand::rngs::OsRng,
+            )
+            .map_err(|e| JsValue::from_str(&format!("Invalid instant settlement proof: {}", e)))
     }
 
     /// Get settlement encrypted legs.
@@ -1137,5 +1284,30 @@ impl AssetCurveTree {
                 JsValue::from_str(&format!("Failed to wrap asset leaf path: {}", e))
             })?,
         })
+    }
+}
+
+/// Curve tree roots read from the chain, by block number.
+struct FetchedRoots<const L: usize, const M: usize, C: CurveTreeConfig> {
+    roots: BTreeMap<BlockNumber, CompressedCurveTreeRoot<L, M, C>>,
+}
+
+impl<const L: usize, const M: usize, C: CurveTreeConfig> Default for FetchedRoots<L, M, C> {
+    fn default() -> Self {
+        Self {
+            roots: BTreeMap::new(),
+        }
+    }
+}
+
+impl<const L: usize, const M: usize, C: CurveTreeConfig> ValidateCurveTreeRoot<L, M, C>
+    for FetchedRoots<L, M, C>
+{
+    fn get_block_root(&self, block: BlockNumber) -> Option<CompressedCurveTreeRoot<L, M, C>> {
+        self.roots.get(&block).cloned()
+    }
+
+    fn params(&self) -> &CurveTreeParameters<C> {
+        C::parameters()
     }
 }

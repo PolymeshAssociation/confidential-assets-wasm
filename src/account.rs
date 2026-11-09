@@ -2,7 +2,9 @@ use codec::{Decode, Encode};
 use polymesh_dart::{
     AccountAssetRegistrationProof as NativeAccountAssetRegistrationProof,
     AccountAssetState as NativeAccountAssetState, AccountState as NativeAccountState,
-    AssetMintingProof as NativeAssetMintingProof, LegId, LegRef,
+    AssetMintingProof as NativeAssetMintingProof,
+    InstantReceiverAffirmationProof as NativeInstantReceiverAffirmationProof,
+    InstantSenderAffirmationProof as NativeInstantSenderAffirmationProof, LegId, LegRef,
     ReceiverAffirmationProof as NativeReceiverAffirmationProof,
     ReceiverClaimProof as NativeReceiverClaimProof,
     SenderAffirmationProof as NativeSenderAffirmationProof,
@@ -14,7 +16,8 @@ use wasm_bindgen::prelude::*;
 
 use crate::{
     balance_to_jsvalue, jsvalue_to_balance, jsvalue_to_identity_id, jsvalue_to_settlement_ref,
-    AccountKeys, AccountLeafPathAndRoot, ReceiverAffirmationProof, ReceiverClaimProof,
+    AccountKeys, AccountLeafPathAndRoot, InstantReceiverAffirmationProof,
+    InstantSenderAffirmationProof, ReceiverAffirmationProof, ReceiverClaimProof,
     SenderAffirmationProof, SenderCounterUpdateProof, SenderRevertAffirmationProof,
     SettlementLegEncrypted,
 };
@@ -187,7 +190,7 @@ impl AccountAssetState {
     /// Gets the current confidential balance for this account asset.
     ///
     /// # Returns
-    /// The balance as a `bigint`.
+    /// The balance as a number up to `Number.MAX_SAFE_INTEGER`, and as a `bigint` above it.
     ///
     /// # Example
     /// ```javascript
@@ -350,28 +353,10 @@ impl AccountAssetState {
     ) -> Result<SenderAffirmationProof, JsValue> {
         let settlement_ref = jsvalue_to_settlement_ref(&settlement_ref)?;
         let leg_ref = LegRef::new(settlement_ref, leg_id);
+        let amount = checked_leg_amount(leg_enc, LegRole::sender(), keys, asset_id, &amount)?;
         let keys = &keys.inner;
         let mut rng = rand::rngs::OsRng;
         let leg_enc = &leg_enc.inner;
-
-        // Decrypt leg.
-        let leg = leg_enc
-            .decrypt(LegRole::sender(), keys)
-            .map_err(|e| JsValue::from_str(&format!("Failed to decrypt settlement leg: {}", e)))?;
-        // Verify asset id matches.
-        if leg.asset_id != asset_id {
-            return Err(JsValue::from_str("Settlement leg asset ID does not match"));
-        }
-        // Verify amount matches if provided.
-        if !amount.is_null_or_undefined() {
-            let amount = jsvalue_to_balance(&amount)?;
-            if leg.amount != amount {
-                return Err(JsValue::from_str(
-                    "Settlement leg amount does not match provided amount",
-                ));
-            }
-        }
-        let amount = leg.amount;
 
         let proof = NativeSenderAffirmationProof::new(
             &mut rng,
@@ -442,32 +427,17 @@ impl AccountAssetState {
     ) -> Result<SenderCounterUpdateProof, JsValue> {
         let settlement_ref = jsvalue_to_settlement_ref(&settlement_ref)?;
         let leg_ref = LegRef::new(settlement_ref, leg_id);
+        let amount = checked_leg_amount(leg_enc, LegRole::sender(), keys, asset_id, &amount)?;
         let keys = &keys.inner;
         let mut rng = rand::rngs::OsRng;
         let leg_enc = &leg_enc.inner;
-
-        // Decrypt leg.
-        let leg = leg_enc
-            .decrypt(LegRole::sender(), keys)
-            .map_err(|e| JsValue::from_str(&format!("Failed to decrypt settlement leg: {}", e)))?;
-
-        // Verify asset id matches.
-        if leg.asset_id != asset_id {
-            return Err(JsValue::from_str("Settlement leg asset id does not match"));
-        }
-        // Verify amount matches if provided.
-        if !amount.is_null_or_undefined() {
-            let amount = jsvalue_to_balance(&amount)?;
-            if leg.amount != amount {
-                return Err(JsValue::from_str("Settlement leg amount does not match"));
-            }
-        }
 
         let proof = NativeSenderCounterUpdateProof::new(
             &mut rng,
             &keys,
             &leg_ref,
             &leg_enc,
+            amount,
             &mut self.inner,
             &path.path,
         )
@@ -535,27 +505,10 @@ impl AccountAssetState {
     ) -> Result<SenderRevertAffirmationProof, JsValue> {
         let settlement_ref = jsvalue_to_settlement_ref(&settlement_ref)?;
         let leg_ref = LegRef::new(settlement_ref, leg_id);
+        let amount = checked_leg_amount(leg_enc, LegRole::sender(), keys, asset_id, &amount)?;
         let keys = &keys.inner;
         let mut rng = rand::rngs::OsRng;
         let leg_enc = &leg_enc.inner;
-
-        // Decrypt leg.
-        let leg = leg_enc
-            .decrypt(LegRole::sender(), keys)
-            .map_err(|e| JsValue::from_str(&format!("Failed to decrypt settlement leg: {}", e)))?;
-
-        // Verify asset id matches.
-        if leg.asset_id != asset_id {
-            return Err(JsValue::from_str("Settlement leg asset id does not match"));
-        }
-        // Verify amount matches if provided.
-        if !amount.is_null_or_undefined() {
-            let amount = jsvalue_to_balance(&amount)?;
-            if leg.amount != amount {
-                return Err(JsValue::from_str("Settlement leg amount does not match"));
-            }
-        }
-        let amount = leg.amount;
 
         let proof = NativeSenderRevertAffirmationProof::new(
             &mut rng,
@@ -632,32 +585,17 @@ impl AccountAssetState {
     ) -> Result<ReceiverAffirmationProof, JsValue> {
         let settlement_ref = jsvalue_to_settlement_ref(&settlement_ref)?;
         let leg_ref = LegRef::new(settlement_ref, leg_id);
+        let amount = checked_leg_amount(leg_enc, LegRole::receiver(), keys, asset_id, &amount)?;
         let keys = &keys.inner;
         let mut rng = rand::rngs::OsRng;
         let leg_enc = &leg_enc.inner;
-
-        // Decrypt leg.
-        let leg = leg_enc
-            .decrypt(LegRole::receiver(), keys)
-            .map_err(|e| JsValue::from_str(&format!("Failed to decrypt settlement leg: {}", e)))?;
-
-        // Verify asset id matches.
-        if leg.asset_id != asset_id {
-            return Err(JsValue::from_str("Settlement leg asset id does not match"));
-        }
-        // Verify amount matches if provided.
-        if !amount.is_null_or_undefined() {
-            let amount = jsvalue_to_balance(&amount)?;
-            if leg.amount != amount {
-                return Err(JsValue::from_str("Settlement leg amount does not match"));
-            }
-        }
 
         let proof = NativeReceiverAffirmationProof::new(
             &mut rng,
             &keys,
             &leg_ref,
             &leg_enc,
+            amount,
             &mut self.inner,
             &path.path,
         )
@@ -669,6 +607,109 @@ impl AccountAssetState {
         })?;
 
         Ok(ReceiverAffirmationProof { inner: proof })
+    }
+
+    /// Generates the sender's affirmation of a leg of an instant settlement.
+    ///
+    /// The leg settles in the same transaction that creates the settlement, so there is no later
+    /// claim or revert. Bundle the proof into an `InstantSettlementProof` with
+    /// `InstantSettlementProofBuilder`.
+    ///
+    /// # Arguments
+    /// * `keys` - The account keys proving ownership of this account.
+    /// * `path` - The curve tree path from the account leaf to the tree root.
+    /// * `settlement_ref` - The settlement reference, from `SettlementProof.settlementRef()`.
+    /// * `leg_id` - The leg ID within the settlement.
+    /// * `leg_enc` - The encrypted settlement leg.
+    /// * `asset_id` - The asset ID being transferred (must match the leg's asset).
+    /// * `amount` - Optional amount to check against the leg. Pass `null` or `undefined` to skip.
+    /// * `submitter` - Optional account ID of the signer that submits the proof inside an
+    ///   `InstantSettlementProof`, as 32 bytes (hex string or `Uint8Array`, e.g.
+    ///   `PolymeshSigner.accountIdBytes()`). Omit it for a standalone transaction.
+    ///
+    /// # Errors
+    /// * Throws an error if the leg cannot be decrypted as the sender.
+    /// * Throws an error if the asset ID or the provided amount doesn't match the leg.
+    /// * Throws an error if proof generation fails.
+    #[wasm_bindgen(js_name = senderInstantAffirmProof)]
+    pub fn sender_instant_affirm_proof(
+        &mut self,
+        keys: &AccountKeys,
+        path: &AccountLeafPathAndRoot,
+        settlement_ref: JsValue,
+        leg_id: LegId,
+        leg_enc: &SettlementLegEncrypted,
+        asset_id: AssetId,
+        amount: JsValue,
+        submitter: Option<JsValue>,
+    ) -> Result<InstantSenderAffirmationProof, JsValue> {
+        let ctx = crate::submitter_context(submitter)?;
+        let leg_ref = LegRef::new(jsvalue_to_settlement_ref(&settlement_ref)?, leg_id);
+        let amount = checked_leg_amount(leg_enc, LegRole::sender(), keys, asset_id, &amount)?;
+        let proof = NativeInstantSenderAffirmationProof::new_with_context(
+            &mut rand::rngs::OsRng,
+            &keys.inner,
+            &leg_ref,
+            &ctx,
+            amount,
+            &leg_enc.inner,
+            &mut self.inner,
+            &path.path,
+        )
+        .map_err(|e| {
+            JsValue::from_str(&format!(
+                "Failed to generate instant sender affirmation proof: {}",
+                e
+            ))
+        })?;
+        Ok(InstantSenderAffirmationProof { inner: proof })
+    }
+
+    /// Generates the receiver's affirmation of a leg of an instant settlement.
+    ///
+    /// The amount is credited in the same transaction that creates the settlement, so there is no
+    /// later claim. Bundle the proof into an `InstantSettlementProof` with
+    /// `InstantSettlementProofBuilder`.
+    ///
+    /// # Arguments
+    /// Same as `senderInstantAffirmProof`.
+    ///
+    /// # Errors
+    /// * Throws an error if the leg cannot be decrypted as the receiver.
+    /// * Throws an error if the asset ID or the provided amount doesn't match the leg.
+    /// * Throws an error if proof generation fails.
+    #[wasm_bindgen(js_name = receiverInstantAffirmProof)]
+    pub fn receiver_instant_affirm_proof(
+        &mut self,
+        keys: &AccountKeys,
+        path: &AccountLeafPathAndRoot,
+        settlement_ref: JsValue,
+        leg_id: LegId,
+        leg_enc: &SettlementLegEncrypted,
+        asset_id: AssetId,
+        amount: JsValue,
+        submitter: Option<JsValue>,
+    ) -> Result<InstantReceiverAffirmationProof, JsValue> {
+        let ctx = crate::submitter_context(submitter)?;
+        let leg_ref = LegRef::new(jsvalue_to_settlement_ref(&settlement_ref)?, leg_id);
+        let amount = checked_leg_amount(leg_enc, LegRole::receiver(), keys, asset_id, &amount)?;
+        let proof = NativeInstantReceiverAffirmationProof::new_with_context(
+            &mut rand::rngs::OsRng,
+            &keys.inner,
+            &leg_ref,
+            &ctx,
+            amount,
+            &leg_enc.inner,
+            &mut self.inner,
+            &path.path,
+        )
+        .map_err(|e| {
+            JsValue::from_str(&format!(
+                "Failed to generate instant receiver affirmation proof: {}",
+                e
+            ))
+        })?;
+        Ok(InstantReceiverAffirmationProof { inner: proof })
     }
 
     /// Generates a zero-knowledge proof for the receiver to claim assets from an affirmed
@@ -733,27 +774,10 @@ impl AccountAssetState {
     ) -> Result<ReceiverClaimProof, JsValue> {
         let settlement_ref = jsvalue_to_settlement_ref(&settlement_ref)?;
         let leg_ref = LegRef::new(settlement_ref, leg_id);
+        let amount = checked_leg_amount(leg_enc, LegRole::receiver(), keys, asset_id, &amount)?;
         let keys = &keys.inner;
         let mut rng = rand::rngs::OsRng;
         let leg_enc = &leg_enc.inner;
-
-        // Decrypt leg.
-        let leg = leg_enc
-            .decrypt(LegRole::receiver(), keys)
-            .map_err(|e| JsValue::from_str(&format!("Failed to decrypt settlement leg: {}", e)))?;
-
-        // Verify asset id matches.
-        if leg.asset_id != asset_id {
-            return Err(JsValue::from_str("Settlement leg asset id does not match"));
-        }
-        // Verify amount matches if provided.
-        if !amount.is_null_or_undefined() {
-            let amount = jsvalue_to_balance(&amount)?;
-            if leg.amount != amount {
-                return Err(JsValue::from_str("Settlement leg amount does not match"));
-            }
-        }
-        let amount = leg.amount;
 
         let proof = NativeReceiverClaimProof::new(
             &mut rng,
@@ -853,7 +877,7 @@ impl AccountState {
     /// Gets the confidential balance for this account.
     ///
     /// # Returns
-    /// The balance as a `bigint`.
+    /// The balance as a number up to `Number.MAX_SAFE_INTEGER`, and as a `bigint` above it.
     ///
     /// # Example
     /// ```javascript
@@ -1265,4 +1289,28 @@ impl AssetMintingProof {
         let bytes = crate::hex_to_bytes(hex_str)?;
         Self::from_bytes(&bytes)
     }
+}
+
+/// Leg amount after decrypting `leg_enc` as `role` and checking it against `asset_id` and, unless
+/// `null` or `undefined`, `amount`.
+pub(crate) fn checked_leg_amount(
+    leg_enc: &SettlementLegEncrypted,
+    role: LegRole,
+    keys: &AccountKeys,
+    asset_id: AssetId,
+    amount: &JsValue,
+) -> Result<polymesh_dart::Balance, JsValue> {
+    let leg = leg_enc
+        .inner
+        .decrypt_partial(role, &keys.inner)
+        .map_err(|e| JsValue::from_str(&format!("Failed to decrypt settlement leg: {}", e)))?;
+    if leg.asset_id != asset_id {
+        return Err(JsValue::from_str("Settlement leg asset ID does not match"));
+    }
+    if !amount.is_null_or_undefined() && leg.amount != jsvalue_to_balance(amount)? {
+        return Err(JsValue::from_str(
+            "Settlement leg amount does not match provided amount",
+        ));
+    }
+    Ok(leg.amount)
 }
