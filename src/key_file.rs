@@ -366,7 +366,7 @@ pub(crate) fn is_valid_derivation_path(path: &str) -> bool {
         && account.len() <= 10
         && account.bytes().all(|b| b.is_ascii_digit())
         && (account == "0" || !account.starts_with('0'))
-        && account.parse::<u64>().map_or(false, |n| n <= MAX_ACCOUNT)
+        && account.parse::<u64>().is_ok_and(|n| n <= MAX_ACCOUNT)
 }
 
 /// A JSON number that is an integer in `0..=max`. As in JSON Schema, a number with a zero
@@ -454,7 +454,7 @@ pub(crate) fn parse(json: &str) -> Result<KeyFileFields, KeyFileError> {
 
     // 4. The encoding's values.
     let encoding = file.get("encoding").and_then(Value::as_object);
-    let supported = encoding.map_or(false, |e| {
+    let supported = encoding.is_some_and(|e| {
         e.get("version").and_then(Value::as_str) == Some(ENCODING_VERSION)
             && is_string_array(e.get("content"), &ENCODING_CONTENT)
             && is_string_array(e.get("type"), &ENCODING_TYPE)
@@ -849,9 +849,9 @@ mod tests {
     }
 
     fn has_only_writer_meta(file: &Value) -> bool {
-        file["meta"].as_object().map_or(false, |m| {
-            m.keys().all(|k| k == "created" || k == "derivationPath")
-        })
+        file["meta"]
+            .as_object()
+            .is_some_and(|m| m.keys().all(|k| k == "created" || k == "derivationPath"))
     }
 
     #[wasm_bindgen_test]

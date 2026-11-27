@@ -176,3 +176,7 @@ polymesh-client = [
 # Optimize for small code size
 opt-level = "s"
 lto = true
+
+[profile.test]
+# Proof-generating tests are very slow unoptimised.
+opt-level = 3

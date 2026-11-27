@@ -341,6 +341,7 @@ impl AccountAssetState {
     /// senderAccountState.commitPendingState(results.leafIndex());
     /// ```
     #[wasm_bindgen(js_name = senderAffirmProof)]
+    #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
     pub fn sender_affirm_proof(
         &mut self,
         keys: &AccountKeys,
@@ -360,10 +361,10 @@ impl AccountAssetState {
 
         let proof = NativeSenderAffirmationProof::new(
             &mut rng,
-            &keys,
+            keys,
             &leg_ref,
             amount,
-            &leg_enc,
+            leg_enc,
             &mut self.inner,
             &path.path,
         )
@@ -415,6 +416,7 @@ impl AccountAssetState {
     /// );
     /// ```
     #[wasm_bindgen(js_name = senderCounterUpdateProof)]
+    #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
     pub fn sender_counter_update_proof(
         &mut self,
         keys: &AccountKeys,
@@ -434,9 +436,9 @@ impl AccountAssetState {
 
         let proof = NativeSenderCounterUpdateProof::new(
             &mut rng,
-            &keys,
+            keys,
             &leg_ref,
-            &leg_enc,
+            leg_enc,
             amount,
             &mut self.inner,
             &path.path,
@@ -493,6 +495,7 @@ impl AccountAssetState {
     /// senderAccountState.commitPendingState(results.leafIndex());
     /// ```
     #[wasm_bindgen(js_name = senderRevertProof)]
+    #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
     pub fn sender_revert_proof(
         &mut self,
         keys: &AccountKeys,
@@ -512,10 +515,10 @@ impl AccountAssetState {
 
         let proof = NativeSenderRevertAffirmationProof::new(
             &mut rng,
-            &keys,
+            keys,
             &leg_ref,
             amount,
-            &leg_enc,
+            leg_enc,
             &mut self.inner,
             &path.path,
         )
@@ -573,6 +576,7 @@ impl AccountAssetState {
     /// receiverAccountState.commitPendingState(results.leafIndex());
     /// ```
     #[wasm_bindgen(js_name = receiverAffirmProof)]
+    #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
     pub fn receiver_affirm_proof(
         &mut self,
         keys: &AccountKeys,
@@ -592,9 +596,9 @@ impl AccountAssetState {
 
         let proof = NativeReceiverAffirmationProof::new(
             &mut rng,
-            &keys,
+            keys,
             &leg_ref,
-            &leg_enc,
+            leg_enc,
             amount,
             &mut self.inner,
             &path.path,
@@ -632,6 +636,7 @@ impl AccountAssetState {
     /// * Throws an error if the asset ID or the provided amount doesn't match the leg.
     /// * Throws an error if proof generation fails.
     #[wasm_bindgen(js_name = senderInstantAffirmProof)]
+    #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
     pub fn sender_instant_affirm_proof(
         &mut self,
         keys: &AccountKeys,
@@ -679,6 +684,7 @@ impl AccountAssetState {
     /// * Throws an error if the asset ID or the provided amount doesn't match the leg.
     /// * Throws an error if proof generation fails.
     #[wasm_bindgen(js_name = receiverInstantAffirmProof)]
+    #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
     pub fn receiver_instant_affirm_proof(
         &mut self,
         keys: &AccountKeys,
@@ -762,6 +768,7 @@ impl AccountAssetState {
     /// console.log('New balance:', receiverAccountState.balance());
     /// ```
     #[wasm_bindgen(js_name = receiverClaimProof)]
+    #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
     pub fn receiver_claim_proof(
         &mut self,
         keys: &AccountKeys,
@@ -781,10 +788,10 @@ impl AccountAssetState {
 
         let proof = NativeReceiverClaimProof::new(
             &mut rng,
-            &keys,
+            keys,
             &leg_ref,
             amount,
-            &leg_enc,
+            leg_enc,
             &mut self.inner,
             &path.path,
         )

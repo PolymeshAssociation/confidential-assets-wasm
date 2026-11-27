@@ -13,7 +13,14 @@
     ],
     "scripts": {
         "build": "./build.sh",
-        "test": "wasm-pack test --headless --firefox",
+        "test": "npm run test:native && npm run test:wasm",
+        "test:native": "cargo test --lib",
+        "test:wasm": "wasm-pack test --node --release",
+        "test:browser": "WASM_BINDGEN_USE_BROWSER=1 WASM_BINDGEN_TEST_TIMEOUT=600 wasm-pack test --headless --firefox --release",
+        "test:scripts": "node scripts/check-binding-coverage.test.mjs",
+        "coverage": "cargo llvm-cov clean --workspace && cargo llvm-cov --lib",
+        "lint": "cargo fmt --check && cargo clippy --all-targets -- -D warnings",
+        "check:bindings": "node scripts/check-binding-coverage.mjs pkg-node/polymesh_dart_wasm.d.ts",
         "clean": "rm -rf pkg pkg-web pkg-node target"
     },
     "repository": {

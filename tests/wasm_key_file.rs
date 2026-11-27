@@ -76,7 +76,7 @@ fn key_file_round_trip() {
     let path = "m/44'/595'/0'/0/0";
     let file = encrypt(&keys, Some(path));
 
-    let opened = decrypt_key_file(file.clone(), PASSWORD.to_string()).unwrap();
+    let opened: DecryptedKeyFile = decrypt_key_file(file.clone(), PASSWORD.to_string()).unwrap();
     assert_eq!(opened.name(), "Treasury");
     assert_eq!(opened.derivation_path().as_deref(), Some(path));
     assert_eq!(
@@ -452,8 +452,7 @@ fn writer_validates_its_inputs() {
             "n".to_string(),
             path.map(str::to_string),
         )
-        .err()
-        .expect("must be refused")
+        .expect_err("must be refused")
         .as_string()
         .unwrap()
     };

@@ -1,0 +1,57 @@
+/* tslint:disable */
+/* eslint-disable */
+/**
+ * A widget.
+ */
+export class Widget {
+    free(): void;
+    [Symbol.dispose](): void;
+    constructor(id: number);
+    /**
+     * Covered: tests/wasm_widget.rs names `Widget` and calls `commit_pending_state`.
+     */
+    commitPendingState(): void;
+    /**
+     * Not covered: only src/native.rs, a `#[cfg(test)]` module without `wasm_bindgen_test`.
+     */
+    readonly leafIndex: number;
+    /**
+     * Not covered: only in comments.
+     */
+    toBytes(): Uint8Array;
+    /**
+     * Not covered: only in string literals.
+     */
+    static fromBytes(bytes: Uint8Array): Widget;
+    /**
+     * Not covered: only in the non-test code after `#[cfg(test)] mod helpers;` in src/lib.rs.
+     */
+    spin(): void;
+}
+export class Gadget {
+    free(): void;
+    /**
+     * Not covered: tests/wasm_widget.rs calls `commit_pending_state` but never names `Gadget`.
+     */
+    commitPendingState(): void;
+    /**
+     * Covered: scripts/demo.mjs names `Gadget` and calls `render()`.
+     */
+    render(): void;
+    /**
+     * Covered: the wasm test module of src/lib.rs.
+     */
+    reset(): void;
+    /**
+     * Not covered: `sender` is only a local variable name, never accessed as `.sender`.
+     */
+    readonly sender: string;
+}
+/**
+ * Covered: tests/wasm_widget.rs calls `make_widget()`.
+ */
+export function makeWidget(): Widget;
+/**
+ * Not covered: only in a comment and strings of scripts/demo.mjs.
+ */
+export function helperOnlyInComment(): void;

@@ -133,7 +133,9 @@ pub(crate) fn check_key_consistency(keys: &NativeAccountKeys) -> Result<(), KeyC
 
     let gens = dart_gens();
     // By reference, so no unzeroized copy of a scalar is made.
+    #[allow(clippy::op_ref)] // The borrow is deliberate: see the comment above.
     let enc_ok = (gens.enc_key_gen() * &*enc_secret).into_affine() == enc_public;
+    #[allow(clippy::op_ref)] // Deliberate borrow, as above.
     let acct_ok = (gens.sig_key_gen() * &*acct_secret).into_affine() == acct_public;
     if enc_ok && acct_ok {
         Ok(())
@@ -406,11 +408,12 @@ impl AccountKeys {
     ) -> Result<AccountRegistrationProof, JsValue> {
         let mut rng = rand::rngs::OsRng;
         let did = jsvalue_to_identity_id(&did)?;
-        let proof =
-            NativeAccountRegistrationProof::<()>::new(&mut rng, &[self.inner.clone()], &did.0[..])
-                .map_err(|e| {
-                    JsValue::from_str(&format!("Failed to generate registration proof: {}", e))
-                })?;
+        let proof = NativeAccountRegistrationProof::<()>::new(
+            &mut rng,
+            std::slice::from_ref(&self.inner),
+            &did.0[..],
+        )
+        .map_err(|e| JsValue::from_str(&format!("Failed to generate registration proof: {}", e)))?;
 
         Ok(AccountRegistrationProof { inner: proof })
     }
@@ -461,7 +464,7 @@ impl AccountKeys {
             asset_id,
             0,
             &did.0[..],
-            &params,
+            params,
             None,
         )
         .map_err(|e| {
@@ -497,6 +500,7 @@ impl AccountKeys {
     /// * Throws an error if asset ID or amount do not match.
     /// * Throws an error if the account is not a mediator for the leg.
     #[wasm_bindgen(js_name = mediatorAffirmationProof)]
+    #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
     pub fn mediator_affirmation_proof(
         &self,
         settlement_ref: JsValue,

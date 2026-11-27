@@ -134,22 +134,24 @@ The built packages will be in:
 
 ## Testing
 
+`npm test` runs the native tests (`npm run test:native`) and the wasm tests in Node.js (`npm run test:wasm`, which is `wasm-pack test --node --release`). `npm run lint` runs rustfmt and clippy, and `npm run check:bindings`, after `./build.sh`, fails if an exported JS binding has no wasm test and isn't in `scripts/binding-coverage-allow.json` (its header comment gives the matching rules). `npm run test:scripts` tests that check against its fixtures.
+
 ### Browser tests
 
-`tests/wasm_tests.rs` runs in headless Firefox through `wasm-pack test`. It needs Firefox and `geckodriver`:
+The same wasm tests also run in headless Firefox. They need Firefox and `geckodriver`:
 
 ```bash
 cargo install geckodriver
 ```
 
 ```bash
-npm test
+npm run test:browser
 ```
 
-`npm test` runs `wasm-pack test --headless --firefox`. To use Chrome instead, install a `chromedriver` that matches the installed Chrome version and run:
+`npm run test:browser` runs `wasm-pack test --headless --firefox --release` with `WASM_BINDGEN_USE_BROWSER=1` and `WASM_BINDGEN_TEST_TIMEOUT=600`. Without `WASM_BINDGEN_USE_BROWSER=1`, `--headless` skips every test suite (they are configured for Node.js) and still exits 0. To use Chrome instead, install a `chromedriver` that matches the installed Chrome version and run:
 
 ```bash
-wasm-pack test --headless --chrome
+WASM_BINDGEN_USE_BROWSER=1 wasm-pack test --headless --chrome
 ```
 
 Without `--headless`, `wasm-pack test` serves the tests at a printed URL to open in any browser.

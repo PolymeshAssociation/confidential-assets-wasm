@@ -1,4 +1,4 @@
-/// Utilities for WASM bindings
+//! Utilities for WASM bindings
 
 pub fn set_panic_hook() {
     // When the `console_error_panic_hook` feature is enabled, we can call the

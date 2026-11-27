@@ -491,7 +491,7 @@ fn calculate_node_locations<const L: usize>(
     while !location.is_root(height) {
         let (parent, _) = location.parent();
         // Insert the parent location.
-        node_locations.insert(parent.clone());
+        node_locations.insert(parent);
         // Insert all of the children locations.
         for idx in 0..L {
             let child = parent
@@ -799,7 +799,7 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
             let node = Decode::decode(&mut &node[..]).map_err(|e| {
                 crate::Error::other(&format!("Failed to decode curve tree inner node: {}", e))
             })?;
-            self.nodes.insert(location.clone(), node);
+            self.nodes.insert(*location, node);
         } else {
             self.nodes.remove(location);
         }
@@ -824,6 +824,7 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
     /// # Errors
     /// * `Error` if any leaf or node cannot be decoded.
     /// * `Error` if a location index is out of bounds (if the nodes vector is longer than expected).
+    ///
     /// Errors are returned on the first failure encountered during iteration.
     ///
     /// # Panics
@@ -887,7 +888,7 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> CurveTreeBackend<L, M, 
     }
 
     fn get_block_number(&self) -> Result<BlockNumber, Self::Error> {
-        Ok(self.block_number.into())
+        Ok(self.block_number)
     }
 
     fn fetch_root(

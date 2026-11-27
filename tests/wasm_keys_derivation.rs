@@ -504,8 +504,7 @@ fn edited_secret_hex(hex: &str, edit: impl FnOnce(&mut Vec<u8>)) -> String {
 
 fn import_err(hex: String) -> String {
     AccountKeys::from_secret_key_hex(hex)
-        .err()
-        .expect("must be rejected")
+        .expect_err("must be rejected")
         .as_string()
         .unwrap()
 }

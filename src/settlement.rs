@@ -1,7 +1,8 @@
 use codec::{DecodeAll, Encode};
 use polymesh_dart::{
-    AssetId, Balance, InstantSettlementProof as NativeInstantSettlementProof,
-    DecryptedLeg as NativeDecryptedLeg, InstantSettlementProofBuilder as NativeInstantSettlementProofBuilder,
+    AssetId, Balance, DecryptedLeg as NativeDecryptedLeg,
+    InstantSettlementProof as NativeInstantSettlementProof,
+    InstantSettlementProofBuilder as NativeInstantSettlementProofBuilder,
     LegBuilder as NativeLegBuilder, LegConfig as NativeLegConfig,
     LegEncrypted as NativeLegEncrypted, LegId, LegRole as NativeLegRole,
     LegRoleKind as NativeLegRoleKind, SettlementBuilder as NativeSettlementBuilder,
@@ -251,8 +252,8 @@ impl LegBuilder {
     ) -> Result<LegBuilder, JsValue> {
         let amount = jsvalue_to_balance(&amount)?;
         Ok(LegBuilder {
-            sender: sender.clone(),
-            receiver: receiver.clone(),
+            sender: *sender,
+            receiver: *receiver,
             asset: asset.clone(),
             amount,
         })

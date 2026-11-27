@@ -12,7 +12,7 @@ fn test_public_keys_components() {
 
     // Should be able to get individual components
     let account_pub_key = pub_keys.account_public_key();
-    let encryption_pub_key = pub_keys.encryption_public_key();
+    let encryption_pub_key: EncryptionPublicKey = pub_keys.encryption_public_key();
 
     // Should be able to export them
     let _account_bytes = account_pub_key.to_bytes();

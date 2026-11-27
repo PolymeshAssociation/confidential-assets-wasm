@@ -1,3 +1,7 @@
+// The polymesh-dart proof parameter types nest typenum deeply; the default limit of 128 trips the
+// `recursion_depth_exceeding_limit` future-incompatibility lint.
+#![recursion_limit = "256"]
+
 use polymesh_dart::{Balance, SettlementRef};
 use wasm_bindgen::prelude::*;
 
@@ -18,7 +22,11 @@ mod client;
 mod curve_tree;
 mod key_file;
 mod keys;
+// Its `getter_with_clone` structs get generated `.clone()` getters for their `Copy` fields too.
+#[allow(clippy::clone_on_copy)]
 mod settlement;
+#[cfg(test)]
+mod test_support;
 mod utils;
 
 // Re-export main types
