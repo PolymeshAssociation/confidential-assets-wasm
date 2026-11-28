@@ -50,13 +50,21 @@ fn error_has_name_code_and_message() {
 fn object_usable_after_thrown_error() {
     let keys = keys(0);
     let err = dart_error(
-        keys.register_account_asset_proof(1, JsValue::from_str("zz").unchecked_into())
-            .err()
-            .expect("must be rejected"),
+        keys.register_account_asset_proof(
+            1,
+            JsValue::from_str("zz").unchecked_into(),
+            JsValue::UNDEFINED,
+        )
+        .err()
+        .expect("must be rejected"),
     );
     assert_eq!(code(&err), "InvalidInput");
     assert!(keys
-        .register_account_asset_proof(1, JsValue::from_str(VALID_DID).unchecked_into())
+        .register_account_asset_proof(
+            1,
+            JsValue::from_str(VALID_DID).unchecked_into(),
+            JsValue::UNDEFINED
+        )
         .is_ok());
 }
 

@@ -51,8 +51,9 @@ jobs:
           node-version: 22
       - name: Native tests
         run: npm run test:native
-      # Reports the crate's coverage, then fails if src/core is below 90% line coverage.
-      - name: Coverage (src/core gate at 90% of lines)
+      # Reports the crate's coverage, then fails if src/core and src/recovery (bindings excluded) are
+      # below 90% line coverage.
+      - name: Coverage (src/core and src/recovery gate at 90% of lines)
         run: npm run coverage
 
   wasm-tests:

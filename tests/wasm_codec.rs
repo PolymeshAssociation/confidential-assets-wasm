@@ -104,7 +104,7 @@ roundtrip!(
     account_asset_registration_proof,
     AccountAssetRegistrationProof,
     issuer_keys()
-        .register_account_asset_proof(1, did())
+        .register_account_asset_proof(1, did(), JsValue::UNDEFINED)
         .unwrap()
         .get_proof()
 );
@@ -112,7 +112,7 @@ roundtrip!(
     batched_account_asset_registration_proof,
     BatchedAccountAssetRegistrationProof,
     issuer_keys()
-        .register_account_asset_proof(1, did())
+        .register_account_asset_proof(1, did(), JsValue::UNDEFINED)
         .unwrap()
         .get_batched_proof()
 );

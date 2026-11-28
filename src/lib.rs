@@ -39,6 +39,7 @@ mod client;
 mod curve_tree;
 mod key_file;
 mod keys;
+mod recovery;
 // Its `getter_with_clone` structs get generated `.clone()` getters for their `Copy` fields too.
 #[allow(clippy::clone_on_copy)]
 mod settlement;
@@ -55,6 +56,7 @@ pub use key_file::{
     decrypt_key_file, decrypt_key_file_js, encrypt_key_file, encrypt_key_file_js, DecryptedKeyFile,
 };
 pub use keys::*;
+pub use recovery::bindings::nullifier_prefix;
 pub use settlement::*;
 
 /// Converts between two types with the same SCALE encoding.

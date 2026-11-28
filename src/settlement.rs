@@ -746,6 +746,49 @@ impl SettlementLegEncrypted {
             })
             .transpose()
     }
+
+    /// Returns whether `keys` are the sender or the receiver of this leg, without decrypting the
+    /// leg's amount or asset ID.
+    ///
+    /// The check decrypts only the leg's sender and receiver keys with the account's encryption
+    /// secret key, which costs the same whatever the amount. `tryDecrypt` also decrypts the
+    /// amount, a discrete-log search that grows with the amount. A host scanning open legs
+    /// (rebuilding settlement records during account state recovery) calls this first, and
+    /// `tryDecrypt` only for the legs it is a party to.
+    ///
+    /// # Arguments
+    /// * `keys` - The account keys to check.
+    ///
+    /// # Returns
+    /// `"Sender"` or `"Receiver"`, the same strings as `SettlementLeg.role`, or `undefined` when
+    /// the account is neither. A mediator or auditor of the leg is neither (see
+    /// `mediatorIndex` and `tryDecryptAsMediatorOrAuditor`).
+    ///
+    /// If the account is also the leg's sender, for example in a self-transfer or as a mediator
+    /// who is also the sender, it returns `"Sender"`: DART checks the sender first. On a
+    /// self-transfer, don't conclude from `"Sender"` alone that no receiver action is owed.
+    ///
+    /// # Errors
+    /// * `DecodeFailed` if the leg's payload is not a valid encrypted leg, unlike `tryDecrypt`,
+    ///   which returns `undefined`. Catch errors per leg when scanning indexer legs, so one
+    ///   malformed leg doesn't stop the scan.
+    /// * `Internal` for any other failure, which valid account keys can't cause.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const role = encryptedLeg.identifyRole(accountKeys);
+    /// if (role !== undefined) {
+    ///     const leg = encryptedLeg.tryDecrypt(accountKeys); // role === leg.role
+    /// }
+    /// ```
+    #[wasm_bindgen(
+        js_name = identifyRole,
+        unchecked_return_type = "\"Sender\" | \"Receiver\" | undefined"
+    )]
+    pub fn identify_role(&self, keys: &AccountKeys) -> Result<JsValue, JsValue> {
+        let role = crate::recovery::identify_role(&self.inner, &keys.inner)?;
+        Ok(role.map_or(JsValue::UNDEFINED, JsValue::from_str))
+    }
 }
 
 /// Represents a decrypted settlement leg with visible transfer details.
@@ -809,8 +852,8 @@ impl SettlementLeg {
     pub fn from_native(leg: NativeDecryptedLeg, role: NativeLegRole) -> SettlementLeg {
         SettlementLeg {
             role: match role.kind {
-                NativeLegRoleKind::Sender => "Sender".to_string(),
-                NativeLegRoleKind::Receiver => "Receiver".to_string(),
+                NativeLegRoleKind::Sender => crate::recovery::ROLE_SENDER.to_string(),
+                NativeLegRoleKind::Receiver => crate::recovery::ROLE_RECEIVER.to_string(),
                 NativeLegRoleKind::Mediator => "Mediator".to_string(),
                 NativeLegRoleKind::Auditor => "Auditor".to_string(),
             },
@@ -1292,6 +1335,75 @@ mod tests {
             )
             .unwrap();
         assert_eq!(index, Some(0));
+    }
+
+    #[wasm_bindgen_test]
+    fn identify_role_sender_receiver_none() {
+        let sender = new_keys();
+        let receiver = new_keys();
+        let mediator = new_keys();
+        let leg: SettlementLegEncrypted =
+            encrypt_leg(&sender, &receiver, &asset_with_mediator(&mediator), 100);
+
+        let role = |keys: &AccountKeys| leg.identify_role(keys).unwrap().as_string();
+        assert_eq!(role(&sender).as_deref(), Some("Sender"));
+        assert_eq!(role(&receiver).as_deref(), Some("Receiver"));
+        // The same strings as `SettlementLeg.role`.
+        assert_eq!(
+            role(&sender).unwrap(),
+            leg.try_decrypt(&sender).unwrap().unwrap().role
+        );
+        assert_eq!(
+            role(&receiver).unwrap(),
+            leg.try_decrypt(&receiver).unwrap().unwrap().role
+        );
+        // Not a party: `undefined`, also for a mediator of the leg.
+        assert!(leg.identify_role(&new_keys()).unwrap().is_undefined());
+        assert!(leg.identify_role(&mediator).unwrap().is_undefined());
+
+        // A leg whose payload is not a `LegEncryption` (`fromBytes` would reject it).
+        let bytes = vec![0xffu8; 40].encode();
+        let malformed = SettlementLegEncrypted {
+            inner: codec::Decode::decode(&mut &bytes[..]).unwrap(),
+        };
+        let err = malformed.identify_role(&sender).unwrap_err();
+        let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
+        assert_eq!(code.as_string().as_deref(), Some("DecodeFailed"));
+    }
+
+    /// `identifyRole` answers for a leg holding the largest amount a leg may hold, where
+    /// `tryDecrypt` would have to search the whole 48-bit amount range.
+    ///
+    /// The guarantee that no amount is decrypted comes from DART's investor-only path,
+    /// `is_party(&keys.enc, true, None, None)`, which decrypts only the sender and receiver keys.
+    /// This test can't observe the absence of decryption directly: it shows correct answers at
+    /// `MAX_BALANCE`, and finishing in seconds means no 2^48 amount search ran.
+    #[wasm_bindgen_test]
+    fn identify_role_does_not_decrypt_amount() {
+        let sender = new_keys();
+        let receiver = new_keys();
+        let asset = asset_with_mediator(&new_keys());
+
+        // `2n**63n` exceeds DART's `MAX_BALANCE` (2^48 - 1): no leg can hold it.
+        let too_large: BalanceLike =
+            JsValue::from(js_sys::BigInt::from(1u64 << 63)).unchecked_into();
+        let builder = LegBuilder::new(
+            &sender.public_keys(),
+            &receiver.public_keys(),
+            &asset,
+            too_large,
+        )
+        .unwrap();
+        assert!(builder
+            .to_native()
+            .encrypt::<_, polymesh_dart::PolymeshLimits>(&mut rand::rngs::OsRng)
+            .is_err());
+
+        let leg = encrypt_leg(&sender, &receiver, &asset, polymesh_dart::MAX_BALANCE);
+        let role = |keys: &AccountKeys| leg.identify_role(keys).unwrap().as_string();
+        assert_eq!(role(&sender).as_deref(), Some("Sender"));
+        assert_eq!(role(&receiver).as_deref(), Some("Receiver"));
+        assert!(leg.identify_role(&new_keys()).unwrap().is_undefined());
     }
 
     #[wasm_bindgen_test]

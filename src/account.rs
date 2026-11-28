@@ -221,9 +221,10 @@ impl AccountAssetState {
     /// # Errors
     /// * `UnsupportedStateVersion` if the bytes were saved by a pre-v1 build (message "state saved
     ///   by a pre-v1 build; run recovery") or carry an unknown format version. Run state recovery
-    ///   (the `deriveAccountAssetState` / `applyObservedTransition` APIs, coming in a later
-    ///   release, with an indexer) or use a new account; re-registering the same account for the
-    ///   asset is rejected by the chain (`AccountAssetAlreadyRegistered`). Check
+    ///   (with an indexer: `AccountKeys.deriveAccountAssetState` and `upcomingNullifiers`, then
+    ///   `applyObservedTransition` to replay the account's updates) or use a new account;
+    ///   re-registering the same account for the asset is rejected by the chain
+    ///   (`AccountAssetAlreadyRegistered`). Check
     ///   `err.code === 'UnsupportedStateVersion'` to offer recovery instead of hiding the balance.
     /// * `DecodeFailed` if the bytes are corrupted or truncated.
     /// * `TrailingBytes` if data follows the state.
@@ -452,8 +453,8 @@ impl AccountAssetState {
 
     /// Gets the pending-transaction counter of the current state: the number of settlement legs
     /// this account has affirmed, as sender or receiver, that are not finished for it yet. A
-    /// sender or receiver affirmation adds one; a claim, a sender counter update or a sender
-    /// revert takes one away.
+    /// sender or receiver affirmation adds one; a claim, a sender counter update, a sender revert
+    /// or a receiver revert takes one away. Instant affirmations leave it unchanged.
     ///
     /// # Returns
     /// The counter, as a `number`.

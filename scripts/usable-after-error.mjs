@@ -66,6 +66,18 @@ check('a &self method that throws leaves the object usable', () => {
     // The DID is parsed after the call has borrowed `keys`.
     throwsDart(() => keys.registerAccountAssetProof(1, 32), 'InvalidInput');
     throwsDart(() => keys.registerAccountAssetProof(1, '0x1234'), 'InvalidInput');
+    throwsDart(() => keys.registerAccountAssetProof(1, DID, 65536), 'InvalidInput');
+    throwsDart(() => keys.deriveAccountAssetState(1, DID, -1), 'InvalidInput');
+    assert.equal(keys.deriveAccountAssetState(1, DID).leafIndex(), undefined);
+    const derived = keys.deriveAccountAssetState(1, DID);
+    throwsDart(() => derived.upcomingNullifiers(0), 'InvalidInput');
+    throwsDart(() => derived.upcomingNullifiers('5'), 'InvalidInput');
+    const upcoming = derived.upcomingNullifiers(3);
+    assert.equal(upcoming.length, 3);
+    assert.equal(upcoming[0], derived.nullifier());
+    throwsDart(() => dart.nullifierPrefix('0x1234'), 'DecodeFailed');
+    throwsDart(() => dart.nullifierPrefix(42), 'InvalidInput');
+    assert.equal(dart.nullifierPrefix(upcoming[0]), parseInt(upcoming[0].slice(2, 6), 16));
     const registration = keys.registerAccountAssetProof(1, DID);
     const state = registration.getAccountAssetState();
     assert.equal(typeof state.balance(), 'bigint');
@@ -83,6 +95,18 @@ check('a &mut self method that throws leaves the object usable', () => {
     builder.setLeaf(0n, undefined);
     throwsDart(() => builder.setLeaf(0n, new Uint8Array([1, 2, 3])), 'DecodeFailed');
     builder.free();
+
+    // `applyObservedTransition` borrows the state mutably, then rejects the update.
+    const keys = dart.MasterSeed.fromMnemonic(MNEMONIC).deriveAccountKeys(0);
+    const state = keys.deriveAccountAssetState(1, DID);
+    const before = state.toBytes();
+    const update = { kind: 'ReceiverAffirmation', newCommitment: state.commitment(), leafIndex: 1n };
+    throwsDart(() => state.applyObservedTransition(update), 'CommitmentMismatch');
+    throwsDart(() => state.applyObservedTransition({ ...update, leafIndex: 1 }), 'InvalidInput');
+    throwsDart(() => state.applyObservedTransition({ ...update, kind: 'Mint' }), 'UnknownTransitionKind');
+    // Still usable, and unchanged.
+    assert.deepEqual(state.toBytes(), before);
+    assert.equal(state.leafIndex(), undefined);
 });
 
 check('an argument whose getter throws leaves the builder usable', () => {

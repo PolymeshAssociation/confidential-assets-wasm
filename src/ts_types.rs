@@ -36,6 +36,19 @@ export interface DartWasmError extends Error {
     name: 'DartWasmError';
     code: DartErrorCode;
 }
+/** The kind of an observed account state update, as the indexer's `ConfidentialAccountStateUpdateKind` names it (case-sensitive). `AccountAssetRegistration` isn't one: use `AccountKeys.deriveAccountAssetState`. */
+export type TransitionKind = 'AssetMinting' | 'SenderAffirmation' | 'ReceiverAffirmation' | 'SenderUpdateCounter' | 'ReceiverClaim' | 'SenderRevertAffirmation' | 'ReceiverRevertAffirmation' | 'InstantSenderAffirmation' | 'InstantReceiverAffirmation';
+/** One account state update observed on chain, for `AccountAssetState.applyObservedTransition`. */
+export interface ObservedTransition {
+    /** The update's kind. */
+    kind: TransitionKind;
+    /** The minted amount for `AssetMinting`, otherwise the decrypted leg amount. Leave it out for `ReceiverAffirmation`, `SenderUpdateCounter` and `ReceiverRevertAffirmation` (`null` and `undefined` both mean no amount); every other kind requires it. */
+    amount?: BalanceLike | null;
+    /** The leaf the update inserted: hex of the 32-byte commitment, as `commitment()` returns it. */
+    newCommitment: string;
+    /** That leaf's index. */
+    leafIndex: bigint;
+}
 "#;
 
 #[wasm_bindgen(typescript_custom_section)]
@@ -83,6 +96,25 @@ mod tests {
                     .to_string()
             })
             .collect()
+    }
+
+    #[test]
+    fn transition_kind_union_matches_transition_kind() {
+        let line = TS_TYPES
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("export type TransitionKind ="))
+            .expect("TransitionKind is declared");
+        let ts: Vec<&str> = line
+            .trim()
+            .trim_end_matches(';')
+            .split('|')
+            .map(|s| s.trim().trim_matches('\''))
+            .collect();
+        let rust: Vec<&str> = crate::recovery::TransitionKind::ALL
+            .iter()
+            .map(|k| k.as_str())
+            .collect();
+        assert_eq!(ts, rust);
     }
 
     #[test]

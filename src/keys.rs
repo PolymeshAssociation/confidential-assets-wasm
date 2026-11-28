@@ -25,6 +25,7 @@ use crate::convert::{
 };
 use crate::core::codec::{decode_exact, decode_exact_with, hex_decode};
 use crate::core::parse::{account_index_from_f64, mnemonic_words_from_f64};
+use crate::recovery::bindings::parse_counter;
 use crate::{
     AccountAssetRegistration, AccountAssetState, BalanceLike, BytesLike, DidLike,
     MediatorAffirmationProof, SettlementLegEncrypted,
@@ -595,12 +596,18 @@ impl AccountKeys {
     /// * `did` - The identity ID (DID) of the account holder. Accepts:
     ///   - Hex string with or without "0x" prefix (e.g., "0x1234...")
     ///   - 32-byte `Uint8Array`
+    /// * `counter` - The nullifier counter, an integer from 0 to 65535. Defaults to 0 when
+    ///   omitted. `deriveAccountAssetState(assetId, did, counter)` re-derives the same initial
+    ///   state from the keys, so a host that registers with a counter other than 0 must keep it
+    ///   to recover the state.
     ///
     /// # Returns
     /// An `AccountAssetRegistration` containing both the proof and the initial account state.
     ///
     /// # Errors
     /// * Throws an error if the DID format is invalid.
+    /// * Throws an `InvalidInput` error if `counter` isn't `undefined` or a number that is an
+    ///   integer from 0 to 65535. Nothing is coerced.
     /// * Throws an error if proof generation fails.
     ///
     /// # Example
@@ -618,9 +625,11 @@ impl AccountKeys {
         &self,
         asset_id: u32,
         did: DidLike,
+        #[wasm_bindgen(unchecked_optional_param_type = "number")] counter: JsValue,
     ) -> Result<AccountAssetRegistration, JsValue> {
         let mut rng = rand::rngs::OsRng;
         let did = parse_did(&did)?;
+        let counter = parse_counter(&counter)?;
 
         let params = get_account_curve_tree_parameters();
 
@@ -628,7 +637,7 @@ impl AccountKeys {
             &mut rng,
             &self.inner,
             asset_id,
-            0,
+            counter,
             &did.0[..],
             params,
             None,

@@ -21,9 +21,13 @@ fn registration_state() -> AccountAssetState {
         .unwrap()
         .derive_account_keys(JsValue::from(0.0))
         .unwrap();
-    keys.register_account_asset_proof(1, JsValue::from_str(VALID_DID).unchecked_into())
-        .unwrap()
-        .get_account_asset_state()
+    keys.register_account_asset_proof(
+        1,
+        JsValue::from_str(VALID_DID).unchecked_into(),
+        JsValue::UNDEFINED,
+    )
+    .unwrap()
+    .get_account_asset_state()
 }
 
 /// The `code` property of a thrown `DartWasmError`.

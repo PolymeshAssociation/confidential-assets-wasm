@@ -213,7 +213,8 @@ Represents an account's private keys. Get them from `MasterSeed.deriveAccountKey
 - `publicKeys(): AccountPublicKeys` - Get corresponding public keys
 - `encryptionKeyPair(): EncryptionKeyPair` - Get the encryption key pair, used to decrypt legs as an auditor or mediator
 - `registerAccountProof(did)` - Generate an `AccountRegistrationProof`
-- `registerAccountAssetProof(assetId: number, did)` - Generate an `AccountAssetRegistration` (proof and initial `AccountAssetState`)
+- `registerAccountAssetProof(assetId: number, did, counter?: number)` - Generate an `AccountAssetRegistration` (proof and initial `AccountAssetState`). `counter` (0 to 65535, default 0) is the registration's nullifier counter
+- `deriveAccountAssetState(assetId: number, did, counter?: number): AccountAssetState` - Re-derive the initial state `registerAccountAssetProof` returned, from the keys alone, with no leaf index and no pending state
 - `mediatorAffirmationProof(settlementRef, legId, legEnc, accept, assetId, amount)` - Generate a `MediatorAffirmationProof`
 
 #### `MasterSeed`
@@ -253,7 +254,22 @@ Represents the confidential state of an account for a specific asset.
 - `pendingCommitment(): string | undefined` - The pending state's commitment, the leaf the chain inserts if the last proof's transaction succeeds; `undefined` if there is no pending state
 - `counter(): number` - The pending-transaction counter: legs this account affirmed (as sender or receiver) that are not yet claimed, counter-updated or reverted
 - `toJson(): string` - The public values only, no secrets: `{"assetId", "balance" (decimal string), "counter", "leafIndex" (decimal string or null), "commitment", "nullifier", "hasPendingState"}`. It contains no key material, but links the account to its on-chain leaf and its next transaction's nullifier, and shows the confidential balance; don't send it to telemetry or logs
+- `upcomingNullifiers(count: number): string[]` - The nullifiers this state and the next `count - 1` states will publish (`count` from 1 to 256); entry 0 is `nullifier()`. Used to recover a lost state
+- `applyObservedTransition(t: ObservedTransition)` - Replay one update observed on chain, `{ kind, amount?, newCommitment, leafIndex }`; accepted only if the new commitment matches exactly, otherwise throws `CommitmentMismatch` and changes nothing. Used to recover a lost state, or to resync a pending state whose transaction landed
 - `assetMintingProof`, `senderAffirmProof`, `receiverAffirmProof`, `receiverClaimProof`, `senderCounterUpdateProof`, `senderRevertProof` - Generate the proofs that update this state
+
+#### Recovering state
+
+A host that has lost its local `AccountAssetState` can rebuild it from the keys. The first step is `keys.deriveAccountAssetState(assetId, did, counter?)`, which returns the state the registration created; find its `commitment()` on chain and set the leaf index with `setLeafIndex`. Next, `state.upcomingNullifiers(count)` computes the nullifiers the account's next states will publish: they depend only on the keys and the registration, so the host can look the chain's state updates up by nullifier before it knows anything else about the account's history. Then it replays each update it finds, in order, with `state.applyObservedTransition({ kind, amount, newCommitment, leafIndex })`: `kind` is the indexer's `ConfidentialAccountStateUpdateKind`, `amount` the minted amount or the decrypted leg amount (left out for `ReceiverAffirmation`, `SenderUpdateCounter` and `ReceiverRevertAffirmation`), and `newCommitment` and `leafIndex` the leaf the update inserted. `leafIndex` must be a `bigint`: indexer IDs usually arrive as strings, so wrap them with `BigInt(...)`. The state accepts an update only if it reproduces that leaf exactly, so the recovered state (balance, counter and randomness) is verified: a wrong indexer can stop recovery with `CommitmentMismatch` but can't make the host adopt a wrong state. The leaf index is not verified; it is taken as given, and `toBytes()` saves it. A wrong leaf index can't move funds (the next proof would fail), but check it before persisting, as below. The full procedure (looking up the updates and replaying them) is in the recovery design (`docs/ACCOUNT_STATE_RECOVERY.md` in the `confidential-assets-ui` repository, sections 1.4, 2 and 3).
+
+When no update matches the next nullifier, finish with the design's steps 5 and 6:
+
+- Step 5: confirm the final `state.nullifier()` is unspent on chain (if the indexer is behind the chain, wait and retry), and check that the chain's account leaf at `state.leafIndex()` equals `state.commitment()`. Only then persist the state with `toBytes()`.
+- Step 6: for incoming legs the account hasn't acted on yet, which left no update under its nullifiers, scan the open legs with `SettlementLegEncrypted.identifyRole(keys)`, and `tryDecrypt` only the legs it is a party to.
+
+The indexer must store, and the host must compare, nullifiers and commitments in the canonical form: `0x` followed by lowercase hex, as `tests/vectors/recovery-v1.json` shows and as `upcomingNullifiers`, `nullifier()` and `commitment()` return them. The host-side lookups are plain string comparisons, so `0xAB…` or a bare `ab…` won't match.
+
+Asking an indexer or RPC node for exact nullifiers tells its operator which updates, and which future transactions, are yours. Against a service you don't run, fetch whole buckets instead: `nullifierPrefix(nullifier): number` gives a nullifier's 16-bit bucket, the first two bytes of its 32-byte encoding read big-endian (the first four hex digits after `0x`). It accepts `0x`, `0X` or bare hex in either case. `tests/vectors/recovery-v1.json` pins the nullifiers, prefixes and commitments of five derived states, for indexers to test against.
 
 ### Asset Management
 
@@ -298,6 +314,7 @@ The zero-knowledge proof for a settlement.
 An encrypted settlement leg, and all encrypted legs of a settlement.
 
 - `tryDecrypt(keys: AccountKeys)` - Decrypt as the sender or receiver
+- `SettlementLegEncrypted.identifyRole(keys: AccountKeys): "Sender" | "Receiver" | undefined` - Whether the account is the leg's sender or receiver, without decrypting the amount; `"Sender"` when it is both (a self-transfer). Throws `DecodeFailed` for a malformed leg, where `tryDecrypt` returns `undefined`: catch errors per leg when scanning
 - `SettlementLegEncrypted.tryDecryptAsMediatorOrAuditor(encryptionKey: EncryptionKeyPair, maxAssetId?, affirmationKey?, maxAmount?)` - Decrypt as an auditor or mediator
 - `SettlementLegsEncrypted.tryDecryptAsMediatorOrAuditor(encryptionKey: EncryptionKeyPair, affirmationKey?, maxAmount?)` - Same, for all legs
 

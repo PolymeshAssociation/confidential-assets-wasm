@@ -214,7 +214,11 @@ fn memo_string_is_utf8_not_hex() {
 #[wasm_bindgen_test]
 fn balance_is_bigint() {
     let registration = keys()
-        .register_account_asset_proof(1, JsValue::from_str(VALID_DID).unchecked_into())
+        .register_account_asset_proof(
+            1,
+            JsValue::from_str(VALID_DID).unchecked_into(),
+            JsValue::UNDEFINED,
+        )
         .unwrap();
     let state = registration.get_account_asset_state();
     let balance = state.balance();
@@ -228,7 +232,7 @@ fn bindings_reject_coerced_inputs() {
     let keys = keys();
     // A number used to become 32 zero bytes.
     let err = keys
-        .register_account_asset_proof(1, JsValue::from(32).unchecked_into())
+        .register_account_asset_proof(1, JsValue::from(32).unchecked_into(), JsValue::UNDEFINED)
         .err()
         .expect("a number DID must be rejected");
     assert_eq!(thrown_code(err), "InvalidInput");

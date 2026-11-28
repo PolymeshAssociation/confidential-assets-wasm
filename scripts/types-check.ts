@@ -17,6 +17,7 @@ import {
     SettlementBuilder,
     SettlementProof,
     generateMnemonic,
+    nullifierPrefix,
     type AccountPublicKeyLike,
     type AccountPublicKeysLike,
     type BalanceLike,
@@ -25,9 +26,11 @@ import {
     type DartWasmError,
     type DidLike,
     type EncryptionPublicKeyLike,
+    type ObservedTransition,
     type SettlementLegEncrypted,
     type SettlementLegsEncrypted,
     type TextOrBytes,
+    type TransitionKind,
 } from '../pkg-node/polymesh_dart_wasm.js';
 
 const seed = MasterSeed.fromMnemonic(generateMnemonic());
@@ -49,6 +52,41 @@ new LegBuilder(a, b, asset, [5]);
 const did: DidLike = '0x' + '07'.repeat(32);
 const registration = keys.registerAccountAssetProof(1, did);
 keys.registerAccountAssetProof(1, new Uint8Array(32));
+keys.registerAccountAssetProof(1, did, 1);
+// @ts-expect-error the registration counter is a number
+keys.registerAccountAssetProof(1, did, '1');
+// Recovery: the initial state, from the keys alone.
+const derived: AccountAssetState = keys.deriveAccountAssetState(1, did);
+keys.deriveAccountAssetState(1, new Uint8Array(32), 0);
+// @ts-expect-error the registration counter is a number
+keys.deriveAccountAssetState(1, did, 1n);
+// @ts-expect-error a number is not a DID
+keys.deriveAccountAssetState(1, 32);
+// The nullifier lookahead and the lookup prefix.
+const upcoming: string[] = derived.upcomingNullifiers(32);
+const prefix: number = nullifierPrefix(upcoming[0]);
+// @ts-expect-error the nullifier count is a number
+derived.upcomingNullifiers('32');
+// @ts-expect-error a nullifier is a hex string
+nullifierPrefix(new Uint8Array(32));
+// Replaying an observed update.
+const minted: ObservedTransition = {
+    kind: 'AssetMinting',
+    amount: 1000n,
+    newCommitment: derived.commitment(),
+    leafIndex: 1n,
+};
+derived.applyObservedTransition(minted);
+derived.applyObservedTransition({ kind: 'ReceiverAffirmation', newCommitment: '0x00', leafIndex: 2n });
+// A null amount, as the indexer's rows carry for the kinds without one, means no amount.
+derived.applyObservedTransition({ kind: 'SenderUpdateCounter', amount: null, newCommitment: '0x00', leafIndex: 3n });
+const kind: TransitionKind = 'InstantReceiverAffirmation';
+// @ts-expect-error a registration isn't a transition kind
+derived.applyObservedTransition({ kind: 'AccountAssetRegistration', newCommitment: '0x00', leafIndex: 1n });
+// @ts-expect-error the leaf index is a bigint
+derived.applyObservedTransition({ kind: 'ReceiverAffirmation', newCommitment: '0x00', leafIndex: 1 });
+// @ts-expect-error the new commitment is a hex string
+derived.applyObservedTransition({ kind: 'ReceiverAffirmation', newCommitment: new Uint8Array(32), leafIndex: 1n });
 // @ts-expect-error a number is not a DID
 keys.registerAccountAssetProof(1, 32);
 
@@ -171,4 +209,4 @@ new AccountLeafPathBuilder(0n, 2, 1).setRoot('0x00');
 new AccountLeafPathBuilder(0n, 2, 1).setRoot([1, 2]);
 const bytes: BytesLike = new Uint8Array([1]);
 const amount: BalanceLike = 1n;
-export { amount, asNumber, fromBytes, balance, bytes, encLike, fromJs, keyLike, keysLike, memo, memoText, text };
+export { amount, asNumber, fromBytes, balance, bytes, encLike, fromJs, keyLike, keysLike, kind, memo, memoText, text };
