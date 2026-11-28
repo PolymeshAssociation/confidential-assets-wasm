@@ -959,9 +959,24 @@ impl AccountAssetState {
     /// Generates a zero-knowledge proof for the sender to revert (cancel) their affirmation
     /// of a settlement leg.
     ///
-    /// If a sender has affirmed a settlement leg but wants to cancel before the receiver
-    /// claims the assets, they can generate a revert proof. This unlocks the previously
-    /// locked assets and returns them to the sender's available balance.
+    /// The proof takes back the leg amount that the sender's affirmation took from the balance,
+    /// and takes away the pending transaction counter that the affirmation added (see
+    /// `counter()`).
+    ///
+    /// The chain accepts the revert only if this account has affirmed this leg as sender, and
+    /// only while the settlement is pending or after it was rejected:
+    /// * On a pending settlement, the revert **rejects the whole settlement**, and this leg's
+    ///   sender status becomes final, so it can't be affirmed again. It is not a harmless undo.
+    /// * On a rejected settlement, it takes the amount back (and finalizes the settlement once
+    ///   every party has finished).
+    /// * Once the settlement has executed, the chain refuses the revert
+    ///   (`SettlementAlreadyExecuted`): update the counter with `senderCounterUpdateProof()`
+    ///   instead. If this account hasn't affirmed the leg, it fails with
+    ///   `InvalidAffirmationStatusTransition`.
+    ///
+    /// This method can't see the settlement's or the leg's status on chain. A revert the chain
+    /// refuses still builds a proof and leaves a pending state: if the transaction fails, call
+    /// `discardPendingState()`.
     ///
     /// # Arguments
     /// * `keys` - The account keys proving ownership of this account.
@@ -994,9 +1009,21 @@ impl AccountAssetState {
     ///   null
     /// );
     ///
-    /// // Submit the revert proof to cancel the sender's affirmation
-    /// const results = await sender.senderRevert(revertProof);
-    /// senderAccountState.commitPendingState(results.leafIndex());
+    /// try {
+    ///   const results = await sender.senderRevert(revertProof);
+    ///   senderAccountState.commitPendingState(results.leafIndex());
+    /// } catch (err) {
+    ///   // Refused by the chain (a dispatch error such as `SettlementAlreadyExecuted`): nothing
+    ///   // changed on chain, so drop the pending state. If the outcome is unknown (a client-side
+    ///   // failure after the transaction may have landed), keep it: look up
+    ///   // `revertProof.nullifier()` and resync with `applyObservedTransition` if it landed, or
+    ///   // call `discardPendingState()` once you know it didn't. `isChainRefusal` stands for
+    ///   // that test.
+    ///   if (isChainRefusal(err)) {
+    ///     senderAccountState.discardPendingState();
+    ///   }
+    ///   throw err;
+    /// }
     /// ```
     #[wasm_bindgen(js_name = senderRevertProof)]
     #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
@@ -1246,23 +1273,25 @@ impl AccountAssetState {
     /// leg's status on chain. A revert the chain refuses still builds a proof and leaves a pending
     /// state: if the transaction fails, call `discardPendingState()`.
     ///
-    /// `PolymeshSigner` has no receiver revert call yet: submit `proof.toHex()` as the
-    /// `confidentialAssets.receiverRevertAffirmation(proof)` extrinsic with Polkadot.js.
+    /// Submit the proof with `PolymeshSigner.receiverRevert()`, or as the
+    /// `confidentialAssets.receiverRevertAffirmation` extrinsic with Polkadot.js
+    /// (`proof.toHex()`).
     ///
     /// It takes the same arguments as `receiverAffirmProof()`, and checks them in the same order.
     ///
     /// # Arguments
     /// * `keys` - The account keys proving ownership of this account.
     /// * `path` - The curve tree path from the account leaf to the tree root.
-    /// * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex string
-    ///   with an optional `0x`/`0X` prefix.
+    /// * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex
+    ///   string with an optional `0x`/`0X` prefix.
     /// * `leg_id` - The leg ID within the settlement.
     /// * `leg_enc` - The encrypted settlement leg.
     /// * `asset_id` - The asset ID being reverted (must match the leg's asset).
     /// * `amount` - Optional amount for validation. Pass `null` or `undefined` to skip.
     ///
     /// # Returns
-    /// A `ReceiverRevertAffirmationProof` that can be submitted to the blockchain.
+    /// A `ReceiverRevertAffirmationProof` that can be submitted via
+    /// `PolymeshSigner.receiverRevert()`.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if the settlement reference is invalid.
@@ -1285,18 +1314,19 @@ impl AccountAssetState {
     ///   null
     /// );
     ///
-    /// // `PolymeshSigner` has no receiver revert call yet: submit the proof with Polkadot.js,
-    /// // then find the transaction's `AccountStateUpdated` event by `revertProof.nullifier()`
-    /// // and take its leaf index. `submitReceiverRevert` stands for that code.
     /// try {
-    ///   const leafIndex = await submitReceiverRevert(
-    ///     api.tx.confidentialAssets.receiverRevertAffirmation(revertProof.toHex())
-    ///   );
-    ///   receiverAccountState.commitPendingState(leafIndex);
+    ///   const results = await receiver.receiverRevert(revertProof);
+    ///   receiverAccountState.commitPendingState(results.leafIndex());
     /// } catch (err) {
-    ///   // The chain refused the revert (for example `SettlementAlreadyExecuted`): the state
-    ///   // didn't change on chain, so drop the pending state.
-    ///   receiverAccountState.discardPendingState();
+    ///   // Refused by the chain (a dispatch error such as `SettlementAlreadyExecuted`): nothing
+    ///   // changed on chain, so drop the pending state. If the outcome is unknown (a client-side
+    ///   // failure after the transaction may have landed), keep it: look up
+    ///   // `revertProof.nullifier()` and resync with `applyObservedTransition` if it landed, or
+    ///   // call `discardPendingState()` once you know it didn't. `isChainRefusal` stands for
+    ///   // that test.
+    ///   if (isChainRefusal(err)) {
+    ///     receiverAccountState.discardPendingState();
+    ///   }
     ///   throw err;
     /// }
     /// ```
@@ -1366,8 +1396,8 @@ impl AccountAssetState {
     /// and leaves a pending state, and the refused transaction changes nothing on chain: if the
     /// chain refuses it, call `discardPendingState()`.
     ///
-    /// `PolymeshSigner` has no instant sender affirmation call yet: submit `proof.toHex()` as the
-    /// `confidentialAssets.instantSenderAffirmation(proof)` extrinsic with Polkadot.js.
+    /// Submit the proof with `PolymeshSigner.instantSenderAffirmation()`, or as the
+    /// `confidentialAssets.instantSenderAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
     ///
     /// It takes the same arguments as `senderAffirmProof()`, and checks them in the same order,
     /// with the same errors.
@@ -1375,8 +1405,8 @@ impl AccountAssetState {
     /// # Arguments
     /// * `keys` - The account keys proving ownership of this account.
     /// * `path` - The curve tree path from the account leaf to the tree root.
-    /// * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex string
-    ///   with an optional `0x`/`0X` prefix.
+    /// * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex
+    ///   string with an optional `0x`/`0X` prefix.
     /// * `leg_id` - The leg ID within the settlement.
     /// * `leg_enc` - The encrypted settlement leg.
     /// * `asset_id` - The asset ID being sent (must match the leg's asset).
@@ -1386,7 +1416,8 @@ impl AccountAssetState {
     ///   `PolymeshSigner.accountIdBytes()`). Omit it for the standalone affirmation.
     ///
     /// # Returns
-    /// An `InstantSenderAffirmationProof` that can be submitted to the blockchain.
+    /// An `InstantSenderAffirmationProof` that can be submitted via
+    /// `PolymeshSigner.instantSenderAffirmation()`.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if the settlement reference is invalid.
@@ -1407,7 +1438,12 @@ impl AccountAssetState {
     ///   settlementRef, 0, 'Sender'
     /// );
     /// if (pending.toNumber() !== 1 || status.isNone || !status.unwrap().isPending) {
-    ///   throw new Error('Not the last pending affirmation: use senderAffirmProof() instead');
+    ///   // The settlement isn't pending, other parties have yet to affirm (affirm with
+    ///   // `senderAffirmProof()` instead), or this account has already affirmed the leg.
+    ///   throw new Error(
+    ///     "An instant affirmation would be refused: not the settlement's last pending " +
+    ///     'affirmation for this sender'
+    ///   );
     /// }
     ///
     /// const proof = senderAccountState.instantSenderAffirmProof(
@@ -1420,20 +1456,16 @@ impl AccountAssetState {
     ///   null
     /// );
     ///
-    /// // `PolymeshSigner` has no instant sender affirmation call yet: submit the proof with
-    /// // Polkadot.js, then find the transaction's `AccountStateUpdated` event by
-    /// // `proof.nullifier()` and take its leaf index. `submitInstantSend` stands for that code.
     /// try {
-    ///   const leafIndex = await submitInstantSend(
-    ///     api.tx.confidentialAssets.instantSenderAffirmation(proof.toHex())
-    ///   );
-    ///   senderAccountState.commitPendingState(leafIndex);
+    ///   const results = await sender.instantSenderAffirmation(proof);
+    ///   senderAccountState.commitPendingState(results.leafIndex());
     /// } catch (err) {
     ///   // Refused by the chain (a dispatch error such as `NotLastPendingAffirmation`): nothing
     ///   // changed on chain, so drop the pending state. If the outcome is unknown (a client-side
     ///   // failure after the transaction may have landed), keep it: look up `proof.nullifier()`
-    ///   // and resync with `applyObservedTransition` if it landed. `isChainRefusal` stands for
-    ///   // that test.
+    ///   // and resync with `applyObservedTransition` if it landed, or call
+    ///   // `discardPendingState()` once you know it didn't. `isChainRefusal` stands for that
+    ///   // test.
     ///   if (isChainRefusal(err)) {
     ///     senderAccountState.discardPendingState();
     ///   }
@@ -1509,8 +1541,9 @@ impl AccountAssetState {
     /// and leaves a pending state, and the refused transaction changes nothing on chain: if the
     /// chain refuses it, call `discardPendingState()`.
     ///
-    /// `PolymeshSigner` has no instant receiver affirmation call yet: submit `proof.toHex()` as the
-    /// `confidentialAssets.instantReceiverAffirmation(proof)` extrinsic with Polkadot.js.
+    /// Submit the proof with `PolymeshSigner.instantReceiverAffirmation()`, or as the
+    /// `confidentialAssets.instantReceiverAffirmation` extrinsic with Polkadot.js
+    /// (`proof.toHex()`).
     ///
     /// It takes the same arguments as `receiverAffirmProof()`, and checks them in the same order,
     /// with the same errors.
@@ -1518,8 +1551,8 @@ impl AccountAssetState {
     /// # Arguments
     /// * `keys` - The account keys proving ownership of this account.
     /// * `path` - The curve tree path from the account leaf to the tree root.
-    /// * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex string
-    ///   with an optional `0x`/`0X` prefix.
+    /// * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex
+    ///   string with an optional `0x`/`0X` prefix.
     /// * `leg_id` - The leg ID within the settlement.
     /// * `leg_enc` - The encrypted settlement leg.
     /// * `asset_id` - The asset ID being received (must match the leg's asset).
@@ -1529,7 +1562,8 @@ impl AccountAssetState {
     ///   `PolymeshSigner.accountIdBytes()`). Omit it for the standalone affirmation.
     ///
     /// # Returns
-    /// An `InstantReceiverAffirmationProof` that can be submitted to the blockchain.
+    /// An `InstantReceiverAffirmationProof` that can be submitted via
+    /// `PolymeshSigner.instantReceiverAffirmation()`.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if the settlement reference is invalid.
@@ -1549,7 +1583,12 @@ impl AccountAssetState {
     ///   settlementRef, 0, 'Receiver'
     /// );
     /// if (pending.toNumber() !== 1 || status.isNone || !status.unwrap().isPending) {
-    ///   throw new Error('Not the last pending affirmation: use receiverAffirmProof() instead');
+    ///   // The settlement isn't pending, other parties have yet to affirm (affirm with
+    ///   // `receiverAffirmProof()` instead), or this account has already affirmed the leg.
+    ///   throw new Error(
+    ///     "An instant affirmation would be refused: not the settlement's last pending " +
+    ///     'affirmation for this receiver'
+    ///   );
     /// }
     ///
     /// const proof = receiverAccountState.instantReceiverAffirmProof(
@@ -1562,20 +1601,16 @@ impl AccountAssetState {
     ///   null
     /// );
     ///
-    /// // `PolymeshSigner` has no instant receiver affirmation call yet: submit the proof with
-    /// // Polkadot.js, then find the transaction's `AccountStateUpdated` event by
-    /// // `proof.nullifier()` and take its leaf index. `submitInstantReceive` stands for that code.
     /// try {
-    ///   const leafIndex = await submitInstantReceive(
-    ///     api.tx.confidentialAssets.instantReceiverAffirmation(proof.toHex())
-    ///   );
-    ///   receiverAccountState.commitPendingState(leafIndex);
+    ///   const results = await receiver.instantReceiverAffirmation(proof);
+    ///   receiverAccountState.commitPendingState(results.leafIndex());
     /// } catch (err) {
     ///   // Refused by the chain (a dispatch error such as `NotLastPendingAffirmation`): nothing
     ///   // changed on chain, so drop the pending state. If the outcome is unknown (a client-side
     ///   // failure after the transaction may have landed), keep it: look up `proof.nullifier()`
-    ///   // and resync with `applyObservedTransition` if it landed. `isChainRefusal` stands for
-    ///   // that test.
+    ///   // and resync with `applyObservedTransition` if it landed, or call
+    ///   // `discardPendingState()` once you know it didn't. `isChainRefusal` stands for that
+    ///   // test.
     ///   if (isChainRefusal(err)) {
     ///     receiverAccountState.discardPendingState();
     ///   }

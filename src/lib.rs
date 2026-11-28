@@ -15,6 +15,10 @@
 
 use wasm_bindgen::prelude::*;
 
+// The generated chain API (`polymesh_api`) names `::alloc` paths.
+#[cfg(feature = "polymesh-client")]
+extern crate alloc;
+
 #[cfg(feature = "polymesh-client")]
 use polymesh_api_client::IdentityId;
 
@@ -41,6 +45,8 @@ mod client;
 mod curve_tree;
 mod key_file;
 mod keys;
+#[cfg(feature = "polymesh-client")]
+mod polymesh_api;
 mod recovery;
 // Its `getter_with_clone` structs get generated `.clone()` getters for their `Copy` fields too.
 #[allow(clippy::clone_on_copy)]

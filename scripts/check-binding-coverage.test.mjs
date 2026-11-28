@@ -12,7 +12,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { check, stripJs, stripRust, testItems } from './check-binding-coverage.mjs';
+import { allowListIds, check, stripJs, stripRust, testItems } from './check-binding-coverage.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, 'check-binding-coverage.mjs');
@@ -20,10 +20,15 @@ const fixtures = path.join(here, 'check-binding-coverage.fixtures');
 const dts = readFileSync(path.join(fixtures, 'api.d.ts'), 'utf8');
 const allow = JSON.parse(readFileSync(path.join(fixtures, 'allow.json'), 'utf8'));
 
-const run = (allowFile) =>
-  spawnSync(process.execPath, [script, '--root', fixtures, '--allow', allowFile, 'api.d.ts'], {
-    encoding: 'utf8',
-  });
+const run = (...allowFiles) =>
+  spawnSync(
+    process.execPath,
+    [script, '--root', fixtures, ...allowFiles.flatMap((f) => ['--allow', f]), 'api.d.ts'],
+    { encoding: 'utf8' },
+  );
+
+/** The fixture allow-list as a `{ binding: reason }` object. */
+const withReasons = (ids) => Object.fromEntries(ids.map((id) => [id, 'needs a live node']));
 
 test('covers exactly the bindings a wasm test or script calls', () => {
   const { covered } = check({ dts, root: fixtures, allow });
@@ -99,6 +104,40 @@ test('an untested binding missing from the allow-list fails', () => {
 test('an unsorted allow-list fails', () => {
   const { problems } = check({ dts, root: fixtures, allow: [...allow].reverse() });
   assert.ok(problems.includes('The allow-list must be a sorted array without duplicates.'));
+});
+
+test('an allow-list object with a reason per binding passes', () => {
+  const { problems } = check({ dts, root: fixtures, allow: withReasons(allow) });
+  assert.deepEqual(problems, []);
+});
+
+test('an allow-list object entry without a reason fails', () => {
+  const json = { ...withReasons(allow), 'Widget.spin': '', 'version()': null };
+  const { problems } = check({ dts, root: fixtures, allow: json });
+  assert.deepEqual(problems, [
+    'The allow-list must give each binding a reason (a non-empty string); these have none:',
+    '  Widget.spin',
+    '  version()',
+  ]);
+});
+
+test('an allow-list object with unsorted keys fails', () => {
+  const json = withReasons([...allow].reverse());
+  assert.deepEqual(allowListIds(json).problems, ['The allow-list must have sorted keys.']);
+});
+
+test('several allow-lists: their union, each binding in one', () => {
+  const r = run('allow-split-array.json', 'allow-split-reasons.json');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /14 exported bindings, 5 tested, 9 allow-listed/);
+
+  const both = run('allow.json', 'allow-split-reasons.json');
+  assert.equal(both.status, 1);
+  assert.match(both.stderr, /These are in more than one allow-list:\n {2}Widget\.spin\n/);
+
+  const missing = run('allow-split-array.json');
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /appear in no wasm test:\n {2}Widget\.spin\n/);
 });
 
 test('stripRust blanks comments and literals, keeps lifetimes and line structure', () => {

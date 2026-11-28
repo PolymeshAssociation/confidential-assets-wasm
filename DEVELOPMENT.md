@@ -69,13 +69,14 @@ This creates minimal, optimized WASM bindings with only proof generation APIs.
 ```bash
 ./build_with_rust_client.sh
 ```
-This includes `PolymeshClient`, `PolymeshSigner`, and related APIs.
+This includes `PolymeshClient`, `PolymeshSigner`, and related APIs. `FEATURES=dev-helpers ./build_with_rust_client.sh` also includes the development-chain helpers `PolymeshClient.onboardSigner` and `onboardConfidentialRoles` (the `dev-helpers` feature), which Alice signs.
 
 The feature flag in `Cargo.toml`:
 ```toml
 [features]
-default = []  # Empty - no PolymeshClient by default
-polymesh-client = ["polymesh-api-client", "polymesh-api", ...]
+default = ["decode_checks", "console_error_panic_hook"]  # no PolymeshClient by default
+polymesh-client = ["serde", "polymesh-api-client", "polymesh-api-codegen-macro", ...]
+dev-helpers = ["polymesh-client"]  # onboardSigner, onboardConfidentialRoles
 ```
 
 **Key differences:**
@@ -242,6 +243,8 @@ The `PolymeshClient` provides convenient wrappers for Polymesh-specific operatio
 ./build_with_rust_client.sh
 ```
 
+The example below also uses the development-chain helpers `onboardSigner` and `onboardConfidentialRoles`, which need the `dev-helpers` feature: `FEATURES=dev-helpers ./build_with_rust_client.sh`.
+
 After building, you can use PolymeshClient and PolymeshSigner:
 
 ```typescript
@@ -263,12 +266,12 @@ async function main() {
   let issuerDid = await issuer.identity();
   
   if (!issuerDid) {
-    // Onboard new account
+    // Onboard new account (development chains; needs the `dev-helpers` feature)
     await client.onboardSigner(issuer);
     issuerDid = await issuer.identity();
   }
 
-  // Development chains only: add the DART role claims (Alice is the trusted claim issuer)
+  // Development chains only (`dev-helpers` feature): add the DART role claims (Alice is the trusted claim issuer)
   await client.onboardConfidentialRoles(issuer, ["AssetCreator"]);
   // Other chains: the trusted claim issuer signs
   // await trustedIssuer.addConfidentialRoleClaims(issuerDid, ["AssetCreator"]);

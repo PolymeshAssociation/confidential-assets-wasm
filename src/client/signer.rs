@@ -1,7 +1,7 @@
 use crate::WasmError;
 use bounded_collections::{BoundedBTreeMap, BoundedBTreeSet, TryCollect};
 
-use polymesh_api::{
+use crate::polymesh_api::{
     types::{
         polymesh_primitives::{
             identity_claim::{Claim, Scope},
@@ -11,9 +11,9 @@ use polymesh_api::{
     },
     Api, WrappedCall,
 };
-use polymesh_api_client::{
-    AccountId, BlockHash, DefaultSigner, IdentityId, Signer, TransactionResults,
-};
+#[cfg(feature = "dev-helpers")]
+use polymesh_api_client::AccountId;
+use polymesh_api_client::{BlockHash, DefaultSigner, IdentityId, Signer, TransactionResults};
 use polymesh_dart::{
     AssetKeys as NativeAssetKeys, AssetState as NativeAssetState,
     BatchedAccountAssetRegistrationProof, SettlementRef,
@@ -21,17 +21,25 @@ use polymesh_dart::{
 use wasm_bindgen::prelude::*;
 
 use crate::convert::{
-    block_hash_to_js, did_to_js, parse_asset_data, parse_did, settlement_ref_to_js,
+    block_hash_to_js, did_to_js, parse_asset_data, parse_did, parse_roles, parse_string,
+    settlement_ref_to_js,
 };
+use crate::core::codec::hex_encode;
 use crate::error::Error;
+use crate::polymesh_api::types::polymesh_dart::bp::account::AccountStateCommitment;
+use crate::WasmResult;
 use crate::{asset::AssetState, AccountPublicKeys, DidLike, MediatorAffirmationProof, TextOrBytes};
 use crate::{
     keys::{AccountRegistrationProof, EncryptionPublicKey},
-    AccountAssetRegistrationProof, InstantSettlementProof, ReceiverAffirmationProof,
-    ReceiverClaimProof, SenderAffirmationProof, SenderCounterUpdateProof,
+    AccountAssetRegistrationProof, InstantReceiverAffirmationProof, InstantSenderAffirmationProof,
+    InstantSettlementProof, ReceiverAffirmationProof, ReceiverClaimProof,
+    ReceiverRevertAffirmationProof, SenderAffirmationProof, SenderCounterUpdateProof,
     SenderRevertAffirmationProof, SettlementProof,
 };
 use crate::{scale_convert, AssetMintingProof};
+use codec::Encode;
+
+use super::from_chain;
 
 /// A signer for submitting transactions to the Polymesh blockchain.
 ///
@@ -60,7 +68,7 @@ use crate::{scale_convert, AssetMintingProof};
 /// // Query or create the identity
 /// let did = await signer.identity();
 /// if (did === null) {
-///     await client.onboardSigner(signer);
+///     await client.onboardSigner(signer); // development chains, `dev-helpers` builds only
 ///     did = await signer.identity();
 /// }
 /// console.log('DID:', did);
@@ -106,6 +114,7 @@ impl PolymeshSigner {
     ///
     /// # Returns
     /// A `PolymeshSigner` for Alice's account.
+    #[cfg(feature = "dev-helpers")]
     pub fn alice(api: &Api, finalize: bool) -> Self {
         Self::new(polymesh_api_client::dev::alice(), api, finalize)
     }
@@ -162,6 +171,7 @@ impl PolymeshSigner {
     /// # Errors
     /// * Throws if the account is already onboarded.
     /// * Throws if the sudo call fails (not available on production).
+    #[cfg(feature = "dev-helpers")]
     pub(crate) async fn onboard_signer(&mut self, account_id: AccountId) -> Result<(), Error> {
         // Use a batch call to onboard the new signer.
         let mut res = self
@@ -327,7 +337,7 @@ impl PolymeshSigner {
     /// let did = await signer.identity();
     /// if (did === null) {
     ///     console.log('Account has no identity, onboarding...');
-    ///     await client.onboardSigner(signer);
+    ///     await client.onboardSigner(signer); // development chains, `dev-helpers` builds only
     ///     did = await signer.identity();
     /// }
     /// console.log('Identity DID:', did);
@@ -354,7 +364,9 @@ impl PolymeshSigner {
     /// * `roles` - Any of `"AssetCreator"`, `"Auditor"` and `"Mediator"`.
     ///
     /// # Errors
-    /// * Throws if `did` is malformed, `roles` is empty, a role is unknown, or the transaction fails.
+    /// * Throws `InvalidInput` if `did` is malformed, or `roles` isn't an array of strings, is
+    ///   empty, or holds an unknown role.
+    /// * Throws `Chain` if the transaction fails.
     ///
     /// # Example
     /// ```javascript
@@ -365,10 +377,10 @@ impl PolymeshSigner {
     pub async fn add_confidential_role_claims(
         &mut self,
         did: DidLike,
-        roles: Vec<String>,
+        #[wasm_bindgen(unchecked_param_type = "string[]")] roles: JsValue,
     ) -> Result<(), JsValue> {
         let did = parse_did(&did)?;
-        let scopes = role_claim_scopes(&roles)?;
+        let scopes = role_claim_scopes(&parse_roles(&roles)?)?;
         self.add_custom_kyc_claims(did, scopes)
             .await
             .map_err(|e| WasmError::chain(format!("Failed to add role claims: {}", e)))?;
@@ -441,8 +453,9 @@ impl PolymeshSigner {
     /// Only the specified mediators and auditors can decrypt transaction details.
     ///
     /// # Arguments
-    /// * `name` - The name of the asset (string).
-    /// * `symbol` - The ticker symbol for the asset (string).
+    /// * `name` - The name of the asset (string). A value that isn't a string throws `InvalidInput`.
+    /// * `symbol` - The ticker symbol for the asset (string). A value that isn't a string throws
+    ///   `InvalidInput`.
     /// * `decimals` - The number of decimal places for the asset (u8).
     /// * `mediators` - Array of `EncryptionPublicKey` objects for mediators. Mediators have special
     ///   privileges in the asset system. Pass an empty array if no mediators are needed.
@@ -489,13 +502,15 @@ impl PolymeshSigner {
     #[wasm_bindgen(js_name = createAsset)]
     pub async fn create_asset(
         &mut self,
-        name: String,
-        symbol: String,
+        #[wasm_bindgen(unchecked_param_type = "string")] name: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string")] symbol: JsValue,
         decimals: u8,
         mediators: Vec<AccountPublicKeys>,
         auditors: Vec<EncryptionPublicKey>,
         data: TextOrBytes,
     ) -> Result<CreateAssetResult, JsValue> {
+        let name = parse_string(&name, "name")?;
+        let symbol = parse_string(&symbol, "symbol")?;
         let mediators: BoundedBTreeMap<_, _, _> = mediators
             .into_iter()
             .map(|k| (k.account.inner, k.encryption.inner))
@@ -580,7 +595,7 @@ impl PolymeshSigner {
             }
         }
 
-        // Transactino must have failed if we reach here.
+        // Transaction must have failed if we reach here.
         Err(
             WasmError::chain("Create asset transaction finalized without AssetCreated event")
                 .into(),
@@ -653,15 +668,13 @@ impl PolymeshSigner {
                 ))
             })?;
 
-        AccountStateResult::from_tx(res)
-            .await
-            .map_err(|e| {
-                WasmError::chain(format!(
-                    "Failed to process register account asset transaction: {}",
-                    e
-                ))
-            })
-            .map_err(JsValue::from)
+        Ok(
+            AccountStateResult::from_tx(
+                res,
+                "Failed to process register account asset transaction",
+            )
+            .await?,
+        )
     }
 
     /// Mint confidential asset tokens to an account.
@@ -721,12 +734,7 @@ impl PolymeshSigner {
             .await
             .map_err(|e| WasmError::chain(format!("Failed to submit mint asset call: {}", e)))?;
 
-        AccountStateResult::from_tx(res)
-            .await
-            .map_err(|e| {
-                WasmError::chain(format!("Failed to process mint asset transaction: {}", e))
-            })
-            .map_err(JsValue::from)
+        Ok(AccountStateResult::from_tx(res, "Failed to process mint asset transaction").await?)
     }
 
     /// Create a settlement from a settlement proof.
@@ -787,15 +795,10 @@ impl PolymeshSigner {
             .await
             .map_err(|e| WasmError::chain(format!("Failed to submit settlement call: {}", e)))?;
 
-        CreateSettlementResult::from_tx(res)
-            .await
-            .map_err(|e| {
-                WasmError::chain(format!(
-                    "Failed to process create settlement transaction: {}",
-                    e
-                ))
-            })
-            .map_err(JsValue::from)
+        Ok(
+            CreateSettlementResult::from_tx(res, "Failed to process create settlement transaction")
+                .await?,
+        )
     }
 
     /// Creates and settles a settlement in one transaction.
@@ -914,15 +917,10 @@ impl PolymeshSigner {
                 WasmError::chain(format!("Failed to submit sender affirmation call: {}", e))
             })?;
 
-        AccountStateResult::from_tx(res)
-            .await
-            .map_err(|e| {
-                WasmError::chain(format!(
-                    "Failed to process sender affirmation transaction: {}",
-                    e
-                ))
-            })
-            .map_err(JsValue::from)
+        Ok(
+            AccountStateResult::from_tx(res, "Failed to process sender affirmation transaction")
+                .await?,
+        )
     }
 
     /// Sender counter update.
@@ -988,26 +986,32 @@ impl PolymeshSigner {
                 ))
             })?;
 
-        AccountStateResult::from_tx(res)
-            .await
-            .map_err(|e| {
-                WasmError::chain(format!(
-                    "Failed to process sender affirmation transaction: {}",
-                    e
-                ))
-            })
-            .map_err(JsValue::from)
+        Ok(
+            AccountStateResult::from_tx(res, "Failed to process sender counter update transaction")
+                .await?,
+        )
     }
 
-    /// Sender revert/cancellation of a settlement leg.
+    /// Sender revert of an affirmation of a settlement leg.
     ///
-    /// This transaction allows the sender to cancel/revert their affirmation of a settlement leg.
-    /// The sender's balance is restored (the pending deduction is cancelled). This can only be done
-    /// if the receiver hasn't claimed the assets yet.
+    /// Submits a `SenderRevertAffirmationProof` (`confidentialAssets.senderRevertAffirmation`).
+    /// It takes back the leg amount that the sender's affirmation took from the balance, and
+    /// takes away the pending transaction counter that the affirmation added.
+    ///
+    /// The chain accepts the revert only if this account has affirmed this leg as sender, and
+    /// only while the settlement is pending or after it was rejected:
+    /// * On a pending settlement, the revert **rejects the whole settlement**, and this leg's
+    ///   sender status becomes final, so it can't be affirmed again. It is not a harmless undo.
+    /// * On a rejected settlement, it takes the amount back (and finalizes the settlement once
+    ///   every party has finished).
+    /// * Once the settlement has executed, the chain refuses the revert
+    ///   (`SettlementAlreadyExecuted`): update the counter with `senderCounterUpdate()` instead.
+    ///   If this account hasn't affirmed the leg, it fails with
+    ///   `InvalidAffirmationStatusTransition`.
     ///
     /// # Arguments
-    /// * `proof` - A `SenderReversalProof` generated from
-    ///   `AccountAssetState.senderReversalProof(keys, legData, path, counter)`.
+    /// * `proof` - A `SenderRevertAffirmationProof` generated from
+    ///   `AccountAssetState.senderRevertProof(keys, path, settlementRef, legId, legEnc, assetId, amount)`.
     ///
     /// # Returns
     /// An `AccountStateResult` containing:
@@ -1015,26 +1019,42 @@ impl PolymeshSigner {
     /// - The block hash where the reversal was confirmed
     ///
     /// # Errors
-    /// * Throws an error if the proof validation fails.
-    /// * Throws an error if the sender had not affirmed the leg.
-    /// * Throws an error if the receiver has already claimed the assets.
+    /// Throws `Chain` `Failed to create sender revert call: ...` or `Failed to submit sender
+    /// revert call: ...` if the transaction can't be built or submitted, and `Failed to process
+    /// sender revert transaction: ...` if it fails, for example when the chain refuses it.
     ///
     /// # Example
     /// ```javascript
-    /// // Cancel a previously affirmed settlement
+    /// // Revert a previously affirmed leg
     /// const accountCurveTree = await client.getAccountCurveTree();
     /// const path = await accountCurveTree.getLeafPathAndRoot(senderState.leafIndex());
     ///
-    /// const proof = senderState.senderReversalProof(
+    /// const proof = senderState.senderRevertProof(
     ///     senderKeys,
-    ///     decryptedLeg,
     ///     path,
-    ///     senderState.counter()
+    ///     settlementRef,
+    ///     0,  // leg_id
+    ///     encryptedLeg,
+    ///     assetId,
+    ///     null
     /// );
     ///
-    /// const results = await signer.senderRevert(proof);
-    /// senderState.commitPendingState(results.leafIndex());
-    /// console.log('Sender reverted at block:', results.blockHash());
+    /// try {
+    ///     const results = await signer.senderRevert(proof);
+    ///     senderState.commitPendingState(results.leafIndex());
+    ///     console.log('Sender reverted at block:', results.blockHash());
+    /// } catch (err) {
+    ///     // Refused by the chain (a dispatch error such as `SettlementAlreadyExecuted`):
+    ///     // nothing changed on chain, so drop the pending state. If the outcome is unknown (a
+    ///     // client-side failure after the transaction may have landed), keep it: look up
+    ///     // `proof.nullifier()` and resync with `applyObservedTransition` if it landed, or call
+    ///     // `discardPendingState()` once you know it didn't. `isChainRefusal` stands for that
+    ///     // test.
+    ///     if (isChainRefusal(err)) {
+    ///         senderState.discardPendingState();
+    ///     }
+    ///     throw err;
+    /// }
     /// ```
     #[wasm_bindgen(js_name = senderRevert)]
     pub async fn sender_revert(
@@ -1054,15 +1074,94 @@ impl PolymeshSigner {
             .await
             .map_err(|e| WasmError::chain(format!("Failed to submit sender revert call: {}", e)))?;
 
-        AccountStateResult::from_tx(res)
+        Ok(AccountStateResult::from_tx(res, "Failed to process sender revert transaction").await?)
+    }
+
+    /// Receiver revert of an affirmation of a settlement leg.
+    ///
+    /// Submits a `ReceiverRevertAffirmationProof`
+    /// (`confidentialAssets.receiverRevertAffirmation`). The receiver's balance is unchanged;
+    /// the proof takes away the pending transaction counter that the affirmation added.
+    ///
+    /// The chain accepts the revert only if this account has affirmed this leg as receiver, and
+    /// only while the settlement is pending or after it was rejected:
+    /// * On a pending settlement, the revert **rejects the whole settlement**, and this leg's
+    ///   receiver status becomes final, so it can't be affirmed again. It is not a harmless undo.
+    /// * On a rejected settlement, it releases the receiver's affirmation (and finalizes the
+    ///   settlement once every party has).
+    /// * Once the settlement has executed, the chain refuses the revert
+    ///   (`SettlementAlreadyExecuted`): claim the leg with `receiverClaim()` instead. If this
+    ///   account hasn't affirmed the leg, it fails with `InvalidAffirmationStatusTransition`.
+    ///
+    /// # Arguments
+    /// * `proof` - A `ReceiverRevertAffirmationProof` generated from
+    ///   `AccountAssetState.receiverRevertProof(keys, path, settlementRef, legId, legEnc, assetId, amount)`.
+    ///
+    /// # Returns
+    /// An `AccountStateResult` containing:
+    /// - The new leaf index where the receiver's account state was inserted
+    /// - The block hash where the revert was confirmed
+    ///
+    /// # Errors
+    /// Throws `Chain` `Failed to create receiver revert call: ...` or `Failed to submit receiver
+    /// revert call: ...` if the transaction can't be built or submitted, and `Failed to process
+    /// receiver revert transaction: ...` if it fails, for example when the chain refuses it.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const accountCurveTree = await client.getAccountCurveTree();
+    /// const path = await accountCurveTree.getLeafPathAndRoot(receiverState.leafIndex());
+    ///
+    /// const proof = receiverState.receiverRevertProof(
+    ///     receiverKeys,
+    ///     path,
+    ///     settlementRef,
+    ///     0,  // leg_id
+    ///     encryptedLeg,
+    ///     assetId,
+    ///     null
+    /// );
+    ///
+    /// try {
+    ///     const results = await signer.receiverRevert(proof);
+    ///     receiverState.commitPendingState(results.leafIndex());
+    /// } catch (err) {
+    ///     // Refused by the chain (a dispatch error such as `SettlementAlreadyExecuted`):
+    ///     // nothing changed on chain, so drop the pending state. If the outcome is unknown (a
+    ///     // client-side failure after the transaction may have landed), keep it: look up
+    ///     // `proof.nullifier()` and resync with `applyObservedTransition` if it landed, or call
+    ///     // `discardPendingState()` once you know it didn't. `isChainRefusal` stands for that
+    ///     // test.
+    ///     if (isChainRefusal(err)) {
+    ///         receiverState.discardPendingState();
+    ///     }
+    ///     throw err;
+    /// }
+    /// ```
+    #[wasm_bindgen(js_name = receiverRevert)]
+    pub async fn receiver_revert(
+        &mut self,
+        proof: &ReceiverRevertAffirmationProof,
+    ) -> Result<AccountStateResult, JsValue> {
+        let res = self
+            .submit_and_watch(
+                self.api
+                    .call()
+                    .confidential_assets()
+                    .receiver_revert_affirmation(scale_convert(&proof.inner)?)
+                    .map_err(|e| {
+                        WasmError::chain(format!("Failed to create receiver revert call: {}", e))
+                    })?,
+            )
             .await
             .map_err(|e| {
-                WasmError::chain(format!(
-                    "Failed to process sender affirmation transaction: {}",
-                    e
-                ))
-            })
-            .map_err(JsValue::from)
+                WasmError::chain(format!("Failed to submit receiver revert call: {}", e))
+            })?;
+
+        Ok(
+            AccountStateResult::from_tx(res, "Failed to process receiver revert transaction")
+                .await?,
+        )
     }
 
     /// Receiver affirmation of a settlement leg.
@@ -1134,15 +1233,10 @@ impl PolymeshSigner {
                 WasmError::chain(format!("Failed to submit receiver affirmation call: {}", e))
             })?;
 
-        AccountStateResult::from_tx(res)
-            .await
-            .map_err(|e| {
-                WasmError::chain(format!(
-                    "Failed to process receiver affirmation transaction: {}",
-                    e
-                ))
-            })
-            .map_err(JsValue::from)
+        Ok(
+            AccountStateResult::from_tx(res, "Failed to process receiver affirmation transaction")
+                .await?,
+        )
     }
 
     /// Receiver claim of a settlement leg.
@@ -1214,15 +1308,246 @@ impl PolymeshSigner {
                 WasmError::chain(format!("Failed to submit receiver claim call: {}", e))
             })?;
 
-        AccountStateResult::from_tx(res)
+        Ok(
+            AccountStateResult::from_tx(res, "Failed to process receiver claim transaction")
+                .await?,
+        )
+    }
+
+    /// Instant sender affirmation of a settlement leg: affirms the leg and sends its amount
+    /// at once.
+    ///
+    /// Submits an `InstantSenderAffirmationProof`
+    /// (`confidentialAssets.instantSenderAffirmation`). The sender's balance goes down by the leg
+    /// amount, and its counter is unchanged: unlike `senderAffirmation()`, no
+    /// `senderCounterUpdate()` follows.
+    ///
+    /// The chain accepts it only as the settlement's **last pending affirmation**: every other
+    /// party of every leg, mediators included, must have affirmed already, or it fails with
+    /// `NotLastPendingAffirmation` (also the error for an unknown, executed or rejected
+    /// settlement). The settlement then executes in the same transaction; the parties that
+    /// affirmed the ordinary way still finish their own legs. If this account already affirmed
+    /// the leg, it fails with `InvalidAffirmationStatusTransition`, and for a wrong leg ID with
+    /// `LegNotFound`. A refused affirmation still pays the transaction fee, so check before
+    /// building the proof, as the example does. See
+    /// `AccountAssetState.instantSenderAffirmProof()`.
+    ///
+    /// The returned leaf is this account's: at Polymesh v8.2.1 the transaction inserts only the
+    /// affirming account's state (one `AccountStateUpdated` event), and executing the settlement
+    /// inserts none.
+    ///
+    /// # Arguments
+    /// * `proof` - An `InstantSenderAffirmationProof` generated from
+    ///   `AccountAssetState.instantSenderAffirmProof(keys, path, settlementRef, legId, legEnc, assetId, amount)`.
+    ///
+    /// # Returns
+    /// An `AccountStateResult` containing:
+    /// - The new leaf index where the sender's updated account state was inserted
+    /// - The block hash where the affirmation was confirmed
+    ///
+    /// # Errors
+    /// Throws `Chain` `Failed to create instant sender affirmation call: ...` or
+    /// `Failed to submit instant sender affirmation call: ...` if the transaction can't be
+    /// built or submitted, and
+    /// `Failed to process instant sender affirmation transaction: ...` if it fails, for example
+    /// when the chain refuses it.
+    ///
+    /// # Example
+    /// ```javascript
+    /// // Before building: is this the settlement's last pending affirmation, and this
+    /// // account's? (A snapshot, read with Polkadot.js.)
+    /// const pending = await api.query.confidentialAssets.settlementPendingAffirmations(
+    ///     settlementRef
+    /// );
+    /// const status = await api.query.confidentialAssets.legAffirmationStatus(
+    ///     settlementRef, 0, 'Sender'
+    /// );
+    /// if (pending.toNumber() !== 1 || status.isNone || !status.unwrap().isPending) {
+    ///     // The settlement isn't pending, other parties have yet to affirm (affirm with
+    ///     // `senderAffirmProof()` instead), or this account has already affirmed the leg.
+    ///     throw new Error(
+    ///         "An instant affirmation would be refused: not the settlement's last pending " +
+    ///         'affirmation for this sender'
+    ///     );
+    /// }
+    ///
+    /// const accountCurveTree = await client.getAccountCurveTree();
+    /// const path = await accountCurveTree.getLeafPathAndRoot(senderState.leafIndex());
+    /// const proof = senderState.instantSenderAffirmProof(
+    ///     senderKeys,
+    ///     path,
+    ///     settlementRef,
+    ///     0,  // leg_id
+    ///     encryptedLeg,
+    ///     assetId,
+    ///     null
+    /// );
+    ///
+    /// try {
+    ///     const results = await signer.instantSenderAffirmation(proof);
+    ///     senderState.commitPendingState(results.leafIndex());
+    /// } catch (err) {
+    ///     // Refused by the chain (a dispatch error such as `NotLastPendingAffirmation`):
+    ///     // nothing changed on chain, so drop the pending state. If the outcome is unknown (a
+    ///     // client-side failure after the transaction may have landed), keep it: look up
+    ///     // `proof.nullifier()` and resync with `applyObservedTransition` if it landed, or call
+    ///     // `discardPendingState()` once you know it didn't. `isChainRefusal` stands for that
+    ///     // test.
+    ///     if (isChainRefusal(err)) {
+    ///         senderState.discardPendingState();
+    ///     }
+    ///     throw err;
+    /// }
+    /// ```
+    #[wasm_bindgen(js_name = instantSenderAffirmation)]
+    pub async fn instant_sender_affirmation(
+        &mut self,
+        proof: &InstantSenderAffirmationProof,
+    ) -> Result<AccountStateResult, JsValue> {
+        let res = self
+            .submit_and_watch(
+                self.api
+                    .call()
+                    .confidential_assets()
+                    .instant_sender_affirmation(scale_convert(&proof.inner)?)
+                    .map_err(|e| {
+                        WasmError::chain(format!(
+                            "Failed to create instant sender affirmation call: {}",
+                            e
+                        ))
+                    })?,
+            )
             .await
             .map_err(|e| {
                 WasmError::chain(format!(
-                    "Failed to process receiver claim transaction: {}",
+                    "Failed to submit instant sender affirmation call: {}",
                     e
                 ))
-            })
-            .map_err(JsValue::from)
+            })?;
+
+        Ok(AccountStateResult::from_tx(
+            res,
+            "Failed to process instant sender affirmation transaction",
+        )
+        .await?)
+    }
+
+    /// Instant receiver affirmation of a settlement leg: affirms the leg and receives its amount
+    /// at once.
+    ///
+    /// Submits an `InstantReceiverAffirmationProof`
+    /// (`confidentialAssets.instantReceiverAffirmation`). The receiver's balance goes up by the
+    /// leg amount, and its counter is unchanged: unlike `receiverAffirmation()`, no
+    /// `receiverClaim()` follows.
+    ///
+    /// The chain accepts it only as the settlement's **last pending affirmation**: every other
+    /// party of every leg, mediators included, must have affirmed already, or it fails with
+    /// `NotLastPendingAffirmation` (also the error for an unknown, executed or rejected
+    /// settlement). The settlement then executes in the same transaction; the parties that
+    /// affirmed the ordinary way still finish their own legs. If this account already affirmed
+    /// the leg, it fails with `InvalidAffirmationStatusTransition`, and for a wrong leg ID with
+    /// `LegNotFound`. A refused affirmation still pays the transaction fee, so check before
+    /// building the proof, as the example does. See
+    /// `AccountAssetState.instantReceiverAffirmProof()`.
+    ///
+    /// The returned leaf is this account's: at Polymesh v8.2.1 the transaction inserts only the
+    /// affirming account's state (one `AccountStateUpdated` event), and executing the settlement
+    /// inserts none.
+    ///
+    /// # Arguments
+    /// * `proof` - An `InstantReceiverAffirmationProof` generated from
+    ///   `AccountAssetState.instantReceiverAffirmProof(keys, path, settlementRef, legId, legEnc, assetId, amount)`.
+    ///
+    /// # Returns
+    /// An `AccountStateResult` containing:
+    /// - The new leaf index where the receiver's updated account state was inserted
+    /// - The block hash where the affirmation was confirmed
+    ///
+    /// # Errors
+    /// Throws `Chain` `Failed to create instant receiver affirmation call: ...` or
+    /// `Failed to submit instant receiver affirmation call: ...` if the transaction can't be
+    /// built or submitted, and
+    /// `Failed to process instant receiver affirmation transaction: ...` if it fails, for
+    /// example when the chain refuses it.
+    ///
+    /// # Example
+    /// ```javascript
+    /// // Before building: is this the settlement's last pending affirmation, and this
+    /// // account's? (A snapshot, read with Polkadot.js.)
+    /// const pending = await api.query.confidentialAssets.settlementPendingAffirmations(
+    ///     settlementRef
+    /// );
+    /// const status = await api.query.confidentialAssets.legAffirmationStatus(
+    ///     settlementRef, 0, 'Receiver'
+    /// );
+    /// if (pending.toNumber() !== 1 || status.isNone || !status.unwrap().isPending) {
+    ///     // The settlement isn't pending, other parties have yet to affirm (affirm with
+    ///     // `receiverAffirmProof()` instead), or this account has already affirmed the leg.
+    ///     throw new Error(
+    ///         "An instant affirmation would be refused: not the settlement's last pending " +
+    ///         'affirmation for this receiver'
+    ///     );
+    /// }
+    ///
+    /// const accountCurveTree = await client.getAccountCurveTree();
+    /// const path = await accountCurveTree.getLeafPathAndRoot(receiverState.leafIndex());
+    /// const proof = receiverState.instantReceiverAffirmProof(
+    ///     receiverKeys,
+    ///     path,
+    ///     settlementRef,
+    ///     0,  // leg_id
+    ///     encryptedLeg,
+    ///     assetId,
+    ///     null
+    /// );
+    ///
+    /// try {
+    ///     const results = await signer.instantReceiverAffirmation(proof);
+    ///     receiverState.commitPendingState(results.leafIndex());
+    /// } catch (err) {
+    ///     // Refused by the chain (a dispatch error such as `NotLastPendingAffirmation`):
+    ///     // nothing changed on chain, so drop the pending state. If the outcome is unknown (a
+    ///     // client-side failure after the transaction may have landed), keep it: look up
+    ///     // `proof.nullifier()` and resync with `applyObservedTransition` if it landed, or call
+    ///     // `discardPendingState()` once you know it didn't. `isChainRefusal` stands for that
+    ///     // test.
+    ///     if (isChainRefusal(err)) {
+    ///         receiverState.discardPendingState();
+    ///     }
+    ///     throw err;
+    /// }
+    /// ```
+    #[wasm_bindgen(js_name = instantReceiverAffirmation)]
+    pub async fn instant_receiver_affirmation(
+        &mut self,
+        proof: &InstantReceiverAffirmationProof,
+    ) -> Result<AccountStateResult, JsValue> {
+        let res = self
+            .submit_and_watch(
+                self.api
+                    .call()
+                    .confidential_assets()
+                    .instant_receiver_affirmation(scale_convert(&proof.inner)?)
+                    .map_err(|e| {
+                        WasmError::chain(format!(
+                            "Failed to create instant receiver affirmation call: {}",
+                            e
+                        ))
+                    })?,
+            )
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!(
+                    "Failed to submit instant receiver affirmation call: {}",
+                    e
+                ))
+            })?;
+
+        Ok(AccountStateResult::from_tx(
+            res,
+            "Failed to process instant receiver affirmation transaction",
+        )
+        .await?)
     }
 
     /// Mediator affirmation of a settlement leg.
@@ -1323,19 +1648,27 @@ pub struct CreateSettlementResult {
 }
 
 impl CreateSettlementResult {
-    pub async fn from_tx(mut res: TransactionResults<Api>) -> Result<Self, Error> {
+    /// The result of a settlement-creating transaction. Each error's message starts with
+    /// `{context}: `.
+    pub async fn from_tx(mut res: TransactionResults<Api>, context: &str) -> WasmResult<Self> {
+        let fail = |e: Error| e.with_context(context);
         // Check if the transaction was successful
-        res.ok().await?;
+        res.ok().await.map_err(|e| fail(e.into()))?;
 
         // Get the block hash.
         let block_hash = res
             .wait_in_block()
-            .await?
-            .ok_or_else(|| Error::other("Settlement transaction finalized without success"))?;
+            .await
+            .map_err(|e| fail(e.into()))?
+            .ok_or_else(|| {
+                fail(Error::other(
+                    "Settlement transaction finalized without success",
+                ))
+            })?;
 
         // Process events to find the SettlementCreated event.
         let mut settlement_ref = None;
-        let events = res.events().await?;
+        let events = res.events().await.map_err(|e| fail(e.into()))?;
         if let Some(events) = events {
             for event in &events.0 {
                 if let RuntimeEvent::ConfidentialAssets(
@@ -1345,7 +1678,7 @@ impl CreateSettlementResult {
                     },
                 ) = &event.event
                 {
-                    settlement_ref = Some(scale_convert(s_ref)?);
+                    settlement_ref = Some(from_chain(s_ref).map_err(|e| fail(e.into()))?);
                 }
             }
         }
@@ -1573,7 +1906,9 @@ impl CreateAssetResult {
 ///
 /// This type is returned for transactions that create or modify account states (registration,
 /// minting, affirmations, claims, etc.). It contains the leaf index where the account's new state
-/// was inserted in the account curve tree and the block hash where the transaction was confirmed.
+/// was inserted in the account curve tree, that state's commitment, and the block hash where the
+/// transaction was confirmed. Both come from the transaction's `AccountStateUpdated` event; a
+/// transaction without one throws `Chain`.
 ///
 /// # Usage
 /// After a successful account state transaction, use the `leafIndex()` to update your local
@@ -1599,40 +1934,79 @@ impl CreateAssetResult {
 pub struct AccountStateResult {
     pub(crate) block_hash: BlockHash,
     pub(crate) leaf_index: u64,
+    pub(crate) commitment: String,
 }
 
 impl AccountStateResult {
-    pub async fn from_tx(mut res: TransactionResults<Api>) -> Result<Self, Error> {
+    /// The result of an account-state transaction. Each error's message starts with
+    /// `{context}: `.
+    pub async fn from_tx(mut res: TransactionResults<Api>, context: &str) -> WasmResult<Self> {
+        let fail = |e: Error| e.with_context(context);
         // Check if the transaction was successful
-        res.ok().await?;
+        res.ok().await.map_err(|e| fail(e.into()))?;
 
         // Get the block hash.
         let block_hash = res
             .wait_in_block()
-            .await?
-            .ok_or_else(|| Error::other("Account state transaction finalized without success"))?;
+            .await
+            .map_err(|e| fail(e.into()))?
+            .ok_or_else(|| {
+                fail(Error::other(
+                    "Account state transaction finalized without success",
+                ))
+            })?;
 
-        // Process events to find the account state leaf index.
-        let mut leaf_index = u64::MAX;
-        let events = res.events().await?;
-        if let Some(events) = events {
-            for event in &events.0 {
-                if let RuntimeEvent::ConfidentialAssets(
-                    ConfidentialAssetsEvent::AccountStateLeafInserted {
-                        leaf_index: index, ..
-                    },
-                ) = event.event
-                {
-                    leaf_index = index;
-                }
-            }
-        }
+        // Read the new account state from the `AccountStateUpdated` event.
+        let events: Vec<RuntimeEvent> = res
+            .events()
+            .await
+            .map_err(|e| fail(e.into()))?
+            .map(|events| events.0.iter().map(|record| record.event.clone()).collect())
+            .unwrap_or_default();
+        let (leaf_index, commitment) =
+            account_state_from_events(&events, &block_hash).map_err(|e| fail(e.into()))?;
 
         Ok(AccountStateResult {
             block_hash,
             leaf_index,
+            commitment,
         })
     }
+}
+
+/// The leaf index and commitment of the account state a transaction inserted, both from its last
+/// `ConfidentialAssets.AccountStateUpdated` event. The commitment is `0x` + the lowercase hex of
+/// its SCALE encoding (as `AccountAssetState.commitment()`). The deprecated
+/// `AccountStateLeafInserted` event is not read.
+///
+/// No `AccountStateUpdated` event is `Chain`. The transaction was included in `block_hash` all the
+/// same, which the message names.
+pub(crate) fn account_state_from_events(
+    events: &[RuntimeEvent],
+    block_hash: &BlockHash,
+) -> WasmResult<(u64, String)> {
+    events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::AccountStateUpdated {
+                leaf_index,
+                account_commitment,
+                ..
+            }) => Some((*leaf_index, commitment_hex(account_commitment))),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            WasmError::chain(format!(
+                "No AccountStateUpdated event in the transaction's events (the transaction was \
+                 included in block {}; is the node Polymesh v8.2.1?)",
+                hex_encode(&block_hash.0)
+            ))
+        })
+}
+
+fn commitment_hex(commitment: &AccountStateCommitment) -> String {
+    hex_encode(&commitment.encode())
 }
 
 #[wasm_bindgen]
@@ -1660,7 +2034,7 @@ impl AccountStateResult {
     /// keeps your local state synchronized with the on-chain account tree.
     ///
     /// # Returns
-    /// The leaf index as a `u64`.
+    /// The leaf index as a `bigint`, from the transaction's `AccountStateUpdated` event.
     ///
     /// # Example
     /// ```javascript
@@ -1679,18 +2053,273 @@ impl AccountStateResult {
     pub fn leaf_index(&self) -> u64 {
         self.leaf_index
     }
+
+    /// Get the commitment of the new account state, from the same `AccountStateUpdated` event as
+    /// `leafIndex()`.
+    ///
+    /// # Returns
+    /// `0x` + the lowercase hex of the SCALE-encoded `AccountStateCommitment` (32 bytes), the form
+    /// `AccountAssetState.commitment()` returns. After `commitPendingState(leafIndex)` (or
+    /// `setLeafIndex` after a registration), the local state's `commitment()` equals it.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const results = await signer.mintAsset(mintingProof);
+    /// accountState.commitPendingState(results.leafIndex());
+    /// console.assert(accountState.commitment() === results.commitment());
+    /// ```
+    #[wasm_bindgen(js_name = commitment)]
+    pub fn commitment(&self) -> String {
+        self.commitment.clone()
+    }
 }
 
-/// Map role names to the custom scopes of their default DART claims.
-pub(crate) fn role_claim_scopes(roles: &[String]) -> Result<Vec<Vec<u8>>, JsValue> {
+/// Map role names to the custom scopes of their default DART claims. No roles, or an unknown role,
+/// is `InvalidInput`.
+pub(crate) fn role_claim_scopes(roles: &[String]) -> WasmResult<Vec<Vec<u8>>> {
     if roles.is_empty() {
-        return Err(WasmError::invalid_input("No confidential roles given").into());
+        return Err(WasmError::invalid_input("No confidential roles given"));
     }
     roles
         .iter()
         .map(|role| match role.as_str() {
             "AssetCreator" | "Auditor" | "Mediator" => Ok(format!("DART:{role}").into_bytes()),
-            _ => Err(WasmError::invalid_input(format!("Unknown confidential role: {role}")).into()),
+            _ => Err(WasmError::invalid_input(format!(
+                "Unknown confidential role: {role}"
+            ))),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ErrorCode;
+    use crate::polymesh_api::types::polymesh_dart::bp::account::{
+        AccountStateCommitment, AccountStateUpdateAction,
+    };
+    use codec::Decode;
+
+    /// A generated chain type decoded from repeated `byte`s.
+    fn decoded<T: Decode>(byte: u8) -> T {
+        T::decode(&mut &[byte; 64][..]).unwrap()
+    }
+
+    fn commitment(byte: u8) -> AccountStateCommitment {
+        decoded(byte)
+    }
+
+    /// The event v8.2.1 emits for each new account state.
+    fn updated(leaf_index: u64, byte: u8) -> RuntimeEvent {
+        RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::AccountStateUpdated {
+            leaf_index,
+            account_commitment: commitment(byte),
+            update_action: AccountStateUpdateAction::SenderAffirmation {
+                nullifier: decoded(9),
+                leg_ref: decoded(3),
+            },
+        })
+    }
+
+    /// The deprecated event v8.2.1 still emits alongside `AccountStateUpdated`.
+    fn leaf_inserted(leaf_index: u64, byte: u8) -> RuntimeEvent {
+        RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::AccountStateLeafInserted {
+            leaf_index,
+            account_commitment: commitment(byte),
+        })
+    }
+
+    /// The block the test transactions are included in.
+    fn block() -> BlockHash {
+        BlockHash::repeat_byte(0xab)
+    }
+
+    #[test]
+    fn leaf_index_from_updated_event() {
+        // The chain emits the deprecated event first, then `AccountStateUpdated`.
+        let events = [leaf_inserted(7, 1), updated(7, 1)];
+        assert_eq!(
+            account_state_from_events(&events, &block()),
+            Ok((7, format!("0x{}", "01".repeat(32))))
+        );
+        // A registration's `AccountAssetRegistration` action reads the same.
+        let registration = [RuntimeEvent::ConfidentialAssets(
+            ConfidentialAssetsEvent::AccountStateUpdated {
+                leaf_index: 0,
+                account_commitment: commitment(2),
+                update_action: AccountStateUpdateAction::AccountAssetRegistration {
+                    account: decoded(4),
+                    asset_id: 1,
+                    counter: 0,
+                },
+            },
+        )];
+        assert_eq!(
+            account_state_from_events(&registration, &block()),
+            Ok((0, format!("0x{}", "02".repeat(32))))
+        );
+        // With several, the leaf index and the commitment both come from the last.
+        let events = [updated(3, 5), leaf_inserted(9, 6), updated(9, 6)];
+        assert_eq!(
+            account_state_from_events(&events, &block()),
+            Ok((9, format!("0x{}", "06".repeat(32))))
+        );
+    }
+
+    #[test]
+    fn leaf_index_missing_event_errors() {
+        let e = account_state_from_events(&[], &block()).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Chain);
+        assert_eq!(
+            e.message,
+            format!(
+                "No AccountStateUpdated event in the transaction's events (the transaction was \
+                 included in block 0x{}; is the node Polymesh v8.2.1?)",
+                "ab".repeat(32)
+            )
+        );
+    }
+
+    #[test]
+    fn leaf_index_ignores_deprecated_event_only() {
+        let events = [leaf_inserted(7, 1)];
+        let e = account_state_from_events(&events, &block()).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Chain);
+        assert!(e.message.starts_with("No AccountStateUpdated event"));
+    }
+
+    /// An instant affirmation executes the settlement in the same transaction, but at v8.2.1 only
+    /// the affirming party's state is inserted: `handle_account_state_update_proof` emits one
+    /// `AccountStateUpdated`, and executing or finalizing the settlement emits only
+    /// `SettlementStatusUpdated`. So the result is this party's leaf, whichever events follow it.
+    #[test]
+    fn instant_affirmation_reads_the_affirming_partys_leaf() {
+        use crate::polymesh_api::types::pallet_confidential_assets::settlement::SettlementStatus;
+
+        // The events of an instant sender affirmation that executes and finalizes the
+        // settlement, in v8.2.1's order.
+        let events = [
+            leaf_inserted(12, 4),
+            RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::AccountStateUpdated {
+                leaf_index: 12,
+                account_commitment: commitment(4),
+                update_action: AccountStateUpdateAction::InstantSenderAffirmation {
+                    nullifier: decoded(9),
+                    leg_ref: decoded(3),
+                },
+            }),
+            RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::SettlementStatusUpdated {
+                settlement_ref: decoded(3),
+                status: SettlementStatus::Executed,
+            }),
+            RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::SettlementStatusUpdated {
+                settlement_ref: decoded(3),
+                status: SettlementStatus::Finalized,
+            }),
+            RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::SenderAffirmed {
+                leg_ref: decoded(3),
+            }),
+            RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::SenderCounterUpdated {
+                leg_ref: decoded(3),
+            }),
+        ];
+        assert_eq!(
+            account_state_from_events(&events, &block()),
+            Ok((12, format!("0x{}", "04".repeat(32))))
+        );
+    }
+
+    /// The proofs the new signer calls submit convert, with `scale_convert`, into the generated
+    /// call arguments without losing a byte.
+    #[test]
+    fn revert_and_instant_proofs_convert_to_call_arguments() {
+        use crate::polymesh_api::types::polymesh_dart::bp::affirmation_proofs as chain;
+        use crate::test_support::{mint, settle, setup};
+        use crate::AccountAssetState as WasmAccountAssetState;
+        use polymesh_dart::ReceiverAffirmationProof as NativeReceiverAffirmationProof;
+
+        /// `native` converts into `T`, and `T` encodes back to the same bytes.
+        fn lossless<N: Encode, T: Encode + codec::Decode>(native: &N) {
+            let converted: T = scale_convert(native).expect("converts");
+            assert_eq!(converted.encode(), native.encode());
+        }
+
+        let (mut ledger, asset, mut sender, mut receiver) = setup("sender", "receiver");
+        let minting = mint(&ledger, &mut sender, 100);
+        sender.commit(&mut ledger, &minting);
+        let (leg_ref, leg_enc) = settle(&ledger, &sender, &receiver, &asset, 40);
+
+        let mut state = WasmAccountAssetState::new(sender.state.clone());
+        let path = ledger.account_path(sender.leaf_index);
+        let instant_send = state
+            .instant_sender_affirm(
+                &sender.keys,
+                &path,
+                &leg_ref,
+                &leg_enc,
+                asset.asset_id,
+                None,
+                &[],
+            )
+            .expect("instant sender affirmation proof");
+        lossless::<_, chain::InstantSenderAffirmationProof>(&instant_send);
+
+        let mut state = WasmAccountAssetState::new(receiver.state.clone());
+        let path = ledger.account_path(receiver.leaf_index);
+        let instant_receive = state
+            .instant_receiver_affirm(
+                &receiver.keys,
+                &path,
+                &leg_ref,
+                &leg_enc,
+                asset.asset_id,
+                None,
+                &[],
+            )
+            .expect("instant receiver affirmation proof");
+        lossless::<_, chain::InstantReceiverAffirmationProof>(&instant_receive);
+
+        // A receiver revert needs an affirmation to revert.
+        let path = ledger.account_path(receiver.leaf_index);
+        let affirmation = NativeReceiverAffirmationProof::<()>::new(
+            &mut rand::rngs::OsRng,
+            &receiver.keys,
+            &leg_ref,
+            &leg_enc,
+            40,
+            &mut receiver.state,
+            &path,
+        )
+        .expect("receiver affirmation proof");
+        receiver.commit(&mut ledger, &affirmation);
+        let mut state = WasmAccountAssetState::new(receiver.state.clone());
+        let path = ledger.account_path(receiver.leaf_index);
+        let revert = state
+            .receiver_revert(
+                &receiver.keys,
+                &path,
+                &leg_ref,
+                &leg_enc,
+                asset.asset_id,
+                None,
+            )
+            .expect("receiver revert proof");
+        lossless::<_, chain::ReceiverRevertAffirmationProof>(&revert);
+    }
+
+    #[test]
+    fn empty_roles_rejected() {
+        let e = role_claim_scopes(&[]).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidInput);
+        assert_eq!(e.message, "No confidential roles given");
+        let e = role_claim_scopes(&["Issuer".to_string()]).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidInput);
+        assert_eq!(
+            role_claim_scopes(&["AssetCreator".to_string(), "Mediator".to_string()]),
+            Ok(vec![
+                b"DART:AssetCreator".to_vec(),
+                b"DART:Mediator".to_vec()
+            ])
+        );
+    }
 }

@@ -47,7 +47,7 @@ The DART v1 chain only lets an identity create a confidential asset, or be named
 The default claims are `KnowYourCustomer(Custom("DART:AssetCreator"))`, `KnowYourCustomer(Custom("DART:Auditor"))` and `KnowYourCustomer(Custom("DART:Mediator"))`. 
 Without them, asset creation fails with `MissingRequiredClaim`. Each role's required claim and trusted issuers are stored on chain in `confidentialAssets.requiredClaims(role)`, and Root changes them with `setRequiredClaim` and `removeRequiredClaim`. If `requiredClaims(Mediator)` is unset, mediators are checked against `requiredClaims(Auditor)`, so they need the `DART:Auditor` claim.
 
-The trusted issuer adds the claims with `PolymeshSigner.addConfidentialRoleClaims(did, roles)`, signed with its own key. On the development chain, where Alice is the trusted issuer, `PolymeshClient.onboardConfidentialRoles(signer, roles)` has Alice add them to the signer's identity. On other chains `onboardConfidentialRoles` fails or adds claims the chain ignores.
+The trusted issuer adds the claims with `PolymeshSigner.addConfidentialRoleClaims(did, roles)`, signed with its own key. On the development chain, where Alice is the trusted issuer, `PolymeshClient.onboardConfidentialRoles(signer, roles)` has Alice add them to the signer's identity. On other chains `onboardConfidentialRoles` fails or adds claims the chain ignores. `onboardConfidentialRoles` and `onboardSigner` exist only in a build with the `dev-helpers` feature (`FEATURES=dev-helpers ./build_with_rust_client.sh`).
 
 ## Usage
 
@@ -130,11 +130,11 @@ The built packages will be in:
 - `pkg-web/` - For web browsers (ES modules)
 - `pkg-node/` - For Node.js
 
-`./build_with_rust_client.sh` builds the same targets with `PolymeshClient` and `PolymeshSigner`. That build generates its chain API from the metadata of a running node at `POLYMESH_NODE_URL` (default `ws://localhost:9944`), which must run the DART v1 runtime. See [Integration tests](#integration-tests-against-a-local-chain) for starting one.
+`./build_with_rust_client.sh` builds the same targets with `PolymeshClient` and `PolymeshSigner`. `FEATURES=dev-helpers ./build_with_rust_client.sh` adds the development-chain helpers `PolymeshClient.onboardSigner` and `onboardConfidentialRoles`, which Alice signs. That build generates its chain API from the checked-in Polymesh v8.2.1 metadata ([`metadata/`](metadata/README.md)), so it needs no node. To generate it from a running node's metadata instead, add the `download_metadata` feature (`FEATURES=polymesh-client,download_metadata ./build_with_rust_client.sh`), which reads `POLYMESH_NODE_URL` (default `ws://localhost:9944`).
 
 ## Testing
 
-`npm test` runs the native tests (`npm run test:native`) and the wasm tests in Node.js (`npm run test:wasm`, which is `wasm-pack test --node --release`). `npm run lint` runs rustfmt and clippy, and `npm run check:bindings`, after `./build.sh`, fails if an exported JS binding has no wasm test and isn't in `scripts/binding-coverage-allow.json` (its header comment gives the matching rules). `npm run test:scripts` tests that check against its fixtures.
+`npm test` runs the native tests (`npm run test:native`) and the wasm tests in Node.js (`npm run test:wasm`, which is `wasm-pack test --node --release`). `npm run lint` runs rustfmt and clippy, and `npm run check:bindings`, after `./build.sh`, fails if an exported JS binding has no wasm test and isn't in `scripts/binding-coverage-allow.json` (its header comment gives the matching rules). `npm run test:scripts` tests that check against its fixtures. For the client: `npm run test:native:client` runs the native tests with `polymesh-client`, `npm run test:wasm:client` its wasm tests (`tests/wasm_client.rs`), and `npm run check:bindings:client`, after `npm run build:node:client` (a Node.js build with `dev-helpers`, in `pkg-node-client/`), runs the binding check over the client's bindings too, with `scripts/binding-coverage-allow-client.json`, which gives the reason each untested client binding is exempt (most need a live node).
 
 ### Browser tests
 
@@ -160,7 +160,7 @@ Without `--headless`, `wasm-pack test` serves the tests at a printed URL to open
 
 The Node.js examples in `examples/` run full flows (account and asset registration, minting, settlement, affirmations, claims) against a local development chain.
 
-1. Build and start a Polymesh node from the [`confidential_assets_dart-v1.0.0`](https://github.com/PolymeshAssociation/Polymesh/tree/confidential_assets_dart-v1.0.0) branch:
+1. Build and start a Polymesh node from the [`v8.2.1`](https://github.com/PolymeshAssociation/Polymesh/tree/v8.2.1) tag (spec `8002010`), the runtime the client's checked-in metadata is from:
 
    ```bash
    cargo build --release
@@ -170,10 +170,10 @@ The Node.js examples in `examples/` run full flows (account and asset registrati
    ./target/release/polymesh --dev --tmp
    ```
 
-2. With the node running, build the package with `PolymeshClient`:
+2. Build the package with `PolymeshClient` and the development-chain helpers the examples use (`onboardSigner`, `onboardConfidentialRoles`; the `dev-helpers` feature):
 
    ```bash
-   ./build_with_rust_client.sh
+   FEATURES=dev-helpers ./build_with_rust_client.sh
    ```
 
 3. Install the WebSocket dependency the examples load, and run them:
@@ -346,9 +346,9 @@ Available proofs:
 - `ReceiverAffirmationProof` - Receiver affirmation for a settlement leg
 - `ReceiverClaimProof` - Claim received tokens
 - `SenderCounterUpdateProof` - Update sender's counter after transaction
-- `SenderRevertAffirmationProof` - Revert a sender's affirmation and take the leg amount back; allowed while the settlement is pending (this rejects the settlement) or after it was rejected, not once it has executed
-- `ReceiverRevertAffirmationProof` - Revert a receiver's affirmation; allowed while the settlement is pending (this rejects the settlement) or after it was rejected, not once it has executed (claim instead). `PolymeshSigner` has no receiver revert call yet: submit `proof.toHex()` as the `confidentialAssets.receiverRevertAffirmation(proof)` extrinsic with Polkadot.js
-- `InstantSenderAffirmationProof`, `InstantReceiverAffirmationProof` - Affirm a leg and send or receive its amount at once, with no counter update or claim after; accepted only as the settlement's last pending affirmation (every other party, mediators included, has affirmed), which executes the settlement; otherwise the chain refuses it with `NotLastPendingAffirmation`, and the fee is still paid. Check before building: `api.query.confidentialAssets.settlementPendingAffirmations(settlementRef)` must be `1` and `legAffirmationStatus(settlementRef, legId, 'Sender' | 'Receiver')` must be `Pending` (a snapshot: another party can still reject the settlement first). `PolymeshSigner` has no instant affirmation calls yet: submit `proof.toHex()` as the `confidentialAssets.instantSenderAffirmation(proof)` or `confidentialAssets.instantReceiverAffirmation(proof)` extrinsic with Polkadot.js
+- `SenderRevertAffirmationProof` - Revert a sender's affirmation and take the leg amount back; allowed while the settlement is pending (this rejects the settlement) or after it was rejected, not once it has executed (update the counter instead). Submit it with `PolymeshSigner.senderRevert(proof)`
+- `ReceiverRevertAffirmationProof` - Revert a receiver's affirmation; allowed while the settlement is pending (this rejects the settlement) or after it was rejected, not once it has executed (claim instead). Submit it with `PolymeshSigner.receiverRevert(proof)`, or as the `confidentialAssets.receiverRevertAffirmation` extrinsic with Polkadot.js (`proof.toHex()`)
+- `InstantSenderAffirmationProof`, `InstantReceiverAffirmationProof` - Affirm a leg and send or receive its amount at once, with no counter update or claim after; accepted only as the settlement's last pending affirmation (every other party, mediators included, has affirmed), which executes the settlement; otherwise the chain refuses it with `NotLastPendingAffirmation`, and the fee is still paid. Check before building: `api.query.confidentialAssets.settlementPendingAffirmations(settlementRef)` must be `1` and `legAffirmationStatus(settlementRef, legId, 'Sender' | 'Receiver')` must be `Pending` (a snapshot: another party can still reject the settlement first). Submit it with `PolymeshSigner.instantSenderAffirmation(proof)` or `instantReceiverAffirmation(proof)`, or as the `confidentialAssets.instantSenderAffirmation` or `instantReceiverAffirmation` extrinsic with Polkadot.js (`proof.toHex()`)
 - `MediatorAffirmationProof` - Mediator affirmation for a settlement
 - `SettlementProof` - Complete settlement with multiple legs
 

@@ -133,9 +133,18 @@ proof_accessors!(SenderCounterUpdateProof, inner);
 
 /// Zero-knowledge proof for reversing a sender's affirmation of a settlement leg.
 ///
-/// If the sender needs to cancel their affirmation before the settlement executes,
-/// they generate this proof to revert their affirmed state. This restores their balance
-/// commitment as if the affirmation never happened. Submitted via the `senderRevert` transaction.
+/// A sender that has affirmed a leg generates this proof to revert the affirmation. It takes
+/// back the leg amount that the affirmation took from the sender's balance, and takes away the
+/// pending transaction counter that the affirmation added.
+///
+/// The chain accepts it only if the sender has affirmed this leg, and only while the settlement
+/// is pending (the revert then **rejects the whole settlement**) or after it was rejected (it then
+/// takes the amount back). Once the settlement has executed the chain refuses it
+/// (`SettlementAlreadyExecuted`), and the sender updates its counter with
+/// `senderCounterUpdateProof()` instead. The library can't check the settlement's status, so a
+/// refused revert still builds a proof: if the transaction fails, call `discardPendingState()`.
+///
+/// Submit it with `PolymeshSigner.senderRevert()`.
 ///
 /// # Example
 /// ```javascript
@@ -174,8 +183,8 @@ proof_accessors!(SenderRevertAffirmationProof, inner);
 /// the settlement's status, so a refused revert still builds a proof: if the transaction fails,
 /// call `discardPendingState()`.
 ///
-/// `PolymeshSigner` has no receiver revert call yet: submit `proof.toHex()` as the
-/// `confidentialAssets.receiverRevertAffirmation(proof)` extrinsic with Polkadot.js.
+/// Submit it with `PolymeshSigner.receiverRevert()`, or as the
+/// `confidentialAssets.receiverRevertAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
 ///
 /// # Example
 /// ```javascript
@@ -189,6 +198,9 @@ proof_accessors!(SenderRevertAffirmationProof, inner);
 ///   assetId,
 ///   amount
 /// );
+///
+/// // Submit the revert
+/// const result = await investor.receiverRevert(proof);
 /// ```
 #[wasm_bindgen]
 pub struct ReceiverRevertAffirmationProof {
@@ -217,8 +229,8 @@ proof_accessors!(ReceiverRevertAffirmationProof, inner);
 /// chain refuses it, call `discardPendingState()`. See
 /// `AccountAssetState.instantSenderAffirmProof()`.
 ///
-/// `PolymeshSigner` has no instant sender affirmation call yet: submit `proof.toHex()` as the
-/// `confidentialAssets.instantSenderAffirmation(proof)` extrinsic with Polkadot.js.
+/// Submit it with `PolymeshSigner.instantSenderAffirmation()`, or as the
+/// `confidentialAssets.instantSenderAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
 ///
 /// # Example
 /// ```javascript
@@ -231,6 +243,9 @@ proof_accessors!(ReceiverRevertAffirmationProof, inner);
 ///   assetId,
 ///   amount
 /// );
+///
+/// // Submit the affirmation
+/// const result = await issuer.instantSenderAffirmation(proof);
 /// ```
 #[wasm_bindgen]
 pub struct InstantSenderAffirmationProof {
@@ -260,8 +275,8 @@ proof_accessors!(InstantSenderAffirmationProof, inner);
 /// chain refuses it, call `discardPendingState()`. See
 /// `AccountAssetState.instantReceiverAffirmProof()`.
 ///
-/// `PolymeshSigner` has no instant receiver affirmation call yet: submit `proof.toHex()` as the
-/// `confidentialAssets.instantReceiverAffirmation(proof)` extrinsic with Polkadot.js.
+/// Submit it with `PolymeshSigner.instantReceiverAffirmation()`, or as the
+/// `confidentialAssets.instantReceiverAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
 ///
 /// # Example
 /// ```javascript
@@ -274,6 +289,9 @@ proof_accessors!(InstantSenderAffirmationProof, inner);
 ///   assetId,
 ///   amount
 /// );
+///
+/// // Submit the affirmation
+/// const result = await investor.instantReceiverAffirmation(proof);
 /// ```
 #[wasm_bindgen]
 pub struct InstantReceiverAffirmationProof {

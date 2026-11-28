@@ -5,6 +5,7 @@ target/
 pkg/
 pkg-web/
 pkg-node/
+pkg-node-client/
 
 # Node
 node_modules/

@@ -317,3 +317,61 @@ fn asset_state_key_object_accepts_upper_case_prefix() {
     assert_eq!(code(&enc[..enc.len() - 2], &med), "DecodeFailed");
     assert_eq!(code(&enc, &med[..med.len() - 2]), "DecodeFailed");
 }
+
+/// `parse_roles`: the client's `roles` argument, an array of strings.
+#[wasm_bindgen_test]
+fn parse_roles_reads_an_array_of_strings() {
+    assert_eq!(
+        parse_roles(&js(r#"["AssetCreator", "Mediator"]"#)).unwrap(),
+        vec![String::from("AssetCreator"), String::from("Mediator")]
+    );
+    // Empty is read as is; the role-claim mapping rejects it.
+    assert_eq!(parse_roles(&js("[]")).unwrap(), Vec::<String>::new());
+}
+
+#[wasm_bindgen_test]
+fn parse_roles_rejects_a_non_array() {
+    for (expr, what) in [
+        (r#""AssetCreator""#, "a string"),
+        ("({ length: 1, 0: 'Auditor' })", "an array-like object"),
+        ("undefined", "undefined"),
+        ("5", "a number"),
+    ] {
+        let e = parse_roles(&js(expr)).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidInput, "{}", what);
+        assert_eq!(
+            e.message, "Invalid roles: expected an array of strings",
+            "{}",
+            what
+        );
+    }
+}
+
+#[wasm_bindgen_test]
+fn parse_roles_rejects_a_non_string_element() {
+    let e = parse_roles(&js(r#"["AssetCreator", 5]"#)).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidInput);
+    assert_eq!(e.message, "Invalid role: expected a string");
+}
+
+#[wasm_bindgen_test]
+fn parse_roles_catches_a_throwing_proxy() {
+    for (expr, what) in [
+        (
+            "new Proxy([], { get(t, k) { if (k === 'length') throw new Error('boom'); return Reflect.get(t, k); } })",
+            "a throwing length",
+        ),
+        (
+            "new Proxy(['Auditor'], { get(t, k) { if (k === '0') throw new Error('boom'); return Reflect.get(t, k); } })",
+            "a throwing element",
+        ),
+    ] {
+        let e = parse_roles(&js(expr)).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidInput, "{}", what);
+        assert_eq!(
+            e.message, "Invalid roles: expected an array of strings",
+            "{}",
+            what
+        );
+    }
+}

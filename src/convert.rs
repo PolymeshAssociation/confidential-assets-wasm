@@ -125,6 +125,27 @@ pub fn parse_string(v: &JsValue, name: &str) -> WasmResult<String> {
         .ok_or_else(|| WasmError::invalid_input(format!("Invalid {}: expected a string", name)))
 }
 
+/// The `roles` argument: an array of strings, each read with [`parse_string`]. Anything else is
+/// `InvalidInput`. The length and elements are read through `Reflect`, which catches a `Proxy`
+/// trap that throws.
+pub fn parse_roles(roles: &JsValue) -> WasmResult<Vec<String>> {
+    let not_array = || WasmError::invalid_input("Invalid roles: expected an array of strings");
+    if !js_sys::Array::is_array(roles) {
+        return Err(not_array());
+    }
+    let length = js_sys::Reflect::get(roles, &JsValue::from_str("length"))
+        .ok()
+        .and_then(|n| n.as_f64())
+        .filter(|n| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n))
+        .ok_or_else(not_array)?;
+    (0..length as u32)
+        .map(|i| {
+            let role = js_sys::Reflect::get_u32(roles, i).map_err(|_| not_array())?;
+            parse_string(&role, "role")
+        })
+        .collect()
+}
+
 /// An optional string argument, read as [`parse_string`] reads one: `null` or `undefined` is
 /// `None`.
 pub fn parse_optional_string(v: Option<JsValue>, name: &str) -> WasmResult<Option<String>> {

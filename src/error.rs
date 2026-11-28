@@ -195,18 +195,22 @@ impl From<codec::Error> for WasmError {
     }
 }
 
-/// The `polymesh-client` module's errors are chain errors.
+/// The `polymesh-client` module's errors are chain errors, except a [`Error::Wasm`], which keeps
+/// its code and message.
 impl From<Error> for WasmError {
     fn from(e: Error) -> Self {
-        Self::chain(e.to_string())
+        match e {
+            Error::Wasm(e) => e,
+            e => Self::chain(e.to_string()),
+        }
     }
 }
 
-/// A crate error inside the `polymesh-client` module, such as a failed SCALE conversion, becomes
-/// [`Error::Other`] with its message.
+/// A crate error inside the `polymesh-client` module, such as a chain value that doesn't convert
+/// to its native type, becomes [`Error::Wasm`], keeping its code and message.
 impl From<WasmError> for Error {
     fn from(e: WasmError) -> Self {
-        Self::Other(e.message)
+        Self::Wasm(e)
     }
 }
 
@@ -234,6 +238,10 @@ pub enum Error {
 
     #[error("{0} not found")]
     NotFound(String),
+
+    /// A crate error, with its code. Its text is the error's message alone.
+    #[error("{0}")]
+    Wasm(WasmError),
 }
 
 impl Error {
@@ -243,6 +251,16 @@ impl Error {
 
     pub fn not_found(msg: &str) -> Self {
         Self::NotFound(msg.to_string())
+    }
+
+    /// This error as a [`WasmError`] whose message is `{context}: {self}`. The code is the
+    /// carried error's for an [`Error::Wasm`], otherwise [`ErrorCode::Chain`].
+    pub fn with_context(&self, context: &str) -> WasmError {
+        let code = match self {
+            Self::Wasm(e) => e.code,
+            _ => ErrorCode::Chain,
+        };
+        WasmError::new(code, format!("{}: {}", context, self))
     }
 }
 
@@ -330,6 +348,14 @@ mod tests {
         assert_eq!(e.message, "other error: x");
         assert_eq!(WasmError::not_mediator("m").to_string(), "m");
         let e = Error::from(WasmError::internal("y"));
-        assert!(matches!(&e, Error::Other(m) if m == "y"));
+        assert!(matches!(&e, Error::Wasm(w) if *w == WasmError::internal("y")));
+        assert_eq!(e.to_string(), "y");
+        assert_eq!(WasmError::from(e), WasmError::internal("y"));
+        let e = Error::from(WasmError::decode_failed("z")).with_context("ctx");
+        assert_eq!(e, WasmError::decode_failed("ctx: z"));
+        assert_eq!(
+            Error::other("w").with_context("ctx"),
+            WasmError::chain("ctx: other error: w")
+        );
     }
 }

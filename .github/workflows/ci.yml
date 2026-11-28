@@ -29,10 +29,20 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - name: rustfmt and clippy (native)
+      - name: rustfmt and clippy (native, default features and polymesh-client)
         run: npm run lint
       - name: clippy (wasm32)
         run: cargo clippy --target wasm32-unknown-unknown --lib -- -D warnings
+      # The client builds from the checked-in metadata (metadata/README.md), with no node.
+      # `check` also fails unless the metadata is the baseline runtime (polymesh_dev, spec 8002010).
+      - name: Client metadata is up to date
+        run: cargo run --locked --manifest-path scripts/metadata-v14/Cargo.toml -- check metadata/polymesh-v8.2.1.scale metadata/polymesh-v8.2.1.v14.scale
+      - name: Metadata tool's own tests
+        run: cargo test --locked --manifest-path scripts/metadata-v14/Cargo.toml
+      - name: clippy (wasm32, polymesh-client)
+        run: cargo clippy --features polymesh-client --target wasm32-unknown-unknown --lib -- -D warnings
+      - name: clippy (wasm32, dev-helpers)
+        run: cargo clippy --features dev-helpers --target wasm32-unknown-unknown --lib -- -D warnings
       - name: Binding coverage check's own tests
         run: npm run test:scripts
 
@@ -51,6 +61,9 @@ jobs:
           node-version: 22
       - name: Native tests
         run: npm run test:native
+      # The client's own tests (src/client*): the leaf event, the settlement legs guard.
+      - name: Native tests (polymesh-client)
+        run: npm run test:native:client
       # Reports the crate's coverage, then fails if src/core and src/recovery (bindings excluded) are
       # below 90% line coverage.
       - name: Coverage (src/core and src/recovery gate at 90% of lines)
@@ -71,6 +84,9 @@ jobs:
           node-version: 22
       - name: wasm tests (Node.js)
         run: npm run test:wasm
+      # The client bindings that throw before any network I/O (tests/wasm_client.rs).
+      - name: wasm tests (Node.js, polymesh-client)
+        run: npm run test:wasm:client
 
   browser-tests:
     runs-on: ubuntu-latest
@@ -140,6 +156,12 @@ jobs:
         run: ./build.sh
       - name: Check every exported binding has a test
         run: npm run check:bindings
+      # The client's bindings, from a polymesh-client + dev-helpers build. Those that need a live
+      # node are in scripts/binding-coverage-allow-client.json, each with its reason.
+      - name: Build the Node.js package with the client and dev helpers
+        run: npm run build:node:client
+      - name: Check every exported client binding has a test or a stated reason
+        run: npm run check:bindings:client
       - name: Type-check the package's .d.ts
         run: npm run types-check
       - name: Objects stay usable after a thrown error (Node.js)

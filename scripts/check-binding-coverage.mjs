@@ -3,10 +3,12 @@
 //
 // Usage, from anywhere, after `./build.sh` (or a wasm-pack nodejs build into pkg-node/):
 //
-//   node scripts/check-binding-coverage.mjs [--root DIR] [--allow FILE] [path/to/polymesh_dart_wasm.d.ts]
+//   node scripts/check-binding-coverage.mjs [--root DIR] [--allow FILE]... [path/to/polymesh_dart_wasm.d.ts]
 //
 // The .d.ts path defaults to pkg-node/polymesh_dart_wasm.d.ts and the allow-list to
-// scripts/binding-coverage-allow.json. `--root` (default: the repository root) is the directory
+// scripts/binding-coverage-allow.json. `--allow` may be given more than once; the allow-list is
+// then the union of the files (the client check, `npm run check:bindings:client`, passes the
+// default list and scripts/binding-coverage-allow-client.json). `--root` (default: the repository root) is the directory
 // whose tests/, src/ and scripts/ make the test corpus; relative paths resolve against it.
 // scripts/check-binding-coverage.test.mjs runs this script against the fixtures in
 // scripts/check-binding-coverage.fixtures/.
@@ -50,10 +52,12 @@
 //        `C` without spelling `C` (say `keys.public_keys().to_bytes()`) must name the type, for
 //        example with a type annotation, to count.
 //
-// 4. Allow-list. The allow-list is a sorted JSON array of exempt bindings, spelt as in step 1
-//    (`C.member` or `name()`). It must stay sorted and unique, and it may only hold bindings that
-//    are exported and still uncovered, so that it shrinks as tests are added: remove an entry once
-//    it is tested.
+// 4. Allow-list. An allow-list file holds exempt bindings, spelt as in step 1 (`C.member` or
+//    `name()`), either as a sorted JSON array or as a JSON object from each binding to the reason
+//    it is exempt (a non-empty string), with sorted keys. Either form must stay sorted and unique,
+//    a binding may be in only one file, and the files may only hold bindings that are exported
+//    and still uncovered, so that they shrink as tests are added: remove an entry once it is
+//    tested.
 //
 // It prints every problem and exits 1 if there is any, otherwise exits 0. No npm dependencies.
 
@@ -330,14 +334,55 @@ export function isCovered(binding, units) {
   );
 }
 
-/** Runs the check; returns `{ bindings, covered, untested, stale, problems }`. */
-export function check({ dts, root, allow }) {
+/**
+ * The bindings of one allow-list file's parsed JSON, a sorted array or a `{ binding: reason }`
+ * object with sorted keys; returns `{ ids, problems }`. `label` names the file in problems.
+ */
+export function allowListIds(json, label = 'The allow-list') {
+  const problems = [];
+  const sortedUnique = (ids) => JSON.stringify([...new Set(ids)].sort()) === JSON.stringify(ids);
+  if (Array.isArray(json)) {
+    if (!json.every((id) => typeof id === 'string')) {
+      problems.push(`${label} must hold only binding names.`);
+      return { ids: json.filter((id) => typeof id === 'string'), problems };
+    }
+    if (!sortedUnique(json)) problems.push(`${label} must be a sorted array without duplicates.`);
+    return { ids: json, problems };
+  }
+  if (json === null || typeof json !== 'object') {
+    problems.push(`${label} must be a JSON array or object.`);
+    return { ids: [], problems };
+  }
+  const ids = Object.keys(json);
+  if (!sortedUnique(ids)) problems.push(`${label} must have sorted keys.`);
+  const unreasoned = ids.filter((id) => typeof json[id] !== 'string' || json[id].trim() === '');
+  if (unreasoned.length > 0) {
+    problems.push(`${label} must give each binding a reason (a non-empty string); these have none:`);
+    for (const id of unreasoned) problems.push(`  ${id}`);
+  }
+  return { ids, problems };
+}
+
+/**
+ * Runs the check; returns `{ bindings, covered, untested, stale, allowed, problems }`. `allow` is
+ * one allow-list's parsed JSON; `allowLists`, if given instead, is a list of
+ * `{ label, json }`, one per file.
+ */
+export function check({ dts, root, allow, allowLists }) {
   const bindings = exportedBindings(dts);
   const units = corpus(root);
   const covered = new Set(bindings.filter((b) => isCovered(b, units)).map((b) => b.id));
-  const allowed = new Set(allow);
   const ids = new Set(bindings.map((b) => b.id));
   const problems = [];
+  const lists = allowLists ?? [{ label: 'The allow-list', json: allow }];
+  const allowed = new Set();
+  const repeated = new Set();
+  for (const { label, json } of lists) {
+    const list = allowListIds(json, label);
+    problems.push(...list.problems);
+    for (const id of list.ids) (allowed.has(id) ? repeated : allowed).add(id);
+  }
+  allow = [...allowed].sort();
 
   if (bindings.length === 0) problems.push('No exported bindings found in the .d.ts.');
 
@@ -347,38 +392,41 @@ export function check({ dts, root, allow }) {
     for (const id of untested) problems.push(`  ${id}`);
   }
 
-  const sorted = [...new Set(allow)].sort();
-  if (JSON.stringify(sorted) !== JSON.stringify(allow)) {
-    problems.push('The allow-list must be a sorted array without duplicates.');
+  if (repeated.size > 0) {
+    problems.push('These are in more than one allow-list:');
+    for (const id of [...repeated].sort()) problems.push(`  ${id}`);
   }
   const stale = allow.filter((id) => !ids.has(id) || covered.has(id));
   if (stale.length > 0) {
     problems.push('Remove these from the allow-list (tested now, or not exported):');
     for (const id of stale) problems.push(`  ${id}`);
   }
-  return { bindings, covered, untested, stale, problems };
+  return { bindings, covered, untested, stale, allowed: allow, problems };
 }
 
 function main(argv) {
   let root = repoRoot;
-  let allowPath = null;
+  const allowPaths = [];
   let dtsArg = null;
   for (let k = 0; k < argv.length; k++) {
     if (argv[k] === '--root') root = path.resolve(argv[++k]);
-    else if (argv[k] === '--allow') allowPath = argv[++k];
+    else if (argv[k] === '--allow') allowPaths.push(argv[++k]);
     else dtsArg = argv[k];
   }
   const dtsPath = path.resolve(root, dtsArg ?? 'pkg-node/polymesh_dart_wasm.d.ts');
-  allowPath = path.resolve(root, allowPath ?? path.join(repoRoot, 'scripts/binding-coverage-allow.json'));
-  const allow = JSON.parse(readFileSync(allowPath, 'utf8'));
-  const { bindings, problems } = check({ dts: readFileSync(dtsPath, 'utf8'), root, allow });
+  if (allowPaths.length === 0) allowPaths.push(path.join(repoRoot, 'scripts/binding-coverage-allow.json'));
+  const allowLists = allowPaths.map((p) => ({
+    label: allowPaths.length === 1 ? 'The allow-list' : `The allow-list ${p}`,
+    json: JSON.parse(readFileSync(path.resolve(root, p), 'utf8')),
+  }));
+  const { bindings, allowed, problems } = check({ dts: readFileSync(dtsPath, 'utf8'), root, allowLists });
   if (problems.length > 0) {
     console.error(problems.join('\n'));
     process.exit(1);
   }
   console.log(
     `check-binding-coverage: ${bindings.length} exported bindings, ` +
-      `${bindings.length - allow.length} tested, ${allow.length} allow-listed.`,
+      `${bindings.length - allowed.length} tested, ${allowed.length} allow-listed.`,
   );
 }
 

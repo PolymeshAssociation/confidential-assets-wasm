@@ -315,7 +315,7 @@ Ensure your input data is valid:
 
 ### Issue: `MissingRequiredClaim` when creating an asset
 
-The chain requires the asset creator, auditors and mediators to hold DART role claims from a trusted claim issuer. See [Role Claims](README.md#role-claims). On a development chain, call `client.onboardConfidentialRoles(signer, ["AssetCreator"])` for the issuer and `client.onboardConfidentialRoles(signer, ["Auditor", "Mediator"])` for auditors and mediators. On other chains the trusted issuer calls `trustedIssuer.addConfidentialRoleClaims(did, roles)` for each identity.
+The chain requires the asset creator, auditors and mediators to hold DART role claims from a trusted claim issuer. See [Role Claims](README.md#role-claims). On a development chain, call `client.onboardConfidentialRoles(signer, ["AssetCreator"])` for the issuer and `client.onboardConfidentialRoles(signer, ["Auditor", "Mediator"])` for auditors and mediators; `onboardConfidentialRoles` exists only in a build with the `dev-helpers` feature (`FEATURES=dev-helpers ./build_with_rust_client.sh`). On other chains the trusted issuer calls `trustedIssuer.addConfidentialRoleClaims(did, roles)` for each identity.
 
 ## Getting Help
 

@@ -38,7 +38,7 @@ fn convert_chain_asset_keys(keys: JsValue) -> WasmResult<NativeAssetKeys> {
 /// (`enc_keys`) and each mediator account key (`mediators`) must be a point on the curve other
 /// than the identity. An identity encryption key would reveal the leg's amount to anyone.
 /// Otherwise `DecodeFailed` `Failed to decode {label}: {field}: …`.
-fn check_asset_keys(keys: &NativeAssetKeys, label: &str) -> WasmResult<()> {
+pub(crate) fn check_asset_keys(keys: &NativeAssetKeys, label: &str) -> WasmResult<()> {
     for key in &keys.enc_keys {
         check_encryption_public_key(key, &format!("{}: enc_keys", label))?;
     }

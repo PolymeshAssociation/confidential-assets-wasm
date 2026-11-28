@@ -1,0 +1,10 @@
+[
+  "Gadget.commitPendingState",
+  "Gadget.sender",
+  "Widget.end",
+  "Widget.fromBytes",
+  "Widget.leafIndex",
+  "Widget.toBytes",
+  "helperOnlyInComment()",
+  "version()"
+]

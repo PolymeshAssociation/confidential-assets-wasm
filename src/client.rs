@@ -2,9 +2,11 @@ use crate::WasmError;
 use futures_util::StreamExt;
 use js_sys::Uint8Array;
 
+use crate::polymesh_api::{Api, ChainApi};
 use codec::Encode;
-use polymesh_api::{Api, ChainApi};
-use polymesh_api_client::{DefaultSigner, Signer};
+use polymesh_api_client::DefaultSigner;
+#[cfg(feature = "dev-helpers")]
+use polymesh_api_client::Signer;
 use std::collections::BTreeMap;
 
 use polymesh_dart::curve_tree::{
@@ -16,19 +18,57 @@ use polymesh_dart::{
 };
 use wasm_bindgen::prelude::*;
 
-use crate::convert::{did_to_js, parse_settlement_ref, submitter_context};
+use crate::asset::check_asset_keys;
+use crate::convert::{did_to_js, parse_settlement_ref, parse_string, submitter_context};
 use crate::core::codec::decode_exact;
 use crate::curve_tree::{AccountLeafPathAndRoot, AssetLeafPathAndRoot, FeeAccountLeafPathAndRoot};
 use crate::keys::AccountPublicKey;
 use crate::{
     scale_convert, AssetLeafPath, AssetState, AssetTreeRoot, BytesLike, InstantSettlementProof,
-    SettlementLegsEncrypted,
+    SettlementLegsEncrypted, WasmResult,
 };
 
 mod curve_tree;
 pub mod signer;
 
 pub use signer::*;
+
+/// Converts a value read from the chain to its native type, which has the same SCALE encoding.
+/// A value that doesn't convert is `DecodeFailed`, with [`scale_convert`]'s message.
+pub(crate) fn from_chain<T1: codec::Encode, T2: codec::Decode>(value: &T1) -> WasmResult<T2> {
+    scale_convert(value).map_err(|e| WasmError::decode_failed(e.message))
+}
+
+/// The legs read for a settlement, given its `SettlementLegCount`, both read at one block.
+///
+/// The legs are returned only when their number is the count, or when there is no count and no
+/// legs (an unknown, or finalized, settlement). Otherwise the result is `Chain`:
+/// - a count with no legs means the chain has pruned them: `settlement legs pruned`;
+/// - fewer legs than the count: `settlement legs incomplete`;
+/// - more legs than the count: `settlement legs exceed the leg count`;
+/// - legs with no count: `settlement legs without a leg count`.
+///
+/// Polymesh v8.2.1 never leaves a block in any of these states, so each means a corrupt read.
+pub(crate) fn legs_or_pruned<T>(count: Option<u32>, legs: Vec<T>) -> WasmResult<Vec<T>> {
+    let Some(count) = count else {
+        return if legs.is_empty() {
+            Ok(legs)
+        } else {
+            Err(WasmError::chain("settlement legs without a leg count"))
+        };
+    };
+    // A count that doesn't fit a `usize` is more than any `Vec` holds.
+    let count = usize::try_from(count).unwrap_or(usize::MAX);
+    if count > 0 && legs.is_empty() {
+        Err(WasmError::chain("settlement legs pruned"))
+    } else if legs.len() < count {
+        Err(WasmError::chain("settlement legs incomplete"))
+    } else if legs.len() > count {
+        Err(WasmError::chain("settlement legs exceed the leg count"))
+    } else {
+        Ok(legs)
+    }
+}
 
 /// A client connection to a Polymesh node.
 ///
@@ -67,6 +107,7 @@ pub struct PolymeshClient {
     pub(crate) finalize: bool,
     /// Held while an Alice transaction is submitted and until it is included, so concurrent
     /// calls take sequential nonces.
+    #[cfg(feature = "dev-helpers")]
     pub(crate) alice_lock: futures_util::lock::Mutex<()>,
 }
 
@@ -78,7 +119,8 @@ impl PolymeshClient {
     /// This is typically the first method called when working with the library.
     ///
     /// # Arguments
-    /// * `url` - The WebSocket URL of the Polymesh node (e.g., `"ws://localhost:9944"` or `"wss://dev.polymesh.tech/dart/dev/"`)
+    /// * `url` - The WebSocket URL of the Polymesh node (e.g., `"ws://localhost:9944"` or `"wss://dev.polymesh.tech/dart/dev/"`).
+    ///   A value that isn't a string throws `InvalidInput`.
     ///
     /// # Returns
     /// A connected `PolymeshClient` instance.
@@ -96,14 +138,17 @@ impl PolymeshClient {
     /// const client = await PolymeshClient.connect("wss://dev.polymesh.tech/dart/dev/");
     /// ```
     #[wasm_bindgen]
-    pub async fn connect(url: &str) -> Result<Self, JsValue> {
-        let url = url.to_string();
+    pub async fn connect(
+        #[wasm_bindgen(unchecked_param_type = "string")] url: JsValue,
+    ) -> Result<Self, JsValue> {
+        let url = parse_string(&url, "url")?;
         let api = Api::new(&url)
             .await
             .map_err(|e| WasmError::chain(format!("Failed to connect to node: {}", e)))?;
         Ok(PolymeshClient {
             api,
             finalize: true,
+            #[cfg(feature = "dev-helpers")]
             alice_lock: futures_util::lock::Mutex::new(()),
         })
     }
@@ -154,7 +199,7 @@ impl PolymeshClient {
     pub async fn get_asset_curve_tree(&self) -> Result<AssetCurveTree, JsValue> {
         let tree = curve_tree::AssetCurveTree::new(&self.api)
             .await
-            .map_err(|e| WasmError::chain(format!("Failed to get asset curve tree: {}", e)))?;
+            .map_err(|e| e.with_context("Failed to get asset curve tree"))?;
         Ok(AssetCurveTree { inner: tree })
     }
 
@@ -180,7 +225,7 @@ impl PolymeshClient {
     pub async fn get_account_curve_tree(&self) -> Result<AccountCurveTree, JsValue> {
         let tree = curve_tree::AccountCurveTree::new(&self.api)
             .await
-            .map_err(|e| WasmError::chain(format!("Failed to get account curve tree: {}", e)))?;
+            .map_err(|e| e.with_context("Failed to get account curve tree"))?;
         Ok(AccountCurveTree { inner: tree })
     }
 
@@ -203,9 +248,7 @@ impl PolymeshClient {
     pub async fn get_fee_account_curve_tree(&self) -> Result<FeeAccountCurveTree, JsValue> {
         let tree = curve_tree::FeeAccountCurveTree::new(&self.api)
             .await
-            .map_err(|e| {
-                WasmError::chain(format!("Failed to get fee account curve tree: {}", e))
-            })?;
+            .map_err(|e| e.with_context("Failed to get fee account curve tree"))?;
         Ok(FeeAccountCurveTree { inner: tree })
     }
 
@@ -216,7 +259,8 @@ impl PolymeshClient {
     /// hex-encoded private keys, and Substrate development accounts (e.g., "//Alice").
     ///
     /// # Arguments
-    /// * `s` - A seed phrase, private key, or development account identifier
+    /// * `s` - A seed phrase, private key, or development account identifier. A value that isn't
+    ///   a string throws `InvalidInput`.
     ///
     /// # Returns
     /// A `PolymeshSigner` instance ready to submit transactions.
@@ -235,72 +279,14 @@ impl PolymeshClient {
     /// const investor = client.newSigner("bottom drive obey lake curtain smoke basket hold race lonely fit walk");
     /// ```
     #[wasm_bindgen(js_name = newSigner)]
-    pub fn new_signer(&self, s: &str) -> Result<PolymeshSigner, JsValue> {
-        let signer = DefaultSigner::from_string(s, None)
+    pub fn new_signer(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "string")] s: JsValue,
+    ) -> Result<PolymeshSigner, JsValue> {
+        let s = parse_string(&s, "seed")?;
+        let signer = DefaultSigner::from_string(&s, None)
             .map_err(|e| WasmError::chain(format!("Failed to create signer: {}", e)))?;
         Ok(PolymeshSigner::new(signer, &self.api, self.finalize))
-    }
-
-    /// Onboard a new signer (CDD + POLYX funding).
-    ///
-    /// This is only supported on a development/test chains. Alice transactions from one client
-    /// run one after another. Alice transactions from other clients can still take the same nonce.
-    #[wasm_bindgen(js_name = onboardSigner)]
-    pub async fn onboard_signer(&self, new_signer: &PolymeshSigner) -> Result<(), JsValue> {
-        let account_id = new_signer.signer.account();
-        // Use `Alice` to onboard the new signer
-        let _alice_guard = self.alice_lock.lock().await;
-        let mut alice = PolymeshSigner::alice(&self.api, self.finalize);
-
-        alice
-            .onboard_signer(account_id)
-            .await
-            .map_err(|e| WasmError::chain(format!("Failed to onboard signer: {}", e)))?;
-
-        Ok(())
-    }
-
-    /// Give a signer's identity the default DART role claims (development/test chains only).
-    ///
-    /// The confidential-assets pallet requires asset creators, auditors and mediators to hold
-    /// `KnowYourCustomer(Custom("DART:<Role>"))` from a trusted issuer. `Alice` issues the claims,
-    /// which only works where Alice's identity is a trusted issuer, as on the development chain.
-    /// Elsewhere the transaction fails or the claims are ignored. On other chains the trusted
-    /// issuer calls `PolymeshSigner.addConfidentialRoleClaims`. If `requiredClaims(Mediator)` is
-    /// unset on chain, mediators are checked against `requiredClaims(Auditor)`, so they need the
-    /// `"Auditor"` claim. Alice transactions from one client run one after another. Alice
-    /// transactions from other clients can still take the same nonce.
-    ///
-    /// # Arguments
-    /// * `signer` - An onboarded signer whose identity receives the claims.
-    /// * `roles` - Any of `"AssetCreator"`, `"Auditor"` and `"Mediator"`.
-    ///
-    /// # Errors
-    /// * Throws if the signer has no identity, `roles` is empty, a role is unknown, or the
-    ///   transaction fails.
-    ///
-    /// # Example
-    /// ```javascript
-    /// await client.onboardSigner(issuer);
-    /// await client.onboardConfidentialRoles(issuer, ["AssetCreator"]);
-    /// ```
-    #[wasm_bindgen(js_name = onboardConfidentialRoles)]
-    pub async fn onboard_confidential_roles(
-        &self,
-        signer: &PolymeshSigner,
-        roles: Vec<String>,
-    ) -> Result<(), JsValue> {
-        let did = signer.get_did().await?.ok_or_else(|| {
-            WasmError::invalid_input("Signer has no identity. Call `onboardSigner` first.")
-        })?;
-        let scopes = signer::role_claim_scopes(&roles)?;
-        let _alice_guard = self.alice_lock.lock().await;
-        let mut alice = PolymeshSigner::alice(&self.api, self.finalize);
-        alice
-            .add_custom_kyc_claims(did, scopes)
-            .await
-            .map_err(|e| WasmError::chain(format!("Failed to add role claims: {}", e)))?;
-        Ok(())
     }
 
     /// Get the identity of a given account public key, if any.
@@ -365,8 +351,11 @@ impl PolymeshClient {
     /// - The list of auditors' encryption public keys
     ///
     /// # Errors
-    /// * Throws an error if the asset doesn't exist on-chain.
-    /// * Throws an error if the blockchain query fails.
+    /// * Throws `Chain` if the asset doesn't exist on-chain or the blockchain query fails.
+    ///   The keys and the frozen flag are read at one block (the best block).
+    /// * Throws `DecodeFailed` if a stored mediator or auditor key isn't a valid key (not on the
+    ///   curve, or the identity), as `new AssetState(assetId, keys)` does:
+    ///   `Failed to decode asset keys of Asset ID {assetId}: enc_keys: ...`.
     ///
     /// # Example
     /// ```javascript
@@ -382,10 +371,15 @@ impl PolymeshClient {
     /// ```
     #[wasm_bindgen(js_name = getAssetState)]
     pub async fn get_asset_state(&self, asset_id: AssetId) -> Result<AssetState, JsValue> {
+        // Read the keys and the frozen flag at one block, so the state can't mix two blocks
+        // (an `update_asset_keys` or `set_asset_frozen` between the reads).
+        let block_hash = self
+            .best_block_hash(&format!("Asset ID {}", asset_id))
+            .await?;
         // Get DART asset mediator and auditor keys from the blockchain
         let keys = self
             .api
-            .query()
+            .query_at(block_hash)
             .confidential_assets()
             .keys(asset_id)
             .await
@@ -400,7 +394,7 @@ impl PolymeshClient {
             })?;
         let frozen = self
             .api
-            .query()
+            .query_at(block_hash)
             .confidential_assets()
             .asset_frozen(asset_id)
             .await
@@ -411,11 +405,13 @@ impl PolymeshClient {
                 ))
             })?
             .is_some();
+        let keys = from_chain(&keys)?;
+        check_asset_keys(&keys, &format!("asset keys of Asset ID {}", asset_id))?;
         Ok(AssetState {
             inner: NativeAssetState {
                 asset_id,
                 frozen,
-                keys: scale_convert(&keys)?,
+                keys,
             },
         })
     }
@@ -465,7 +461,7 @@ impl PolymeshClient {
             .await
             .map_err(|e| WasmError::chain(format!("Failed to query asset tree root: {}", e)))?;
         if let Some(root) = root {
-            asset_roots.roots.insert(block, scale_convert(&root)?);
+            asset_roots.roots.insert(block, from_chain(&root)?);
         }
 
         let mut account_roots = FetchedRoots::default();
@@ -482,7 +478,7 @@ impl PolymeshClient {
                         WasmError::chain(format!("Failed to query account tree root: {}", e))
                     })?;
                 if let Some(root) = root {
-                    account_roots.roots.insert(block, scale_convert(&root)?);
+                    account_roots.roots.insert(block, from_chain(&root)?);
                 }
             }
         }
@@ -515,9 +511,17 @@ impl PolymeshClient {
     /// A `SettlementLegsEncrypted` object containing all the encrypted legs of the settlement.
     ///
     /// # Errors
-    /// * Throws an error if the settlement reference format is invalid.
-    /// * Throws an error if the settlement doesn't exist on-chain.
-    /// * Throws an error if the blockchain query fails.
+    /// * Throws `InvalidInput` if the settlement reference format is invalid.
+    /// * Throws `Chain` `settlement legs pruned` if the chain has a leg count for the settlement
+    ///   but no legs, `Chain` `settlement legs incomplete` if it has fewer legs than the count,
+    ///   `Chain` `settlement legs exceed the leg count` if it has more, and `Chain`
+    ///   `settlement legs without a leg count` if it has legs but no count. The count and the
+    ///   legs are read at one block (the best block), where Polymesh v8.2.1 is never in any of
+    ///   these states, so each means a corrupt read.
+    /// * Throws `Chain` if the blockchain query fails.
+    ///
+    /// A settlement the chain doesn't know (or has finalized, which removes its legs and leg
+    /// count) has no legs: the result is empty.
     ///
     /// # Example
     /// ```javascript
@@ -546,9 +550,26 @@ impl PolymeshClient {
         settlement_ref: BytesLike,
     ) -> Result<SettlementLegsEncrypted, JsValue> {
         let settlement_ref = parse_settlement_ref(&settlement_ref)?;
+        // Read the count and the legs at one block, so a settlement finalized between the two
+        // reads can't look pruned.
+        let block_hash = self
+            .best_block_hash(&format!("settlement ID {:?}", settlement_ref))
+            .await?;
+        let count = self
+            .api
+            .query_at(block_hash)
+            .confidential_assets()
+            .settlement_leg_count(scale_convert(&settlement_ref)?)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!(
+                    "Failed to query settlement leg count for settlement ID {:?}: {}",
+                    settlement_ref, e
+                ))
+            })?;
         let entries = self
             .api
-            .paged_query()
+            .paged_query_at(block_hash)
             .confidential_assets()
             .settlement_legs(scale_convert(&settlement_ref)?)
             .entries();
@@ -563,13 +584,15 @@ impl PolymeshClient {
                 ))
             })?;
             if let Some(leg) = leg {
-                legs.push(scale_convert(&leg)?);
+                legs.push(from_chain(&leg)?);
             } else {
                 break;
             }
         }
 
-        Ok(SettlementLegsEncrypted { inner: legs })
+        Ok(SettlementLegsEncrypted {
+            inner: legs_or_pruned(count, legs)?,
+        })
     }
 
     /// Get an account leaf at the given index for a specific block number.
@@ -659,7 +682,7 @@ impl PolymeshClient {
         // Read from the typed array's contents: `to_vec()` reads its own `length`, which may lie.
         let location = crate::convert::parse_uint8_array(&location)?;
         let location = decode_exact(&location, "account inner node location")?;
-        log::info!(
+        log::debug!(
             "Getting account inner node at location: {:?} for block number: {:?}",
             location,
             block_number
@@ -826,7 +849,7 @@ impl PolymeshClient {
         // Read from the typed array's contents: `to_vec()` reads its own `length`, which may lie.
         let location = crate::convert::parse_uint8_array(&location)?;
         let location = decode_exact(&location, "asset inner node location")?;
-        log::info!(
+        log::debug!(
             "Getting asset inner node at location: {:?} for block number: {:?}",
             location,
             block_number
@@ -907,6 +930,96 @@ impl PolymeshClient {
     }
 }
 
+impl PolymeshClient {
+    /// The hash of the best block, to read several storage values at one block. `what` names the
+    /// value read, for the error message: `Failed to get the best block for {what}: ...`, or
+    /// `No best block found for {what}`, both `Chain`.
+    async fn best_block_hash(&self, what: &str) -> WasmResult<polymesh_api_client::BlockHash> {
+        Ok(self
+            .api
+            .client()
+            .get_block_header(None)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!("Failed to get the best block for {}: {}", what, e))
+            })?
+            .ok_or_else(|| WasmError::chain(format!("No best block found for {}", what)))?
+            .hash())
+    }
+}
+
+/// Development-chain helpers, built only with the `dev-helpers` feature: Alice, the dev chain's
+/// sudo key and trusted claim issuer, signs.
+#[cfg(feature = "dev-helpers")]
+#[wasm_bindgen]
+impl PolymeshClient {
+    /// Onboard a new signer (CDD + POLYX funding).
+    ///
+    /// This is only supported on a development/test chains, and only built with the `dev-helpers`
+    /// feature. Alice transactions from one client run one after another. Alice transactions from
+    /// other clients can still take the same nonce.
+    #[wasm_bindgen(js_name = onboardSigner)]
+    pub async fn onboard_signer(&self, new_signer: &PolymeshSigner) -> Result<(), JsValue> {
+        let account_id = new_signer.signer.account();
+        // Use `Alice` to onboard the new signer
+        let _alice_guard = self.alice_lock.lock().await;
+        let mut alice = PolymeshSigner::alice(&self.api, self.finalize);
+
+        alice
+            .onboard_signer(account_id)
+            .await
+            .map_err(|e| WasmError::chain(format!("Failed to onboard signer: {}", e)))?;
+
+        Ok(())
+    }
+
+    /// Give a signer's identity the default DART role claims (development/test chains only).
+    ///
+    /// Only built with the `dev-helpers` feature.
+    ///
+    /// The confidential-assets pallet requires asset creators, auditors and mediators to hold
+    /// `KnowYourCustomer(Custom("DART:<Role>"))` from a trusted issuer. `Alice` issues the claims,
+    /// which only works where Alice's identity is a trusted issuer, as on the development chain.
+    /// Elsewhere the transaction fails or the claims are ignored. On other chains the trusted
+    /// issuer calls `PolymeshSigner.addConfidentialRoleClaims`. If `requiredClaims(Mediator)` is
+    /// unset on chain, mediators are checked against `requiredClaims(Auditor)`, so they need the
+    /// `"Auditor"` claim. Alice transactions from one client run one after another. Alice
+    /// transactions from other clients can still take the same nonce.
+    ///
+    /// # Arguments
+    /// * `signer` - An onboarded signer whose identity receives the claims.
+    /// * `roles` - Any of `"AssetCreator"`, `"Auditor"` and `"Mediator"`.
+    ///
+    /// # Errors
+    /// * Throws `InvalidInput` if `roles` isn't an array of strings, is empty, or holds an
+    ///   unknown role, or if the signer has no identity.
+    /// * Throws `Chain` if the transaction fails.
+    ///
+    /// # Example
+    /// ```javascript
+    /// await client.onboardSigner(issuer);
+    /// await client.onboardConfidentialRoles(issuer, ["AssetCreator"]);
+    /// ```
+    #[wasm_bindgen(js_name = onboardConfidentialRoles)]
+    pub async fn onboard_confidential_roles(
+        &self,
+        signer: &PolymeshSigner,
+        #[wasm_bindgen(unchecked_param_type = "string[]")] roles: JsValue,
+    ) -> Result<(), JsValue> {
+        let scopes = signer::role_claim_scopes(&crate::convert::parse_roles(&roles)?)?;
+        let did = signer.get_did().await?.ok_or_else(|| {
+            WasmError::invalid_input("Signer has no identity. Call `onboardSigner` first.")
+        })?;
+        let _alice_guard = self.alice_lock.lock().await;
+        let mut alice = PolymeshSigner::alice(&self.api, self.finalize);
+        alice
+            .add_custom_kyc_claims(did, scopes)
+            .await
+            .map_err(|e| WasmError::chain(format!("Failed to add role claims: {}", e)))?;
+        Ok(())
+    }
+}
+
 /// The Fee Account curve tree.
 ///
 /// Provides access to query fee account states from the on-chain curve tree.
@@ -953,7 +1066,7 @@ impl FeeAccountCurveTree {
         leaf_index: u64,
         block_number: Option<u32>,
     ) -> Result<FeeAccountLeafPathAndRoot, JsValue> {
-        log::info!(
+        log::debug!(
             "get_leaf_path_and_root called with leaf_index: {}, block_number: {:?}",
             leaf_index,
             block_number
@@ -962,7 +1075,7 @@ impl FeeAccountCurveTree {
             .inner
             .get_path_and_root(leaf_index, block_number)
             .await
-            .map_err(|e| WasmError::chain(format!("Failed to get fee account leaf path: {}", e)))?;
+            .map_err(|e| e.with_context("Failed to get fee account leaf path"))?;
 
         Ok(FeeAccountLeafPathAndRoot { path })
     }
@@ -987,10 +1100,7 @@ impl FeeAccountCurveTree {
     #[wasm_bindgen(js_name = getLastBlockNumber)]
     pub async fn get_last_block_number(&self) -> Result<u32, JsValue> {
         let block_number = self.inner.get_block_number().await.map_err(|e| {
-            WasmError::chain(format!(
-                "Failed to get last block number of fee account curve tree: {}",
-                e
-            ))
+            e.with_context("Failed to get last block number of fee account curve tree")
         })?;
 
         Ok(block_number)
@@ -1044,7 +1154,7 @@ impl AccountCurveTree {
         leaf_index: u64,
         block_number: Option<u32>,
     ) -> Result<AccountLeafPathAndRoot, JsValue> {
-        log::info!(
+        log::debug!(
             "get_leaf_path_and_root called with leaf_index: {}, block_number: {:?}",
             leaf_index,
             block_number
@@ -1053,7 +1163,7 @@ impl AccountCurveTree {
             .inner
             .get_path_and_root(leaf_index, block_number)
             .await
-            .map_err(|e| WasmError::chain(format!("Failed to get account leaf path: {}", e)))?;
+            .map_err(|e| e.with_context("Failed to get account leaf path"))?;
 
         Ok(AccountLeafPathAndRoot { path })
     }
@@ -1081,12 +1191,10 @@ impl AccountCurveTree {
     /// ```
     #[wasm_bindgen(js_name = getLastBlockNumber)]
     pub async fn get_last_block_number(&self) -> Result<u32, JsValue> {
-        let block_number = self.inner.get_block_number().await.map_err(|e| {
-            WasmError::chain(format!(
-                "Failed to get last block number of account curve tree: {}",
-                e
-            ))
-        })?;
+        let block_number =
+            self.inner.get_block_number().await.map_err(|e| {
+                e.with_context("Failed to get last block number of account curve tree")
+            })?;
         Ok(block_number)
     }
 }
@@ -1145,7 +1253,7 @@ impl AssetCurveTree {
         leaf_index: u64,
         block_number: Option<u32>,
     ) -> Result<AssetLeafPathAndRoot, JsValue> {
-        log::info!(
+        log::debug!(
             "get_leaf_path_and_root called with leaf_index: {}, block_number: {:?}",
             leaf_index,
             block_number
@@ -1154,7 +1262,7 @@ impl AssetCurveTree {
             .inner
             .get_path_and_root(leaf_index, block_number)
             .await
-            .map_err(|e| WasmError::chain(format!("Failed to get asset leaf path: {}", e)))?;
+            .map_err(|e| e.with_context("Failed to get asset leaf path"))?;
 
         Ok(AssetLeafPathAndRoot { path })
     }
@@ -1184,13 +1292,11 @@ impl AssetCurveTree {
     /// ```
     #[wasm_bindgen(js_name = getLastBlockNumber)]
     pub async fn get_last_block_number(&self) -> Result<u32, JsValue> {
-        let block_number = self.inner.get_block_number().await.map_err(|e| {
-            WasmError::chain(format!(
-                "Failed to get last block number of asset curve tree: {}",
-                e
-            ))
-        })?;
-        log::info!(
+        let block_number =
+            self.inner.get_block_number().await.map_err(|e| {
+                e.with_context("Failed to get last block number of asset curve tree")
+            })?;
+        log::debug!(
             "get_last_block_number returning block_number: {}",
             block_number
         );
@@ -1226,12 +1332,12 @@ impl AssetCurveTree {
     /// ```
     #[wasm_bindgen(js_name = getRoot)]
     pub async fn get_root(&self, block_number: Option<u32>) -> Result<AssetTreeRoot, JsValue> {
-        log::info!("get_root called with block_number: {:?}", block_number);
+        log::debug!("get_root called with block_number: {:?}", block_number);
         let root = self
             .inner
             .fetch_root(block_number)
             .await
-            .map_err(|e| WasmError::chain(format!("Failed to get asset tree root: {}", e)))?;
+            .map_err(|e| e.with_context("Failed to get asset tree root"))?;
         Ok(AssetTreeRoot { root })
     }
 
@@ -1264,7 +1370,7 @@ impl AssetCurveTree {
         leaf_index: u64,
         block_number: Option<u32>,
     ) -> Result<AssetLeafPath, JsValue> {
-        log::info!(
+        log::debug!(
             "get_leaf_path called with leaf_index: {}, block_number: {:?}",
             leaf_index,
             block_number
@@ -1273,7 +1379,7 @@ impl AssetCurveTree {
             .inner
             .get_path_to_leaf(leaf_index, 0, block_number)
             .await
-            .map_err(|e| WasmError::chain(format!("Failed to get asset leaf path: {}", e)))?;
+            .map_err(|e| e.with_context("Failed to get asset leaf path"))?;
         Ok(AssetLeafPath {
             path: WrappedCanonical::wrap(&path)
                 .map_err(|e| WasmError::chain(format!("Failed to wrap asset leaf path: {}", e)))?,
@@ -1303,5 +1409,77 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> ValidateCurveTreeRoot<L
 
     fn params(&self) -> &CurveTreeParameters<C> {
         C::parameters()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ErrorCode;
+
+    #[test]
+    fn settlement_legs_pruned() {
+        let e = legs_or_pruned::<u8>(Some(2), vec![]).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Chain);
+        assert_eq!(e.message, "settlement legs pruned");
+    }
+
+    #[test]
+    fn settlement_legs_present_or_unknown() {
+        assert_eq!(legs_or_pruned(Some(2), vec![1u8, 2]), Ok(vec![1, 2]));
+        // No count: an unknown (or finalized) settlement has no legs to read.
+        assert_eq!(legs_or_pruned::<u8>(None, vec![]), Ok(vec![]));
+    }
+
+    #[test]
+    fn settlement_legs_incomplete() {
+        // Fewer legs than the count, at one block: the read is corrupt.
+        let e = legs_or_pruned(Some(3), vec![1u8, 2]).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Chain);
+        assert_eq!(e.message, "settlement legs incomplete");
+    }
+
+    #[test]
+    fn settlement_legs_exceed_count() {
+        // More legs than the count, at one block: the read is corrupt.
+        let e = legs_or_pruned(Some(1), vec![1u8, 2]).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Chain);
+        assert_eq!(e.message, "settlement legs exceed the leg count");
+        let e = legs_or_pruned(Some(0), vec![1u8]).unwrap_err();
+        assert_eq!(e.message, "settlement legs exceed the leg count");
+        // A zero count with no legs is consistent.
+        assert_eq!(legs_or_pruned::<u8>(Some(0), vec![]), Ok(vec![]));
+    }
+
+    #[test]
+    fn settlement_legs_without_count() {
+        // Legs with no count, at one block: the read is corrupt.
+        let e = legs_or_pruned(None, vec![1u8]).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Chain);
+        assert_eq!(e.message, "settlement legs without a leg count");
+    }
+
+    #[test]
+    fn chain_value_conversion_failure_is_decode_failed() {
+        // A `u8` doesn't encode a `u32`.
+        let e = from_chain::<u8, u32>(&1u8).unwrap_err();
+        assert_eq!(e.code, ErrorCode::DecodeFailed);
+        assert!(e
+            .message
+            .starts_with("The two types don't have compatible SCALE encoding: "));
+        // Through `crate::Error`, as in the curve-tree backends: the code and text are kept, with
+        // no `other error: ` prefix.
+        let e = crate::Error::from(e).with_context("Failed to get account leaf path");
+        assert_eq!(e.code, ErrorCode::DecodeFailed);
+        assert!(e.message.starts_with(
+            "Failed to get account leaf path: The two types don't have compatible SCALE encoding: "
+        ));
+        // Other client errors stay `Chain` with their text.
+        let e = crate::Error::other("Root not found").with_context("Failed to get asset tree root");
+        assert_eq!(e.code, ErrorCode::Chain);
+        assert_eq!(
+            e.message,
+            "Failed to get asset tree root: other error: Root not found"
+        );
     }
 }

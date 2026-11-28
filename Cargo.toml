@@ -10,6 +10,12 @@ repository = "https://github.com/PolymeshAssociation/polymesh-dart"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+# The client's wasm tests build only with the client: without it the suite would be empty, which
+# scripts/check-tests-ran.sh rejects. Run them with `npm run test:wasm:client`.
+[[test]]
+name = "wasm_client"
+required-features = ["polymesh-client"]
+
 [patch.crates-io]
 # Curve tree dependencies
 #curve_tree_bulletproofs = { package = "bulletproofs", path = "../curve-trees/bulletproofs" }
@@ -87,6 +93,9 @@ polymesh-dart = { version = "1.0.1", default-features = false, features = [
 async-trait = { version = "0.1", optional = true }
 futures-util = { version = "0.3.31", optional = true }
 tokio = { version = "1", default-features = false, optional = true }
+# Generates the Polymesh chain API (src/polymesh_api.rs) from metadata/polymesh-v8.2.1.v14.scale.
+polymesh-api-codegen-macro = { version = "3.8.0", optional = true }
+serde-big-array = { version = "0.4.1", optional = true }
 
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
@@ -137,17 +146,12 @@ rand_chacha = "0.3.1"
 
 # native:
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-polymesh-api = { version = "3.13.1", features = ["serde", "polymesh_v8"], optional = true }
-polymesh-api-client = { version = "3.11.1", optional = true }
+polymesh-api-client = { version = "3.12.0", features = ["polymesh_v8"], optional = true }
 
 # web:
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-polymesh-api = { version = "3.13.1", default-features = false, features = [
+polymesh-api-client = { version = "3.12.0", default-features = false, features = [
   "polymesh_v8",
-  "wasm",
-  "serde",
-], optional = true }
-polymesh-api-client = { version = "3.11.1", default-features = false, features = [
   "v14",
   "wasm",
   "serde",
@@ -160,19 +164,28 @@ default = ["decode_checks", "console_error_panic_hook"]
 # Enables extra verification of decoded structures.
 decode_checks = []
 
-# Enable this feature to compile against a dev-chain.
-download_metadata = ["polymesh-api/download_metadata"]
+# Generate the client's chain API from a running node's metadata (`POLYMESH_NODE_URL`, default
+# `ws://localhost:9944`) instead of the checked-in `metadata/polymesh-v8.2.1.v14.scale`.
+download_metadata = ["polymesh-client", "polymesh-api-codegen-macro/download_metadata"]
+
+# Not a public feature: the generated chain API (src/polymesh_api.rs) derives serde traits under
+# `cfg(feature = "serde")`, which polymesh-api-client needs. `polymesh-client` enables it.
+serde = ["dep:serde-big-array", "codec/serde"]
 
 # Enable `PolymeshClient` support.
 polymesh-client = [
-  "download_metadata",
+  "serde",
   "polymesh-api-client",
-  "polymesh-api",
+  "polymesh-api-codegen-macro",
   "polymesh-dart/async_tree",
   "async-trait",
   "futures-util",
   "tokio",
 ]
+
+# Development-chain helpers on `PolymeshClient`: `onboardSigner` and `onboardConfidentialRoles`,
+# which Alice (the dev chain's sudo key and trusted claim issuer) signs.
+dev-helpers = ["polymesh-client"]
 
 [profile.release]
 # Optimize for small code size
