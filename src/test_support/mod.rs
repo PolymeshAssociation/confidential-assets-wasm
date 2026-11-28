@@ -23,9 +23,12 @@ use polymesh_dart::{
     AccountPublicKeys as NativeAccountPublicKeys, AccountStateCommitment, AccountStateUpdate,
     AssetId, AssetMintingProof as NativeAssetMintingProof, AssetPkTLookup,
     AssetState as NativeAssetState, BlockNumber, EncryptionPublicKey as NativeEncryptionPublicKey,
-    Error, LeafIndex, LegBuilder, LegConfig, LegEncrypted as NativeLegEncrypted, LegRef,
-    MasterSeed as NativeMasterSeed, ReceiverAffirmationProof as NativeReceiverAffirmationProof,
+    Error, InstantReceiverAffirmationProof as NativeInstantReceiverAffirmationProof,
+    InstantSenderAffirmationProof as NativeInstantSenderAffirmationProof, LeafIndex, LegBuilder,
+    LegConfig, LegEncrypted as NativeLegEncrypted, LegRef, MasterSeed as NativeMasterSeed,
+    ReceiverAffirmationProof as NativeReceiverAffirmationProof,
     ReceiverClaimProof as NativeReceiverClaimProof,
+    ReceiverRevertAffirmationProof as NativeReceiverRevertAffirmationProof,
     SenderAffirmationProof as NativeSenderAffirmationProof,
     SenderCounterUpdateProof as NativeSenderCounterUpdateProof,
     SenderRevertAffirmationProof as NativeSenderRevertAffirmationProof, SettlementBuilder,
@@ -257,6 +260,33 @@ impl TestLedger {
     pub fn verify_sender_revert(
         &self,
         proof: &NativeSenderRevertAffirmationProof,
+        leg_enc: &NativeLegEncrypted,
+    ) -> Result<(), Error> {
+        proof.verify(leg_enc, &self.account_tree, &mut rand::rngs::OsRng)
+    }
+
+    /// Verifies a receiver revert proof for the leg encrypted as `leg_enc`.
+    pub fn verify_receiver_revert(
+        &self,
+        proof: &NativeReceiverRevertAffirmationProof,
+        leg_enc: &NativeLegEncrypted,
+    ) -> Result<(), Error> {
+        proof.verify(leg_enc, &self.account_tree, &mut rand::rngs::OsRng)
+    }
+
+    /// Verifies an instant sender affirmation proof for the leg encrypted as `leg_enc`.
+    pub fn verify_instant_sender_affirmation(
+        &self,
+        proof: &NativeInstantSenderAffirmationProof,
+        leg_enc: &NativeLegEncrypted,
+    ) -> Result<(), Error> {
+        proof.verify(leg_enc, &self.account_tree, &mut rand::rngs::OsRng)
+    }
+
+    /// Verifies an instant receiver affirmation proof for the leg encrypted as `leg_enc`.
+    pub fn verify_instant_receiver_affirmation(
+        &self,
+        proof: &NativeInstantReceiverAffirmationProof,
         leg_enc: &NativeLegEncrypted,
     ) -> Result<(), Error> {
         proof.verify(leg_enc, &self.account_tree, &mut rand::rngs::OsRng)

@@ -18,9 +18,9 @@ use wasm_bindgen::prelude::*;
 
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::account::checked_leg_amount;
+use crate::account::prepare_leg;
 use crate::convert::{
-    describe, parse_account_public_key, parse_account_public_keys, parse_did,
+    describe, parse_account_public_key, parse_account_public_keys, parse_balance, parse_did,
     parse_encryption_public_key, parse_settlement_ref, submitter_context,
 };
 use crate::core::codec::{decode_exact, decode_exact_with, hex_decode};
@@ -702,12 +702,12 @@ impl AccountKeys {
         let mediator_index = u8::try_from(mediator_index).map_err(|_| {
             WasmError::internal(format!("Mediator index {} is out of range", mediator_index))
         })?;
-        checked_leg_amount(
+        prepare_leg(
+            &self.inner,
             leg_enc,
             LegRole::mediator(mediator_index),
-            &self.inner,
             asset_id,
-            amount,
+            amount.map(|amount| parse_balance(&amount)),
         )?;
 
         let med_enc = leg_enc.mediator_encryption(mediator_index).map_err(|e| {

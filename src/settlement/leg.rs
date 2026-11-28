@@ -4,6 +4,7 @@ use polymesh_dart::{
     MediatorAffirmationProof as NativeMediatorAffirmationProof,
     ReceiverAffirmationProof as NativeReceiverAffirmationProof,
     ReceiverClaimProof as NativeReceiverClaimProof,
+    ReceiverRevertAffirmationProof as NativeReceiverRevertAffirmationProof,
     SenderAffirmationProof as NativeSenderAffirmationProof,
     SenderCounterUpdateProof as NativeSenderCounterUpdateProof,
     SenderRevertAffirmationProof as NativeSenderRevertAffirmationProof,
@@ -38,6 +39,7 @@ pub struct SenderAffirmationProof {
 }
 
 wasm_codec!(SenderAffirmationProof, inner: NativeSenderAffirmationProof, "sender affirmation proof");
+proof_accessors!(SenderAffirmationProof, inner);
 
 /// Zero-knowledge proof that the receiver affirms a settlement leg.
 ///
@@ -67,6 +69,7 @@ pub struct ReceiverAffirmationProof {
 }
 
 wasm_codec!(ReceiverAffirmationProof, inner: NativeReceiverAffirmationProof, "receiver affirmation proof");
+proof_accessors!(ReceiverAffirmationProof, inner);
 
 /// Zero-knowledge proof for claiming assets from a settlement leg.
 ///
@@ -96,6 +99,7 @@ pub struct ReceiverClaimProof {
 }
 
 wasm_codec!(ReceiverClaimProof, inner: NativeReceiverClaimProof, "receiver claim proof");
+proof_accessors!(ReceiverClaimProof, inner);
 
 /// Zero-knowledge proof for updating the sender's counter after leg affirmation.
 ///
@@ -125,6 +129,7 @@ pub struct SenderCounterUpdateProof {
 }
 
 wasm_codec!(SenderCounterUpdateProof, inner: NativeSenderCounterUpdateProof, "sender counter update proof");
+proof_accessors!(SenderCounterUpdateProof, inner);
 
 /// Zero-knowledge proof for reversing a sender's affirmation of a settlement leg.
 ///
@@ -154,6 +159,129 @@ pub struct SenderRevertAffirmationProof {
 }
 
 wasm_codec!(SenderRevertAffirmationProof, inner: NativeSenderRevertAffirmationProof, "sender revert affirmation proof");
+proof_accessors!(SenderRevertAffirmationProof, inner);
+
+/// Zero-knowledge proof for reversing a receiver's affirmation of a settlement leg.
+///
+/// A receiver that has affirmed a leg generates this proof to revert the affirmation. The
+/// receiver's balance is unchanged; the proof takes away the pending transaction counter that the
+/// affirmation added.
+///
+/// The chain accepts it only if the receiver has affirmed this leg, and only while the settlement
+/// is pending (the revert then **rejects the whole settlement**) or after it was rejected (it then
+/// releases the receiver's affirmation). Once the settlement has executed the chain refuses it
+/// (`SettlementAlreadyExecuted`), and the receiver claims the leg instead. The library can't check
+/// the settlement's status, so a refused revert still builds a proof: if the transaction fails,
+/// call `discardPendingState()`.
+///
+/// `PolymeshSigner` has no receiver revert call yet: submit `proof.toHex()` as the
+/// `confidentialAssets.receiverRevertAffirmation(proof)` extrinsic with Polkadot.js.
+///
+/// # Example
+/// ```javascript
+/// // Generate reversal proof
+/// const proof = investorAccountState.receiverRevertProof(
+///   investorKeys,
+///   accountPath,
+///   settlementRef,
+///   legId,
+///   encryptedLeg,
+///   assetId,
+///   amount
+/// );
+/// ```
+#[wasm_bindgen]
+pub struct ReceiverRevertAffirmationProof {
+    pub(crate) inner: NativeReceiverRevertAffirmationProof,
+}
+
+wasm_codec!(ReceiverRevertAffirmationProof, inner: NativeReceiverRevertAffirmationProof, "receiver revert affirmation proof");
+proof_accessors!(ReceiverRevertAffirmationProof, inner);
+
+/// Zero-knowledge proof that the sender affirms a settlement leg and sends its amount at once.
+///
+/// Built by `AccountAssetState.instantSenderAffirmProof()`. The sender's balance goes down by the
+/// leg amount and its pending transaction counter is unchanged: no `senderCounterUpdateProof()`
+/// follows.
+///
+/// The chain accepts it only as the settlement's **last pending affirmation**: every other party
+/// of every leg, mediators included, must have affirmed already, or it fails with
+/// `NotLastPendingAffirmation` (also the error for an unknown, executed or rejected settlement).
+/// The settlement then executes in the same transaction. If this account already affirmed the
+/// leg, it fails with `InvalidAffirmationStatusTransition`, and for a wrong `legId` with
+/// `LegNotFound`. A refused affirmation still pays the transaction fee, so check before building:
+/// `api.query.confidentialAssets.settlementPendingAffirmations(settlementRef)` must be `1`, and
+/// `legAffirmationStatus(settlementRef, legId, 'Sender')` must be `Pending`. The check is a
+/// snapshot: another party can still reject the settlement before the transaction is included.
+/// The library can't see the settlement, so a refused affirmation still builds a proof: if the
+/// chain refuses it, call `discardPendingState()`. See
+/// `AccountAssetState.instantSenderAffirmProof()`.
+///
+/// `PolymeshSigner` has no instant sender affirmation call yet: submit `proof.toHex()` as the
+/// `confidentialAssets.instantSenderAffirmation(proof)` extrinsic with Polkadot.js.
+///
+/// # Example
+/// ```javascript
+/// const proof = issuerAccountState.instantSenderAffirmProof(
+///   issuerKeys,
+///   accountPath,
+///   settlementRef,
+///   legId,
+///   encryptedLeg,
+///   assetId,
+///   amount
+/// );
+/// ```
+#[wasm_bindgen]
+pub struct InstantSenderAffirmationProof {
+    pub(crate) inner: NativeInstantSenderAffirmationProof,
+}
+
+wasm_codec!(InstantSenderAffirmationProof, inner: NativeInstantSenderAffirmationProof, "instant sender affirmation proof");
+proof_accessors!(InstantSenderAffirmationProof, inner);
+
+/// Zero-knowledge proof that the receiver affirms a settlement leg and receives its amount at
+/// once.
+///
+/// Built by `AccountAssetState.instantReceiverAffirmProof()`. The receiver's balance goes up by
+/// the leg amount and its pending transaction counter is unchanged: no `receiverClaimProof()`
+/// follows.
+///
+/// The chain accepts it only as the settlement's **last pending affirmation**: every other party
+/// of every leg, mediators included, must have affirmed already, or it fails with
+/// `NotLastPendingAffirmation` (also the error for an unknown, executed or rejected settlement).
+/// The settlement then executes in the same transaction. If this account already affirmed the
+/// leg, it fails with `InvalidAffirmationStatusTransition`, and for a wrong `legId` with
+/// `LegNotFound`. A refused affirmation still pays the transaction fee, so check before building:
+/// `api.query.confidentialAssets.settlementPendingAffirmations(settlementRef)` must be `1`, and
+/// `legAffirmationStatus(settlementRef, legId, 'Receiver')` must be `Pending`. The check is a
+/// snapshot: another party can still reject the settlement before the transaction is included.
+/// The library can't see the settlement, so a refused affirmation still builds a proof: if the
+/// chain refuses it, call `discardPendingState()`. See
+/// `AccountAssetState.instantReceiverAffirmProof()`.
+///
+/// `PolymeshSigner` has no instant receiver affirmation call yet: submit `proof.toHex()` as the
+/// `confidentialAssets.instantReceiverAffirmation(proof)` extrinsic with Polkadot.js.
+///
+/// # Example
+/// ```javascript
+/// const proof = investorAccountState.instantReceiverAffirmProof(
+///   investorKeys,
+///   accountPath,
+///   settlementRef,
+///   legId,
+///   encryptedLeg,
+///   assetId,
+///   amount
+/// );
+/// ```
+#[wasm_bindgen]
+pub struct InstantReceiverAffirmationProof {
+    pub(crate) inner: NativeInstantReceiverAffirmationProof,
+}
+
+wasm_codec!(InstantReceiverAffirmationProof, inner: NativeInstantReceiverAffirmationProof, "instant receiver affirmation proof");
+proof_accessors!(InstantReceiverAffirmationProof, inner);
 
 /// Zero-knowledge proof for mediator affirmation of a settlement.
 ///
@@ -178,25 +306,3 @@ pub struct MediatorAffirmationProof {
 }
 
 wasm_codec!(MediatorAffirmationProof, inner: NativeMediatorAffirmationProof, "mediator affirmation proof");
-
-/// Zero-knowledge proof that the sender affirms a leg of an instant settlement.
-///
-/// Generated by `AccountAssetState.senderInstantAffirmProof()` and bundled into an
-/// `InstantSettlementProof` with `InstantSettlementProofBuilder`.
-#[wasm_bindgen]
-pub struct InstantSenderAffirmationProof {
-    pub(crate) inner: NativeInstantSenderAffirmationProof,
-}
-
-wasm_codec!(InstantSenderAffirmationProof, inner: NativeInstantSenderAffirmationProof, "instant sender affirmation proof");
-
-/// Zero-knowledge proof that the receiver affirms a leg of an instant settlement.
-///
-/// Generated by `AccountAssetState.receiverInstantAffirmProof()` and bundled into an
-/// `InstantSettlementProof` with `InstantSettlementProofBuilder`.
-#[wasm_bindgen]
-pub struct InstantReceiverAffirmationProof {
-    pub(crate) inner: NativeInstantReceiverAffirmationProof,
-}
-
-wasm_codec!(InstantReceiverAffirmationProof, inner: NativeInstantReceiverAffirmationProof, "instant receiver affirmation proof");

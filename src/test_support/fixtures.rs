@@ -19,14 +19,48 @@
 //!   tree root, SCALE-encoded.
 //! - `codec/{Type}.hex`: one value of each exported type that needs a ledger to build, SCALE
 //!   encoded, for the codec round trips in `tests/wasm_codec.rs`.
+//!
+//! The receiver fixtures in `tests/fixtures/receiver/`, for `tests/wasm_settlement.rs`, are
+//! written by `dump_receiver_fixtures` instead, from a seeded RNG, so they regenerate byte for
+//! byte and `dump_fixtures` leaves them alone:
+//!
+//! ```sh
+//! cargo test --lib dump_receiver_fixtures -- --ignored
+//! ```
+//!
+//! The receiver is account 1 of `issuer_mnemonic.txt`
+//! (`MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(1)`), registered for asset 0, the only
+//! asset; the sender is account 0, which is not registered. One settlement leg (leg 0) of
+//! `LEG_AMOUNT` (250) goes from the sender to the receiver, and the receiver has affirmed
+//! it, so its counter is 1:
+//! - `receiver/state.hex`: the receiver's `AccountAssetState.toBytes()` after the affirmation is
+//!   committed, with its new leaf index set.
+//! - `receiver/path.hex`: the `AccountLeafPathAndRoot` from that leaf to the account tree root.
+//! - `receiver/leg.hex`: the leg's `SettlementLegEncrypted`, SCALE-encoded.
+//! - `receiver/settlement_ref.hex`: the settlement reference, 32 bytes.
+//!
+//! The sender fixtures in `tests/fixtures/sender/` are written the same way, from another seed, by
+//! `dump_sender_fixtures`:
+//!
+//! ```sh
+//! cargo test --lib dump_sender_fixtures -- --ignored
+//! ```
+//!
+//! The sender is account 0 of `issuer_mnemonic.txt`, registered for asset 0, the only asset, with
+//! `SENDER_MINTED` (1000) minted; the receiver is account 1, which is not registered. One
+//! settlement leg (leg 0) of `LEG_AMOUNT` (250) goes from the sender to the receiver, and nobody
+//! has affirmed it, so the sender's counter is 0. The files are named as in `receiver/`:
+//! `sender/state.hex` (after the mint is committed, with its leaf index set), `sender/path.hex`,
+//! `sender/leg.hex` and `sender/settlement_ref.hex`.
 
 use std::path::{Path, PathBuf};
 
 use codec::Encode;
 use polymesh_dart::{
     curve_tree::{CompressedLeafValue, CurveTreeWithBackend, FeeAccountTreeConfig},
-    LegBuilder, LegConfig, LegRef, LegRole, LegRoleKind,
-    MediatorAffirmationProof as NativeMediatorAffirmationProof,
+    AccountAssetRegistrationProof as NativeAccountAssetRegistrationProof, AccountStateUpdate,
+    AssetMintingProof as NativeAssetMintingProof, LegBuilder, LegConfig, LegRef, LegRole,
+    LegRoleKind, MediatorAffirmationProof as NativeMediatorAffirmationProof,
     ReceiverAffirmationProof as NativeReceiverAffirmationProof,
     ReceiverClaimProof as NativeReceiverClaimProof,
     SenderAffirmationProof as NativeSenderAffirmationProof,
@@ -35,13 +69,28 @@ use polymesh_dart::{
     FEE_ACCOUNT_TREE_HEIGHT, FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M,
 };
 
-use super::{fixed_keys, mint, Holder, TestLedger};
+use rand_chacha::rand_core::SeedableRng;
+use rand_chacha::ChaCha20Rng;
+
+use super::{fixed_keys, mint, Holder, TestLedger, DID};
 use crate::core::codec::hex_encode;
 use crate::{AccountAssetState, MasterSeed};
 
 /// The issuer's mnemonic: the BIP-39 test vector, so the fixture is easy to recognise.
 const ISSUER_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+/// The amount of the receiver and sender fixtures' settlement legs.
+const LEG_AMOUNT: u64 = 250;
+
+/// The amount minted to the sender of the sender fixtures.
+const SENDER_MINTED: u64 = 1000;
+
+/// The seed of the RNG that `dump_receiver_fixtures` builds its proofs with.
+const RECEIVER_FIXTURES_SEED: u64 = u64::from_le_bytes(*b"receiver");
+
+/// The seed of the RNG that `dump_sender_fixtures` builds its proofs with.
+const SENDER_FIXTURES_SEED: u64 = u64::from_le_bytes(*b"sender\0\0");
 
 fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -252,4 +301,195 @@ fn dump_fixtures() {
         .get_path_and_root(leaf_index, None)
         .expect("fee account path");
     dump("FeeAccountLeafPathAndRoot", fee_path.encode());
+}
+
+#[test]
+#[ignore = "writes tests/fixtures/receiver/; run it by hand to regenerate them"]
+fn dump_receiver_fixtures() {
+    let mut rng = ChaCha20Rng::seed_from_u64(RECEIVER_FIXTURES_SEED);
+    let dir = fixtures_dir().join("receiver");
+    std::fs::create_dir_all(&dir).expect("create tests/fixtures/receiver");
+
+    let seed = MasterSeed::from_mnemonic(ISSUER_MNEMONIC.to_string(), None).unwrap();
+    let sender = seed.derive_account_keys_at(0).unwrap().inner.clone();
+    let receiver = seed.derive_account_keys_at(1).unwrap().inner.clone();
+
+    let mut ledger = TestLedger::new();
+    let asset = ledger.create_asset(&[], &[]);
+
+    // Register the receiver.
+    let (registration, mut state) = NativeAccountAssetRegistrationProof::<()>::new(
+        &mut rng,
+        &receiver,
+        asset.asset_id,
+        0,
+        &DID,
+        polymesh_dart::curve_tree::get_account_curve_tree_parameters(),
+        None,
+    )
+    .expect("registration proof");
+    ledger
+        .verify_registration(&registration, &DID)
+        .expect("registration verifies");
+    let leaf_index = ledger.insert_account_leaf(&registration.account_state_commitment);
+
+    // One leg from the sender to the receiver, which the receiver affirms.
+    let settlement = SettlementBuilder::<()>::new(b"receiver fixture")
+        .leg(LegBuilder {
+            sender: sender.public_keys(),
+            receiver: receiver.public_keys(),
+            asset: asset.clone(),
+            amount: LEG_AMOUNT,
+            config: LegConfig::default(),
+            public_enc_keys: vec![],
+        })
+        .encrypt_and_prove(&mut rng, ledger.asset_tree())
+        .expect("settlement proof");
+    ledger
+        .verify_settlement(&settlement)
+        .expect("settlement verifies");
+    let leg_ref = LegRef::new(settlement.settlement_ref(), 0);
+    let leg_enc = settlement.legs[0].leg_enc().clone();
+
+    let path = ledger.account_path(leaf_index);
+    let affirmation = NativeReceiverAffirmationProof::<()>::new(
+        &mut rng, &receiver, &leg_ref, &leg_enc, LEG_AMOUNT, &mut state, &path,
+    )
+    .expect("receiver affirmation proof");
+    ledger
+        .verify_receiver_affirmation(&affirmation, &leg_enc)
+        .expect("receiver affirmation verifies");
+    state
+        .commit_pending_state()
+        .expect("commit the affirmation");
+    let leaf_index = ledger.insert_account_leaf(&affirmation.account_state_commitment());
+    assert_eq!(state.current_state.counter, 1);
+
+    let state = AccountAssetState {
+        inner: state,
+        leaf_index: Some(leaf_index),
+    };
+    let path = ledger.account_path(leaf_index);
+    write_hex(&dir.join("state.hex"), &state.to_bytes());
+    write_hex(&dir.join("path.hex"), &path.encode());
+    write_hex(&dir.join("leg.hex"), &leg_enc.encode());
+    write_hex(&dir.join("settlement_ref.hex"), &leg_ref.settlement_ref().0);
+
+    // The fixtures are what the wasm test needs: a receiver revert built from them verifies.
+    let mut state = AccountAssetState::from_bytes(&state.to_bytes()).unwrap();
+    let revert = state
+        .receiver_revert(
+            &receiver,
+            &path,
+            &leg_ref,
+            &leg_enc,
+            asset.asset_id,
+            Some(Ok(LEG_AMOUNT)),
+        )
+        .expect("receiver revert proof");
+    ledger
+        .verify_receiver_revert(&revert, &leg_enc)
+        .expect("receiver revert verifies");
+}
+
+#[test]
+#[ignore = "writes tests/fixtures/sender/; run it by hand to regenerate them"]
+fn dump_sender_fixtures() {
+    let mut rng = ChaCha20Rng::seed_from_u64(SENDER_FIXTURES_SEED);
+    let dir = fixtures_dir().join("sender");
+    std::fs::create_dir_all(&dir).expect("create tests/fixtures/sender");
+
+    let seed = MasterSeed::from_mnemonic(ISSUER_MNEMONIC.to_string(), None).unwrap();
+    let sender = seed.derive_account_keys_at(0).unwrap().inner.clone();
+    let receiver = seed.derive_account_keys_at(1).unwrap().inner.clone();
+
+    let mut ledger = TestLedger::new();
+    let asset = ledger.create_asset(&[], &[]);
+
+    // Register the sender, and mint to it.
+    let (registration, mut state) = NativeAccountAssetRegistrationProof::<()>::new(
+        &mut rng,
+        &sender,
+        asset.asset_id,
+        0,
+        &DID,
+        polymesh_dart::curve_tree::get_account_curve_tree_parameters(),
+        None,
+    )
+    .expect("registration proof");
+    ledger
+        .verify_registration(&registration, &DID)
+        .expect("registration verifies");
+    let leaf_index = ledger.insert_account_leaf(&registration.account_state_commitment);
+    let path = ledger.account_path(leaf_index);
+    let minting =
+        NativeAssetMintingProof::new(&mut rng, &sender, &DID, &mut state, &path, SENDER_MINTED)
+            .expect("minting proof");
+    ledger
+        .verify_minting(&minting, &DID)
+        .expect("minting verifies");
+    state.commit_pending_state().expect("commit the mint");
+    let leaf_index = ledger.insert_account_leaf(&minting.account_state_commitment());
+
+    // One leg from the sender to the receiver.
+    let settlement = SettlementBuilder::<()>::new(b"sender fixture")
+        .leg(LegBuilder {
+            sender: sender.public_keys(),
+            receiver: receiver.public_keys(),
+            asset: asset.clone(),
+            amount: LEG_AMOUNT,
+            config: LegConfig::default(),
+            public_enc_keys: vec![],
+        })
+        .encrypt_and_prove(&mut rng, ledger.asset_tree())
+        .expect("settlement proof");
+    ledger
+        .verify_settlement(&settlement)
+        .expect("settlement verifies");
+    let leg_ref = LegRef::new(settlement.settlement_ref(), 0);
+    let leg_enc = settlement.legs[0].leg_enc().clone();
+
+    let state = AccountAssetState {
+        inner: state,
+        leaf_index: Some(leaf_index),
+    };
+    let path = ledger.account_path(leaf_index);
+    write_hex(&dir.join("state.hex"), &state.to_bytes());
+    write_hex(&dir.join("path.hex"), &path.encode());
+    write_hex(&dir.join("leg.hex"), &leg_enc.encode());
+    write_hex(&dir.join("settlement_ref.hex"), &leg_ref.settlement_ref().0);
+
+    // The fixtures are what the wasm tests need: a sender affirmation and an instant sender
+    // affirmation built from them verify.
+    let mut restored = AccountAssetState::from_bytes(&state.to_bytes()).unwrap();
+    let affirmation = NativeSenderAffirmationProof::new(
+        &mut rng,
+        &sender,
+        &leg_ref,
+        LEG_AMOUNT,
+        &leg_enc,
+        &mut restored.inner,
+        &path,
+    )
+    .expect("sender affirmation proof");
+    ledger
+        .verify_sender_affirmation(&affirmation, &leg_enc)
+        .expect("sender affirmation verifies");
+    // Proof-level only: an alternative to the ordinary affirmation above, from the same state;
+    // the chain would accept only one of them.
+    let mut restored = AccountAssetState::from_bytes(&state.to_bytes()).unwrap();
+    let instant = restored
+        .instant_sender_affirm(
+            &sender,
+            &path,
+            &leg_ref,
+            &leg_enc,
+            asset.asset_id,
+            Some(Ok(LEG_AMOUNT)),
+            &[],
+        )
+        .expect("instant sender affirmation proof");
+    ledger
+        .verify_instant_sender_affirmation(&instant, &leg_enc)
+        .expect("instant sender affirmation verifies");
 }

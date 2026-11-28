@@ -9,6 +9,7 @@ import {
     AccountPublicKey,
     AccountPublicKeys,
     AssetLeafPathBuilder,
+    AssetMintingProof,
     AssetState,
     EncryptionPublicKey,
     AssetTreeRoot,
@@ -26,7 +27,9 @@ import {
     type DartWasmError,
     type DidLike,
     type EncryptionPublicKeyLike,
+    type LegRef,
     type ObservedTransition,
+    type ReceiverClaimProof,
     type SettlementLegEncrypted,
     type SettlementLegsEncrypted,
     type TextOrBytes,
@@ -89,6 +92,21 @@ derived.applyObservedTransition({ kind: 'ReceiverAffirmation', newCommitment: '0
 derived.applyObservedTransition({ kind: 'ReceiverAffirmation', newCommitment: new Uint8Array(32), leafIndex: 1n });
 // @ts-expect-error a number is not a DID
 keys.registerAccountAssetProof(1, 32);
+
+// Proof accessors, to match a submitted proof to the chain's `AccountStateUpdated` event.
+declare const mintingProof: AssetMintingProof;
+const spent: string = mintingProof.nullifier();
+const created: string = mintingProof.updatedCommitment();
+const rootBlock: number = mintingProof.rootBlock();
+const mintingLeg: LegRef | undefined = mintingProof.legRef();
+const updateKind: TransitionKind = mintingProof.updateKind();
+// @ts-expect-error a minting proof has no leg: legRef() may be undefined
+const legSet: LegRef = mintingProof.legRef();
+declare const claimProof: ReceiverClaimProof;
+const claimLegId: number | undefined = claimProof.legRef()?.legId;
+const claimSettlementRef: string | undefined = claimProof.legRef()?.settlementRef;
+// @ts-expect-error the kind is a TransitionKind, not any string
+const notKind: 'AccountAssetRegistration' = claimProof.updateKind();
 
 // Balances come back as bigint.
 const state: AccountAssetState = registration.getAccountAssetState();

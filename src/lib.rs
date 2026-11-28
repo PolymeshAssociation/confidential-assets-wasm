@@ -27,6 +27,8 @@ pub use error::*;
 
 #[macro_use]
 mod codec_macro;
+#[macro_use]
+mod proof_accessors;
 pub mod convert;
 mod core;
 mod ts_types;

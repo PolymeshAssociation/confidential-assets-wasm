@@ -132,6 +132,8 @@ sha2 = "0.10.9"
 pbkdf2 = { version = "0.12.2", default-features = false, features = ["hmac"] }
 unicode-normalization = "0.1.25"
 ark-ff = { version = "0.5", default-features = false }
+# A seeded RNG, so the receiver fixtures regenerate byte for byte (src/test_support/fixtures.rs).
+rand_chacha = "0.3.1"
 
 # native:
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

@@ -256,7 +256,7 @@ Represents the confidential state of an account for a specific asset.
 - `toJson(): string` - The public values only, no secrets: `{"assetId", "balance" (decimal string), "counter", "leafIndex" (decimal string or null), "commitment", "nullifier", "hasPendingState"}`. It contains no key material, but links the account to its on-chain leaf and its next transaction's nullifier, and shows the confidential balance; don't send it to telemetry or logs
 - `upcomingNullifiers(count: number): string[]` - The nullifiers this state and the next `count - 1` states will publish (`count` from 1 to 256); entry 0 is `nullifier()`. Used to recover a lost state
 - `applyObservedTransition(t: ObservedTransition)` - Replay one update observed on chain, `{ kind, amount?, newCommitment, leafIndex }`; accepted only if the new commitment matches exactly, otherwise throws `CommitmentMismatch` and changes nothing. Used to recover a lost state, or to resync a pending state whose transaction landed
-- `assetMintingProof`, `senderAffirmProof`, `receiverAffirmProof`, `receiverClaimProof`, `senderCounterUpdateProof`, `senderRevertProof` - Generate the proofs that update this state
+- `assetMintingProof`, `senderAffirmProof`, `receiverAffirmProof`, `receiverClaimProof`, `senderCounterUpdateProof`, `senderRevertProof`, `receiverRevertProof`, `instantSenderAffirmProof`, `instantReceiverAffirmProof` - Generate the proofs that update this state
 
 #### Recovering state
 
@@ -346,9 +346,13 @@ Available proofs:
 - `ReceiverAffirmationProof` - Receiver affirmation for a settlement leg
 - `ReceiverClaimProof` - Claim received tokens
 - `SenderCounterUpdateProof` - Update sender's counter after transaction
-- `SenderRevertAffirmationProof` - Reverse a failed settlement
+- `SenderRevertAffirmationProof` - Revert a sender's affirmation and take the leg amount back; allowed while the settlement is pending (this rejects the settlement) or after it was rejected, not once it has executed
+- `ReceiverRevertAffirmationProof` - Revert a receiver's affirmation; allowed while the settlement is pending (this rejects the settlement) or after it was rejected, not once it has executed (claim instead). `PolymeshSigner` has no receiver revert call yet: submit `proof.toHex()` as the `confidentialAssets.receiverRevertAffirmation(proof)` extrinsic with Polkadot.js
+- `InstantSenderAffirmationProof`, `InstantReceiverAffirmationProof` - Affirm a leg and send or receive its amount at once, with no counter update or claim after; accepted only as the settlement's last pending affirmation (every other party, mediators included, has affirmed), which executes the settlement; otherwise the chain refuses it with `NotLastPendingAffirmation`, and the fee is still paid. Check before building: `api.query.confidentialAssets.settlementPendingAffirmations(settlementRef)` must be `1` and `legAffirmationStatus(settlementRef, legId, 'Sender' | 'Receiver')` must be `Pending` (a snapshot: another party can still reject the settlement first). `PolymeshSigner` has no instant affirmation calls yet: submit `proof.toHex()` as the `confidentialAssets.instantSenderAffirmation(proof)` or `confidentialAssets.instantReceiverAffirmation(proof)` extrinsic with Polkadot.js
 - `MediatorAffirmationProof` - Mediator affirmation for a settlement
 - `SettlementProof` - Complete settlement with multiple legs
+
+The proofs that update an account state (`AssetMintingProof`, `SenderAffirmationProof`, `ReceiverAffirmationProof`, `ReceiverClaimProof`, `SenderCounterUpdateProof`, `SenderRevertAffirmationProof`, `ReceiverRevertAffirmationProof`, `InstantSenderAffirmationProof`, `InstantReceiverAffirmationProof`) also say what update they make, so a host can find a submitted proof's `AccountStateUpdated` event or indexer row: `nullifier()` (the spent state's nullifier, to match on), `updatedCommitment()` (the new leaf, to check before committing its leaf index), `rootBlock()` (the account tree root's block), `legRef()` (`{ settlementRef, legId }`, `undefined` for minting) and `updateKind()` (the `TransitionKind`, as `applyObservedTransition` takes it).
 
 ## Examples
 

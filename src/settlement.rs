@@ -996,9 +996,9 @@ impl SettlementProof {
 /// const settlement = settlementBuilder.build(submitter);
 /// const settlementRef = settlement.settlementRef();
 /// const legs = settlement.getEncryptedLegs();
-/// const sender = senderState.senderInstantAffirmProof(
+/// const sender = senderState.instantSenderAffirmProof(
 ///   senderKeys, senderPath, settlementRef, 0, legs.getLeg(0), assetId, amount, submitter);
-/// const receiver = receiverState.receiverInstantAffirmProof(
+/// const receiver = receiverState.instantReceiverAffirmProof(
 ///   receiverKeys, receiverPath, settlementRef, 0, legs.getLeg(0), assetId, amount, submitter);
 ///
 /// const builder = new InstantSettlementProofBuilder(settlement);

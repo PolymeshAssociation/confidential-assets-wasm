@@ -53,8 +53,8 @@ async function instantSettle(client, ctx, from, to, amount) {
     const accountTree = await client.getAccountCurveTree();
     const fromPath = await accountTree.getLeafPathAndRoot(from.state.leafIndex());
     const toPath = await accountTree.getLeafPathAndRoot(to.state.leafIndex());
-    const sender = from.state.senderInstantAffirmProof(from.keys, fromPath, sref, 0, leg, ctx.assetId, amount, submitter);
-    const receiver = to.state.receiverInstantAffirmProof(to.keys, toPath, '0X' + sref.slice(2).toUpperCase(), 0, leg, ctx.assetId, amount, submitter);
+    const sender = from.state.instantSenderAffirmProof(from.keys, fromPath, sref, 0, leg, ctx.assetId, amount, submitter);
+    const receiver = to.state.instantReceiverAffirmProof(to.keys, toPath, '0X' + sref.slice(2).toUpperCase(), 0, leg, ctx.assetId, amount, submitter);
     const mediator = ctx.mediatorKeys.mediatorAffirmationProof(sref, 0, leg, true, ctx.assetId, amount, submitter);
 
     const builder = new w.InstantSettlementProofBuilder(settlement);

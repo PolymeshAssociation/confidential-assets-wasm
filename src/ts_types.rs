@@ -38,6 +38,13 @@ export interface DartWasmError extends Error {
 }
 /** The kind of an observed account state update, as the indexer's `ConfidentialAccountStateUpdateKind` names it (case-sensitive). `AccountAssetRegistration` isn't one: use `AccountKeys.deriveAccountAssetState`. */
 export type TransitionKind = 'AssetMinting' | 'SenderAffirmation' | 'ReceiverAffirmation' | 'SenderUpdateCounter' | 'ReceiverClaim' | 'SenderRevertAffirmation' | 'ReceiverRevertAffirmation' | 'InstantSenderAffirmation' | 'InstantReceiverAffirmation';
+/** A settlement leg, as an account state proof's `legRef()` returns it. */
+export interface LegRef {
+    /** The settlement reference: hex of its 32 bytes, `0x`-prefixed and lowercase. */
+    settlementRef: string;
+    /** The leg's index in the settlement. */
+    legId: number;
+}
 /** One account state update observed on chain, for `AccountAssetState.applyObservedTransition`. */
 export interface ObservedTransition {
     /** The update's kind. */

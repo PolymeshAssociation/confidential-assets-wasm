@@ -2,19 +2,20 @@ use crate::{WasmError, WasmResult};
 use codec::Encode;
 use polymesh_dart::{
     AccountAssetRegistrationProof as NativeAccountAssetRegistrationProof,
-    AccountAssetState as NativeAccountAssetState, AccountState as NativeAccountState,
-    AssetMintingProof as NativeAssetMintingProof,
+    AccountAssetState as NativeAccountAssetState, AccountKeys as NativeAccountKeys,
+    AccountState as NativeAccountState, AccountStateCommitment, AccountStateNullifier,
+    AssetMintingProof as NativeAssetMintingProof, Balance, DecryptedLeg as NativeDecryptedLeg,
     InstantReceiverAffirmationProof as NativeInstantReceiverAffirmationProof,
-    InstantSenderAffirmationProof as NativeInstantSenderAffirmationProof, LegId, LegRef,
+    InstantSenderAffirmationProof as NativeInstantSenderAffirmationProof,
+    LegEncrypted as NativeLegEncrypted, LegId, LegRef,
     ReceiverAffirmationProof as NativeReceiverAffirmationProof,
     ReceiverClaimProof as NativeReceiverClaimProof,
+    ReceiverRevertAffirmationProof as NativeReceiverRevertAffirmationProof,
     SenderAffirmationProof as NativeSenderAffirmationProof,
     SenderCounterUpdateProof as NativeSenderCounterUpdateProof,
     SenderRevertAffirmationProof as NativeSenderRevertAffirmationProof,
 };
-use polymesh_dart::{
-    AccountKeys as NativeAccountKeys, AssetId, Balance, LegEncrypted as NativeLegEncrypted, LegRole,
-};
+use polymesh_dart::{AssetId, LegRole};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -25,9 +26,10 @@ use crate::core::codec::hex_encode;
 use crate::core::state_format::{decode_state, encode_state};
 use crate::{
     AccountKeys, AccountLeafPathAndRoot, BalanceLike, BytesLike, DidLike,
-    InstantReceiverAffirmationProof, InstantSenderAffirmationProof, ReceiverAffirmationProof,
-    ReceiverClaimProof, SenderAffirmationProof, SenderCounterUpdateProof,
-    SenderRevertAffirmationProof, SettlementLegEncrypted,
+    InstantReceiverAffirmationProof, InstantSenderAffirmationProof, NativeAccountLeafPathAndRoot,
+    ReceiverAffirmationProof, ReceiverClaimProof, ReceiverRevertAffirmationProof,
+    SenderAffirmationProof, SenderCounterUpdateProof, SenderRevertAffirmationProof,
+    SettlementLegEncrypted,
 };
 
 /// Manages the confidential account state for a specific asset.
@@ -120,7 +122,7 @@ impl AccountAssetState {
             .current_state
             .nullifier()
             .map_err(|e| WasmError::internal(format!("Failed to compute nullifier: {}", e)))?;
-        Ok(hex_encode(&nullifier.encode()))
+        Ok(nullifier_hex_of(&nullifier))
     }
 
     /// The current state's pending-transaction counter, as JavaScript's `counter()`.
@@ -148,6 +150,98 @@ impl AccountAssetState {
         serde_json::to_string(&json)
             .map_err(|e| WasmError::internal(format!("Failed to serialize to JSON: {}", e)))
     }
+
+    /// Builds a receiver revert proof for the leg `leg_ref`, encrypted as `leg_enc`, as
+    /// JavaScript's `receiverRevertProof` does once its arguments are parsed.
+    pub(crate) fn receiver_revert(
+        &mut self,
+        keys: &NativeAccountKeys,
+        path: &NativeAccountLeafPathAndRoot,
+        leg_ref: &LegRef,
+        leg_enc: &NativeLegEncrypted,
+        asset_id: AssetId,
+        amount: ParsedAmount,
+    ) -> WasmResult<NativeReceiverRevertAffirmationProof> {
+        let leg = prepare_leg(keys, leg_enc, LegRole::receiver(), asset_id, amount)?;
+        NativeReceiverRevertAffirmationProof::new(
+            &mut rand::rngs::OsRng,
+            keys,
+            leg_ref,
+            leg_enc,
+            leg.amount,
+            &mut self.inner,
+            path,
+        )
+        .map_err(|e| {
+            WasmError::proof_failed(format!("Failed to generate receiver revert proof: {}", e))
+        })
+    }
+
+    /// Builds an instant sender affirmation proof for the leg `leg_ref`, encrypted as `leg_enc`,
+    /// as JavaScript's `instantSenderAffirmProof` does once its arguments are parsed. It checks
+    /// the leg as `senderAffirmProof` does, with [`prepare_sender_affirm_leg`].
+    #[allow(clippy::too_many_arguments)] // The proof's inputs, as the JS API takes them.
+    pub(crate) fn instant_sender_affirm(
+        &mut self,
+        keys: &NativeAccountKeys,
+        path: &NativeAccountLeafPathAndRoot,
+        leg_ref: &LegRef,
+        leg_enc: &NativeLegEncrypted,
+        asset_id: AssetId,
+        amount: ParsedAmount,
+        ctx: &[u8],
+    ) -> WasmResult<NativeInstantSenderAffirmationProof> {
+        let leg = prepare_sender_affirm_leg(keys, leg_enc, asset_id, amount)?;
+        NativeInstantSenderAffirmationProof::new_with_context(
+            &mut rand::rngs::OsRng,
+            keys,
+            leg_ref,
+            ctx,
+            leg.amount,
+            leg_enc,
+            &mut self.inner,
+            path,
+        )
+        .map_err(|e| {
+            WasmError::proof_failed(format!(
+                "Failed to generate instant sender affirmation proof: {}",
+                e
+            ))
+        })
+    }
+
+    /// Builds an instant receiver affirmation proof for the leg `leg_ref`, encrypted as
+    /// `leg_enc`, as JavaScript's `instantReceiverAffirmProof` does once its arguments are parsed.
+    /// It checks the leg as `receiverAffirmProof` does, with [`prepare_leg`].
+    #[allow(clippy::too_many_arguments)] // The proof's inputs, as the JS API takes them.
+    pub(crate) fn instant_receiver_affirm(
+        &mut self,
+        keys: &NativeAccountKeys,
+        path: &NativeAccountLeafPathAndRoot,
+        leg_ref: &LegRef,
+        leg_enc: &NativeLegEncrypted,
+        asset_id: AssetId,
+        amount: ParsedAmount,
+        ctx: &[u8],
+    ) -> WasmResult<NativeInstantReceiverAffirmationProof> {
+        let leg = prepare_leg(keys, leg_enc, LegRole::receiver(), asset_id, amount)?;
+        NativeInstantReceiverAffirmationProof::new_with_context(
+            &mut rand::rngs::OsRng,
+            keys,
+            leg_ref,
+            ctx,
+            leg.amount,
+            leg_enc,
+            &mut self.inner,
+            path,
+        )
+        .map_err(|e| {
+            WasmError::proof_failed(format!(
+                "Failed to generate instant receiver affirmation proof: {}",
+                e
+            ))
+        })
+    }
 }
 
 /// `0x` + the lowercase hex of the SCALE-encoded `AccountStateCommitment` of `state`: the leaf
@@ -156,7 +250,116 @@ fn state_commitment_hex(state: &NativeAccountState) -> WasmResult<String> {
     let commitment = state
         .commitment()
         .map_err(|e| WasmError::internal(format!("Failed to compute commitment: {}", e)))?;
-    Ok(hex_encode(&commitment.encode()))
+    Ok(commitment_hex_of(&commitment))
+}
+
+/// The canonical hex of a nullifier: `0x` + the lowercase hex of its SCALE encoding. It is the
+/// one encoder of `AccountAssetState.nullifier()` and of the proofs' `nullifier()`, so the two
+/// strings compare equal.
+pub(crate) fn nullifier_hex_of(nullifier: &AccountStateNullifier) -> String {
+    hex_encode(&nullifier.encode())
+}
+
+/// The canonical hex of an account state commitment: `0x` + the lowercase hex of its SCALE
+/// encoding. It is the one encoder of `AccountAssetState.commitment()` and `pendingCommitment()`,
+/// and of the proofs' `updatedCommitment()`.
+pub(crate) fn commitment_hex_of(commitment: &AccountStateCommitment) -> String {
+    hex_encode(&commitment.encode())
+}
+
+/// A leg proof builder's optional `amount` argument, already parsed: `None` if the caller gave no
+/// amount (`null` or `undefined`), otherwise the result of parsing it. The parse error is kept,
+/// not raised, so that [`check_leg_with`] raises it in the builders' order, after the asset check.
+pub(crate) type ParsedAmount = Option<WasmResult<Balance>>;
+
+/// The messages of a leg check's `AssetMismatch` and `AmountMismatch` errors. The messages are
+/// part of the error contract, and `senderAffirmProof` has always worded them differently.
+struct MismatchMessages {
+    asset: &'static str,
+    amount: &'static str,
+}
+
+/// The mismatch messages of every leg proof builder but the sender affirmations.
+const LEG_MISMATCH: MismatchMessages = MismatchMessages {
+    asset: "Settlement leg asset id does not match",
+    amount: "Settlement leg amount does not match",
+};
+
+/// The mismatch messages of `senderAffirmProof` and `instantSenderAffirmProof`.
+const SENDER_AFFIRM_MISMATCH: MismatchMessages = MismatchMessages {
+    asset: "Settlement leg asset ID does not match",
+    amount: "Settlement leg amount does not match provided amount",
+};
+
+/// Decrypts `leg_enc` as `role` with `keys`, then checks it with [`check_leg_with`]: the shared
+/// start of the settlement leg proof builders. It fails with `DecryptFailed` if `keys` can't
+/// decrypt the leg in that role, then as `check_leg_with` does. A leg that hides the counterparty from this role
+/// decrypts.
+pub(crate) fn prepare_leg(
+    keys: &NativeAccountKeys,
+    leg_enc: &NativeLegEncrypted,
+    role: LegRole,
+    asset_id: AssetId,
+    amount: ParsedAmount,
+) -> WasmResult<NativeDecryptedLeg> {
+    prepare_leg_with(keys, leg_enc, role, asset_id, amount, &LEG_MISMATCH)
+}
+
+/// [`prepare_leg`] as the sender, with the mismatch messages of `senderAffirmProof`: the shared
+/// start of `senderAffirmProof` and `instantSenderAffirmProof`.
+fn prepare_sender_affirm_leg(
+    keys: &NativeAccountKeys,
+    leg_enc: &NativeLegEncrypted,
+    asset_id: AssetId,
+    amount: ParsedAmount,
+) -> WasmResult<NativeDecryptedLeg> {
+    prepare_leg_with(
+        keys,
+        leg_enc,
+        LegRole::sender(),
+        asset_id,
+        amount,
+        &SENDER_AFFIRM_MISMATCH,
+    )
+}
+
+fn prepare_leg_with(
+    keys: &NativeAccountKeys,
+    leg_enc: &NativeLegEncrypted,
+    role: LegRole,
+    asset_id: AssetId,
+    amount: ParsedAmount,
+    messages: &MismatchMessages,
+) -> WasmResult<NativeDecryptedLeg> {
+    let leg = leg_enc.decrypt_partial(role, keys).map_err(|e| {
+        WasmError::decrypt_failed(format!("Failed to decrypt settlement leg: {}", e))
+    })?;
+    check_leg_with(leg.asset_id, leg.amount, asset_id, amount, messages)?;
+    Ok(leg)
+}
+
+/// Checks a decrypted leg's asset ID and amount against the caller's expectations:
+/// `AssetMismatch` if its asset is not `asset_id`, then, if an `amount` was given, that amount's
+/// parse error, or `AmountMismatch` if the leg's amount differs.
+///
+/// `amount` is the caller's amount already parsed: parsing has no side effects, and its error is
+/// raised only here, after the asset check, as the builders always raised it.
+fn check_leg_with(
+    leg_asset_id: AssetId,
+    leg_amount: Balance,
+    asset_id: AssetId,
+    amount: ParsedAmount,
+    messages: &MismatchMessages,
+) -> WasmResult<()> {
+    if leg_asset_id != asset_id {
+        return Err(WasmError::asset_mismatch(messages.asset));
+    }
+    if let Some(amount) = amount {
+        if leg_amount != amount? {
+            return Err(WasmError::amount_mismatch(messages.amount));
+        }
+    }
+    Ok(())
 }
 
 /// The fields of `AccountAssetState.toJson()`, in order. Only public values: no `rho`, randomness
@@ -643,7 +846,13 @@ impl AccountAssetState {
         let mut rng = rand::rngs::OsRng;
         let leg_enc = &leg_enc.inner;
 
-        let amount = checked_leg_amount(leg_enc, LegRole::sender(), keys, asset_id, amount)?;
+        let leg = prepare_sender_affirm_leg(
+            keys,
+            leg_enc,
+            asset_id,
+            amount.map(|amount| parse_balance(&amount)),
+        )?;
+        let amount = leg.amount;
 
         let proof = NativeSenderAffirmationProof::new(
             &mut rng,
@@ -720,14 +929,20 @@ impl AccountAssetState {
         let mut rng = rand::rngs::OsRng;
         let leg_enc = &leg_enc.inner;
 
-        let amount = checked_leg_amount(leg_enc, LegRole::sender(), keys, asset_id, amount)?;
+        let leg = prepare_leg(
+            keys,
+            leg_enc,
+            LegRole::sender(),
+            asset_id,
+            amount.map(|amount| parse_balance(&amount)),
+        )?;
 
         let proof = NativeSenderCounterUpdateProof::new(
             &mut rng,
             keys,
             &leg_ref,
             leg_enc,
-            amount,
+            leg.amount,
             &mut self.inner,
             &path.path,
         )
@@ -780,7 +995,7 @@ impl AccountAssetState {
     /// );
     ///
     /// // Submit the revert proof to cancel the sender's affirmation
-    /// const results = await sender.senderReversal(revertProof);
+    /// const results = await sender.senderRevert(revertProof);
     /// senderAccountState.commitPendingState(results.leafIndex());
     /// ```
     #[wasm_bindgen(js_name = senderRevertProof)]
@@ -801,7 +1016,14 @@ impl AccountAssetState {
         let mut rng = rand::rngs::OsRng;
         let leg_enc = &leg_enc.inner;
 
-        let amount = checked_leg_amount(leg_enc, LegRole::sender(), keys, asset_id, amount)?;
+        let leg = prepare_leg(
+            keys,
+            leg_enc,
+            LegRole::sender(),
+            asset_id,
+            amount.map(|amount| parse_balance(&amount)),
+        )?;
+        let amount = leg.amount;
 
         let proof = NativeSenderRevertAffirmationProof::new(
             &mut rng,
@@ -884,14 +1106,20 @@ impl AccountAssetState {
         let mut rng = rand::rngs::OsRng;
         let leg_enc = &leg_enc.inner;
 
-        let amount = checked_leg_amount(leg_enc, LegRole::receiver(), keys, asset_id, amount)?;
+        let leg = prepare_leg(
+            keys,
+            leg_enc,
+            LegRole::receiver(),
+            asset_id,
+            amount.map(|amount| parse_balance(&amount)),
+        )?;
 
         let proof = NativeReceiverAffirmationProof::new(
             &mut rng,
             keys,
             &leg_ref,
             leg_enc,
-            amount,
+            leg.amount,
             &mut self.inner,
             &path.path,
         )
@@ -903,123 +1131,6 @@ impl AccountAssetState {
         })?;
 
         Ok(ReceiverAffirmationProof { inner: proof })
-    }
-
-    /// Generates the sender's affirmation of a leg of an instant settlement.
-    ///
-    /// The leg settles in the same transaction that creates the settlement, so there is no later
-    /// claim or revert. Bundle the proof into an `InstantSettlementProof` with
-    /// `InstantSettlementProofBuilder`.
-    ///
-    /// # Arguments
-    /// * `keys` - The account keys proving ownership of this account.
-    /// * `path` - The curve tree path from the account leaf to the tree root.
-    /// * `settlement_ref` - The settlement reference, from `SettlementProof.settlementRef()`.
-    /// * `leg_id` - The leg ID within the settlement.
-    /// * `leg_enc` - The encrypted settlement leg.
-    /// * `asset_id` - The asset ID being transferred (must match the leg's asset).
-    /// * `amount` - Optional amount to check against the leg. Pass `null` or `undefined` to skip.
-    /// * `submitter` - Optional account ID of the signer that submits the proof inside an
-    ///   `InstantSettlementProof`, as 32 bytes (hex string or `Uint8Array`, e.g.
-    ///   `PolymeshSigner.accountIdBytes()`). Omit it for a standalone transaction.
-    ///
-    /// # Errors
-    /// * Throws an error if the leg cannot be decrypted as the sender.
-    /// * Throws an error if the asset ID or the provided amount doesn't match the leg.
-    /// * Throws an error if proof generation fails.
-    #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
-    #[wasm_bindgen(js_name = senderInstantAffirmProof)]
-    pub fn sender_instant_affirm_proof(
-        &mut self,
-        keys: &AccountKeys,
-        path: &AccountLeafPathAndRoot,
-        settlement_ref: BytesLike,
-        leg_id: LegId,
-        leg_enc: &SettlementLegEncrypted,
-        asset_id: AssetId,
-        amount: Option<BalanceLike>,
-        submitter: Option<BytesLike>,
-    ) -> Result<InstantSenderAffirmationProof, JsValue> {
-        let ctx = submitter_context(submitter.as_deref())?;
-        let leg_ref = LegRef::new(parse_settlement_ref(&settlement_ref)?, leg_id);
-        let amount = checked_leg_amount(
-            &leg_enc.inner,
-            LegRole::sender(),
-            &keys.inner,
-            asset_id,
-            amount,
-        )?;
-        let proof = NativeInstantSenderAffirmationProof::new_with_context(
-            &mut rand::rngs::OsRng,
-            &keys.inner,
-            &leg_ref,
-            &ctx,
-            amount,
-            &leg_enc.inner,
-            &mut self.inner,
-            &path.path,
-        )
-        .map_err(|e| {
-            WasmError::proof_failed(format!(
-                "Failed to generate instant sender affirmation proof: {}",
-                e
-            ))
-        })?;
-        Ok(InstantSenderAffirmationProof { inner: proof })
-    }
-
-    /// Generates the receiver's affirmation of a leg of an instant settlement.
-    ///
-    /// The amount is credited in the same transaction that creates the settlement, so there is no
-    /// later claim. Bundle the proof into an `InstantSettlementProof` with
-    /// `InstantSettlementProofBuilder`.
-    ///
-    /// # Arguments
-    /// Same as `senderInstantAffirmProof`.
-    ///
-    /// # Errors
-    /// * Throws an error if the leg cannot be decrypted as the receiver.
-    /// * Throws an error if the asset ID or the provided amount doesn't match the leg.
-    /// * Throws an error if proof generation fails.
-    #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
-    #[wasm_bindgen(js_name = receiverInstantAffirmProof)]
-    pub fn receiver_instant_affirm_proof(
-        &mut self,
-        keys: &AccountKeys,
-        path: &AccountLeafPathAndRoot,
-        settlement_ref: BytesLike,
-        leg_id: LegId,
-        leg_enc: &SettlementLegEncrypted,
-        asset_id: AssetId,
-        amount: Option<BalanceLike>,
-        submitter: Option<BytesLike>,
-    ) -> Result<InstantReceiverAffirmationProof, JsValue> {
-        let ctx = submitter_context(submitter.as_deref())?;
-        let leg_ref = LegRef::new(parse_settlement_ref(&settlement_ref)?, leg_id);
-        let amount = checked_leg_amount(
-            &leg_enc.inner,
-            LegRole::receiver(),
-            &keys.inner,
-            asset_id,
-            amount,
-        )?;
-        let proof = NativeInstantReceiverAffirmationProof::new_with_context(
-            &mut rand::rngs::OsRng,
-            &keys.inner,
-            &leg_ref,
-            &ctx,
-            amount,
-            &leg_enc.inner,
-            &mut self.inner,
-            &path.path,
-        )
-        .map_err(|e| {
-            WasmError::proof_failed(format!(
-                "Failed to generate instant receiver affirmation proof: {}",
-                e
-            ))
-        })?;
-        Ok(InstantReceiverAffirmationProof { inner: proof })
     }
 
     /// Generates a zero-knowledge proof for the receiver to claim assets from an affirmed
@@ -1090,7 +1201,14 @@ impl AccountAssetState {
         let mut rng = rand::rngs::OsRng;
         let leg_enc = &leg_enc.inner;
 
-        let amount = checked_leg_amount(leg_enc, LegRole::receiver(), keys, asset_id, amount)?;
+        let leg = prepare_leg(
+            keys,
+            leg_enc,
+            LegRole::receiver(),
+            asset_id,
+            amount.map(|amount| parse_balance(&amount)),
+        )?;
+        let amount = leg.amount;
 
         let proof = NativeReceiverClaimProof::new(
             &mut rng,
@@ -1106,6 +1224,390 @@ impl AccountAssetState {
         })?;
 
         Ok(ReceiverClaimProof { inner: proof })
+    }
+
+    /// Generates a zero-knowledge proof for the receiver to revert (cancel) their affirmation
+    /// of a settlement leg.
+    ///
+    /// The balance is unchanged: the proof takes away the pending transaction counter that the
+    /// affirmation added (see `counter()`).
+    ///
+    /// The chain accepts the revert only if this account has affirmed this leg as receiver, and
+    /// only while the settlement is pending or after it was rejected:
+    /// * On a pending settlement, the revert **rejects the whole settlement**, and this leg's
+    ///   receiver status becomes final, so it can't be affirmed again. It is not a harmless undo.
+    /// * On a rejected settlement, it releases the receiver's affirmation (and finalizes the
+    ///   settlement once every party has).
+    /// * Once the settlement has executed, the chain refuses the revert
+    ///   (`SettlementAlreadyExecuted`): claim the leg with `receiverClaimProof()` instead. If this
+    ///   account hasn't affirmed the leg, it fails with `InvalidAffirmationStatusTransition`.
+    ///
+    /// This method checks only that `counter()` is above 0; it can't see the settlement's or the
+    /// leg's status on chain. A revert the chain refuses still builds a proof and leaves a pending
+    /// state: if the transaction fails, call `discardPendingState()`.
+    ///
+    /// `PolymeshSigner` has no receiver revert call yet: submit `proof.toHex()` as the
+    /// `confidentialAssets.receiverRevertAffirmation(proof)` extrinsic with Polkadot.js.
+    ///
+    /// It takes the same arguments as `receiverAffirmProof()`, and checks them in the same order.
+    ///
+    /// # Arguments
+    /// * `keys` - The account keys proving ownership of this account.
+    /// * `path` - The curve tree path from the account leaf to the tree root.
+    /// * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex string
+    ///   with an optional `0x`/`0X` prefix.
+    /// * `leg_id` - The leg ID within the settlement.
+    /// * `leg_enc` - The encrypted settlement leg.
+    /// * `asset_id` - The asset ID being reverted (must match the leg's asset).
+    /// * `amount` - Optional amount for validation. Pass `null` or `undefined` to skip.
+    ///
+    /// # Returns
+    /// A `ReceiverRevertAffirmationProof` that can be submitted to the blockchain.
+    ///
+    /// # Errors
+    /// * Throws `InvalidInput` if the settlement reference is invalid.
+    /// * Throws `DecryptFailed` if the encrypted leg cannot be decrypted with the provided keys.
+    /// * Throws `AssetMismatch` if the asset ID doesn't match the leg's asset ID.
+    /// * Throws `InvalidInput` if the amount is invalid, or `AmountMismatch` if it doesn't match
+    ///   the leg amount.
+    /// * Throws `ProofFailed` if proof generation fails, for example when `counter()` is 0, so
+    ///   there is no affirmation to revert.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const revertProof = receiverAccountState.receiverRevertProof(
+    ///   receiverKeys,
+    ///   path,
+    ///   settlementRef,
+    ///   0,
+    ///   encryptedLeg,
+    ///   assetId,
+    ///   null
+    /// );
+    ///
+    /// // `PolymeshSigner` has no receiver revert call yet: submit the proof with Polkadot.js,
+    /// // then find the transaction's `AccountStateUpdated` event by `revertProof.nullifier()`
+    /// // and take its leaf index. `submitReceiverRevert` stands for that code.
+    /// try {
+    ///   const leafIndex = await submitReceiverRevert(
+    ///     api.tx.confidentialAssets.receiverRevertAffirmation(revertProof.toHex())
+    ///   );
+    ///   receiverAccountState.commitPendingState(leafIndex);
+    /// } catch (err) {
+    ///   // The chain refused the revert (for example `SettlementAlreadyExecuted`): the state
+    ///   // didn't change on chain, so drop the pending state.
+    ///   receiverAccountState.discardPendingState();
+    ///   throw err;
+    /// }
+    /// ```
+    #[wasm_bindgen(js_name = receiverRevertProof)]
+    #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
+    pub fn receiver_revert_proof(
+        &mut self,
+        keys: &AccountKeys,
+        path: &AccountLeafPathAndRoot,
+        settlement_ref: BytesLike,
+        leg_id: LegId,
+        leg_enc: &SettlementLegEncrypted,
+        asset_id: AssetId,
+        amount: Option<BalanceLike>,
+    ) -> Result<ReceiverRevertAffirmationProof, JsValue> {
+        let settlement_ref = parse_settlement_ref(&settlement_ref)?;
+        let leg_ref = LegRef::new(settlement_ref, leg_id);
+        let proof = self.receiver_revert(
+            &keys.inner,
+            &path.path,
+            &leg_ref,
+            &leg_enc.inner,
+            asset_id,
+            amount.map(|amount| parse_balance(&amount)),
+        )?;
+        Ok(ReceiverRevertAffirmationProof { inner: proof })
+    }
+
+    /// Generates a zero-knowledge proof for the sender to affirm a settlement leg and send its
+    /// amount at once.
+    ///
+    /// The balance goes down by the leg amount when the proof's pending state is committed, and
+    /// `counter()` is unchanged: unlike `senderAffirmProof()`, no `senderCounterUpdateProof()`
+    /// follows.
+    ///
+    /// The chain (`confidentialAssets.instantSenderAffirmation`) accepts it only as the
+    /// settlement's **last pending affirmation**, and executes the settlement in the same
+    /// transaction:
+    /// * Every other party of every leg of the settlement, mediators included, must have
+    ///   affirmed already, with an ordinary affirmation. So only one party of a settlement can
+    ///   affirm instantly with this call. To settle a whole settlement in one transaction
+    ///   instead, build every party's affirmation with the submitting signer's account as
+    ///   `submitter`, bundle them with `InstantSettlementProofBuilder`, and submit the bundle
+    ///   with `executeInstantSettlement`.
+    /// * The chain first checks that the settlement has exactly one pending affirmation left,
+    ///   and otherwise refuses with `NotLastPendingAffirmation`. That is the usual refusal, also
+    ///   for a settlement that is unknown, executed or rejected: the chain drops the count when
+    ///   the settlement executes or is rejected. So `SettlementNotPending`, `AlreadyRejected`
+    ///   and `AlreadyFinalized`, which the pallet also has, don't occur here in practice.
+    /// * With one affirmation left, `InvalidAffirmationStatusTransition` means this account has
+    ///   already affirmed this leg (the one left is someone else's), and `LegNotFound` means the
+    ///   settlement has no leg `legId`.
+    /// * Then this leg is finished for this account at once, and the settlement executes. The
+    ///   parties that affirmed the ordinary way still finish their own legs (receivers claim
+    ///   with `receiverClaimProof()`, senders update their counter with
+    ///   `senderCounterUpdateProof()`); the settlement is finalized once they all have.
+    ///
+    /// A refused instant affirmation still pays the transaction fee: the chain refuses it once
+    /// the transaction is included. So check before building, as the example does:
+    /// `api.query.confidentialAssets.settlementPendingAffirmations(settlementRef)` must be `1`,
+    /// and `api.query.confidentialAssets.legAffirmationStatus(settlementRef, legId, 'Sender')`
+    /// must be `Pending`. The check is a snapshot: another party can still reject the settlement
+    /// (by reverting its affirmation) before the transaction is included, and then the chain
+    /// refuses this one with `NotLastPendingAffirmation`.
+    ///
+    /// This method can't see the settlement on chain. A refused affirmation still builds a proof
+    /// and leaves a pending state, and the refused transaction changes nothing on chain: if the
+    /// chain refuses it, call `discardPendingState()`.
+    ///
+    /// `PolymeshSigner` has no instant sender affirmation call yet: submit `proof.toHex()` as the
+    /// `confidentialAssets.instantSenderAffirmation(proof)` extrinsic with Polkadot.js.
+    ///
+    /// It takes the same arguments as `senderAffirmProof()`, and checks them in the same order,
+    /// with the same errors.
+    ///
+    /// # Arguments
+    /// * `keys` - The account keys proving ownership of this account.
+    /// * `path` - The curve tree path from the account leaf to the tree root.
+    /// * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex string
+    ///   with an optional `0x`/`0X` prefix.
+    /// * `leg_id` - The leg ID within the settlement.
+    /// * `leg_enc` - The encrypted settlement leg.
+    /// * `asset_id` - The asset ID being sent (must match the leg's asset).
+    /// * `amount` - Optional amount for validation. Pass `null` or `undefined` to skip.
+    /// * `submitter` - Optional account ID of the signer that submits the proof inside an
+    ///   `InstantSettlementProof`, as 32 bytes (hex string or `Uint8Array`, e.g.
+    ///   `PolymeshSigner.accountIdBytes()`). Omit it for the standalone affirmation.
+    ///
+    /// # Returns
+    /// An `InstantSenderAffirmationProof` that can be submitted to the blockchain.
+    ///
+    /// # Errors
+    /// * Throws `InvalidInput` if the settlement reference is invalid.
+    /// * Throws `DecryptFailed` if the encrypted leg cannot be decrypted with the provided keys.
+    /// * Throws `AssetMismatch` if the asset ID doesn't match the leg's asset ID.
+    /// * Throws `InvalidInput` if the amount is invalid, or `AmountMismatch` if it doesn't match
+    ///   the leg amount.
+    /// * Throws `ProofFailed` if proof generation fails, for example when the balance is below
+    ///   the leg amount.
+    ///
+    /// # Example
+    /// ```javascript
+    /// // Before building: is this the settlement's last pending affirmation? (A snapshot.)
+    /// const pending = await api.query.confidentialAssets.settlementPendingAffirmations(
+    ///   settlementRef
+    /// );
+    /// const status = await api.query.confidentialAssets.legAffirmationStatus(
+    ///   settlementRef, 0, 'Sender'
+    /// );
+    /// if (pending.toNumber() !== 1 || status.isNone || !status.unwrap().isPending) {
+    ///   throw new Error('Not the last pending affirmation: use senderAffirmProof() instead');
+    /// }
+    ///
+    /// const proof = senderAccountState.instantSenderAffirmProof(
+    ///   senderKeys,
+    ///   path,
+    ///   settlementRef,
+    ///   0,
+    ///   encryptedLeg,
+    ///   assetId,
+    ///   null
+    /// );
+    ///
+    /// // `PolymeshSigner` has no instant sender affirmation call yet: submit the proof with
+    /// // Polkadot.js, then find the transaction's `AccountStateUpdated` event by
+    /// // `proof.nullifier()` and take its leaf index. `submitInstantSend` stands for that code.
+    /// try {
+    ///   const leafIndex = await submitInstantSend(
+    ///     api.tx.confidentialAssets.instantSenderAffirmation(proof.toHex())
+    ///   );
+    ///   senderAccountState.commitPendingState(leafIndex);
+    /// } catch (err) {
+    ///   // Refused by the chain (a dispatch error such as `NotLastPendingAffirmation`): nothing
+    ///   // changed on chain, so drop the pending state. If the outcome is unknown (a client-side
+    ///   // failure after the transaction may have landed), keep it: look up `proof.nullifier()`
+    ///   // and resync with `applyObservedTransition` if it landed. `isChainRefusal` stands for
+    ///   // that test.
+    ///   if (isChainRefusal(err)) {
+    ///     senderAccountState.discardPendingState();
+    ///   }
+    ///   throw err;
+    /// }
+    /// ```
+    #[wasm_bindgen(js_name = instantSenderAffirmProof)]
+    #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
+    pub fn instant_sender_affirm_proof(
+        &mut self,
+        keys: &AccountKeys,
+        path: &AccountLeafPathAndRoot,
+        settlement_ref: BytesLike,
+        leg_id: LegId,
+        leg_enc: &SettlementLegEncrypted,
+        asset_id: AssetId,
+        amount: Option<BalanceLike>,
+        submitter: Option<BytesLike>,
+    ) -> Result<InstantSenderAffirmationProof, JsValue> {
+        let ctx = submitter_context(submitter.as_deref())?;
+        let settlement_ref = parse_settlement_ref(&settlement_ref)?;
+        let leg_ref = LegRef::new(settlement_ref, leg_id);
+        let proof = self.instant_sender_affirm(
+            &keys.inner,
+            &path.path,
+            &leg_ref,
+            &leg_enc.inner,
+            asset_id,
+            amount.map(|amount| parse_balance(&amount)),
+            &ctx,
+        )?;
+        Ok(InstantSenderAffirmationProof { inner: proof })
+    }
+
+    /// Generates a zero-knowledge proof for the receiver to affirm a settlement leg and receive
+    /// its amount at once.
+    ///
+    /// The balance goes up by the leg amount when the proof's pending state is committed, and
+    /// `counter()` is unchanged: unlike `receiverAffirmProof()`, no `receiverClaimProof()`
+    /// follows.
+    ///
+    /// The chain (`confidentialAssets.instantReceiverAffirmation`) accepts it only as the
+    /// settlement's **last pending affirmation**, and executes the settlement in the same
+    /// transaction:
+    /// * Every other party of every leg of the settlement, mediators included, must have
+    ///   affirmed already, with an ordinary affirmation. So only one party of a settlement can
+    ///   affirm instantly with this call. To settle a whole settlement in one transaction
+    ///   instead, build every party's affirmation with the submitting signer's account as
+    ///   `submitter`, bundle them with `InstantSettlementProofBuilder`, and submit the bundle
+    ///   with `executeInstantSettlement`.
+    /// * The chain first checks that the settlement has exactly one pending affirmation left,
+    ///   and otherwise refuses with `NotLastPendingAffirmation`. That is the usual refusal, also
+    ///   for a settlement that is unknown, executed or rejected: the chain drops the count when
+    ///   the settlement executes or is rejected. So `SettlementNotPending`, `AlreadyRejected`
+    ///   and `AlreadyFinalized`, which the pallet also has, don't occur here in practice.
+    /// * With one affirmation left, `InvalidAffirmationStatusTransition` means this account has
+    ///   already affirmed this leg (the one left is someone else's), and `LegNotFound` means the
+    ///   settlement has no leg `legId`.
+    /// * Then this leg is finished for this account at once, and the settlement executes. The
+    ///   parties that affirmed the ordinary way still finish their own legs (receivers claim
+    ///   with `receiverClaimProof()`, senders update their counter with
+    ///   `senderCounterUpdateProof()`); the settlement is finalized once they all have.
+    ///
+    /// A refused instant affirmation still pays the transaction fee: the chain refuses it once
+    /// the transaction is included. So check before building, as the example does:
+    /// `api.query.confidentialAssets.settlementPendingAffirmations(settlementRef)` must be `1`,
+    /// and `api.query.confidentialAssets.legAffirmationStatus(settlementRef, legId, 'Receiver')`
+    /// must be `Pending`. The check is a snapshot: another party can still reject the settlement
+    /// (by reverting its affirmation) before the transaction is included, and then the chain
+    /// refuses this one with `NotLastPendingAffirmation`.
+    ///
+    /// This method can't see the settlement on chain. A refused affirmation still builds a proof
+    /// and leaves a pending state, and the refused transaction changes nothing on chain: if the
+    /// chain refuses it, call `discardPendingState()`.
+    ///
+    /// `PolymeshSigner` has no instant receiver affirmation call yet: submit `proof.toHex()` as the
+    /// `confidentialAssets.instantReceiverAffirmation(proof)` extrinsic with Polkadot.js.
+    ///
+    /// It takes the same arguments as `receiverAffirmProof()`, and checks them in the same order,
+    /// with the same errors.
+    ///
+    /// # Arguments
+    /// * `keys` - The account keys proving ownership of this account.
+    /// * `path` - The curve tree path from the account leaf to the tree root.
+    /// * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex string
+    ///   with an optional `0x`/`0X` prefix.
+    /// * `leg_id` - The leg ID within the settlement.
+    /// * `leg_enc` - The encrypted settlement leg.
+    /// * `asset_id` - The asset ID being received (must match the leg's asset).
+    /// * `amount` - Optional amount for validation. Pass `null` or `undefined` to skip.
+    /// * `submitter` - Optional account ID of the signer that submits the proof inside an
+    ///   `InstantSettlementProof`, as 32 bytes (hex string or `Uint8Array`, e.g.
+    ///   `PolymeshSigner.accountIdBytes()`). Omit it for the standalone affirmation.
+    ///
+    /// # Returns
+    /// An `InstantReceiverAffirmationProof` that can be submitted to the blockchain.
+    ///
+    /// # Errors
+    /// * Throws `InvalidInput` if the settlement reference is invalid.
+    /// * Throws `DecryptFailed` if the encrypted leg cannot be decrypted with the provided keys.
+    /// * Throws `AssetMismatch` if the asset ID doesn't match the leg's asset ID.
+    /// * Throws `InvalidInput` if the amount is invalid, or `AmountMismatch` if it doesn't match
+    ///   the leg amount.
+    /// * Throws `ProofFailed` if proof generation fails.
+    ///
+    /// # Example
+    /// ```javascript
+    /// // Before building: is this the settlement's last pending affirmation? (A snapshot.)
+    /// const pending = await api.query.confidentialAssets.settlementPendingAffirmations(
+    ///   settlementRef
+    /// );
+    /// const status = await api.query.confidentialAssets.legAffirmationStatus(
+    ///   settlementRef, 0, 'Receiver'
+    /// );
+    /// if (pending.toNumber() !== 1 || status.isNone || !status.unwrap().isPending) {
+    ///   throw new Error('Not the last pending affirmation: use receiverAffirmProof() instead');
+    /// }
+    ///
+    /// const proof = receiverAccountState.instantReceiverAffirmProof(
+    ///   receiverKeys,
+    ///   path,
+    ///   settlementRef,
+    ///   0,
+    ///   encryptedLeg,
+    ///   assetId,
+    ///   null
+    /// );
+    ///
+    /// // `PolymeshSigner` has no instant receiver affirmation call yet: submit the proof with
+    /// // Polkadot.js, then find the transaction's `AccountStateUpdated` event by
+    /// // `proof.nullifier()` and take its leaf index. `submitInstantReceive` stands for that code.
+    /// try {
+    ///   const leafIndex = await submitInstantReceive(
+    ///     api.tx.confidentialAssets.instantReceiverAffirmation(proof.toHex())
+    ///   );
+    ///   receiverAccountState.commitPendingState(leafIndex);
+    /// } catch (err) {
+    ///   // Refused by the chain (a dispatch error such as `NotLastPendingAffirmation`): nothing
+    ///   // changed on chain, so drop the pending state. If the outcome is unknown (a client-side
+    ///   // failure after the transaction may have landed), keep it: look up `proof.nullifier()`
+    ///   // and resync with `applyObservedTransition` if it landed. `isChainRefusal` stands for
+    ///   // that test.
+    ///   if (isChainRefusal(err)) {
+    ///     receiverAccountState.discardPendingState();
+    ///   }
+    ///   throw err;
+    /// }
+    /// ```
+    #[wasm_bindgen(js_name = instantReceiverAffirmProof)]
+    #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
+    pub fn instant_receiver_affirm_proof(
+        &mut self,
+        keys: &AccountKeys,
+        path: &AccountLeafPathAndRoot,
+        settlement_ref: BytesLike,
+        leg_id: LegId,
+        leg_enc: &SettlementLegEncrypted,
+        asset_id: AssetId,
+        amount: Option<BalanceLike>,
+        submitter: Option<BytesLike>,
+    ) -> Result<InstantReceiverAffirmationProof, JsValue> {
+        let ctx = submitter_context(submitter.as_deref())?;
+        let settlement_ref = parse_settlement_ref(&settlement_ref)?;
+        let leg_ref = LegRef::new(settlement_ref, leg_id);
+        let proof = self.instant_receiver_affirm(
+            &keys.inner,
+            &path.path,
+            &leg_ref,
+            &leg_enc.inner,
+            asset_id,
+            amount.map(|amount| parse_balance(&amount)),
+            &ctx,
+        )?;
+        Ok(InstantReceiverAffirmationProof { inner: proof })
     }
 }
 
@@ -1284,34 +1786,7 @@ pub struct AssetMintingProof {
 }
 
 wasm_codec!(AssetMintingProof, inner: NativeAssetMintingProof, "minting proof");
-
-/// The leg's amount, after decrypting `leg_enc` as `role` and checking it against `asset_id` and,
-/// unless `None`, `amount`. `DecryptFailed` if the leg doesn't decrypt as `role` with `keys`,
-/// `AssetMismatch` or `AmountMismatch` if it doesn't match.
-pub(crate) fn checked_leg_amount(
-    leg_enc: &NativeLegEncrypted,
-    role: LegRole,
-    keys: &NativeAccountKeys,
-    asset_id: AssetId,
-    amount: Option<BalanceLike>,
-) -> Result<Balance, WasmError> {
-    let leg = leg_enc.decrypt_partial(role, keys).map_err(|e| {
-        WasmError::decrypt_failed(format!("Failed to decrypt settlement leg: {}", e))
-    })?;
-    if leg.asset_id != asset_id {
-        return Err(WasmError::asset_mismatch(
-            "Settlement leg asset ID does not match",
-        ));
-    }
-    if let Some(amount) = amount {
-        if leg.amount != parse_balance(&amount)? {
-            return Err(WasmError::amount_mismatch(
-                "Settlement leg amount does not match provided amount",
-            ));
-        }
-    }
-    Ok(leg.amount)
-}
+proof_accessors!(AssetMintingProof, inner);
 
 #[cfg(test)]
 mod tests {
@@ -1422,6 +1897,187 @@ mod tests {
         issuer.commit(&mut ledger, &proof);
         let state = AccountAssetState::new(issuer.state.clone());
         assert_eq!(state.counter_value().expect("counter"), 1);
+    }
+
+    #[test]
+    fn receiver_revert_verifies_and_decrements_counter() {
+        let (mut ledger, asset, issuer, mut investor) = setup("issuer", "investor");
+        let (leg_ref, leg_enc) = settle(&ledger, &issuer, &investor, &asset, 400);
+
+        // Receive: the receiver affirms the leg.
+        let path = ledger.account_path(investor.leaf_index);
+        let proof = NativeReceiverAffirmationProof::<()>::new(
+            &mut rand::rngs::OsRng,
+            &investor.keys,
+            &leg_ref,
+            &leg_enc,
+            400,
+            &mut investor.state,
+            &path,
+        )
+        .expect("receiver affirmation proof");
+        investor.commit(&mut ledger, &proof);
+        let mut state = AccountAssetState::new(investor.state.clone());
+        assert_eq!(state.counter_value().expect("counter"), 1);
+
+        // Revert it.
+        let path = ledger.account_path(investor.leaf_index);
+        let revert = state
+            .receiver_revert(
+                &investor.keys,
+                &path,
+                &leg_ref,
+                &leg_enc,
+                asset.asset_id,
+                Some(Ok(400)),
+            )
+            .expect("receiver revert proof");
+        ledger
+            .verify_receiver_revert(&revert, &leg_enc)
+            .expect("receiver revert verifies");
+        let leaf_index = ledger.insert_account_leaf(&revert.account_state_commitment());
+        state.commit(leaf_index).expect("commit the reverted state");
+
+        assert_eq!(state.counter_value().expect("counter"), 0);
+        assert_eq!(state.inner.current_state.balance, 0);
+        assert_eq!(state.leaf_index(), Some(leaf_index));
+    }
+
+    /// An instant affirmation moves the balance at once, with no claim or counter update after
+    /// it: the sender's balance goes down and the receiver's up, and neither counter changes.
+    #[test]
+    fn instant_send_receive_verify_and_balances() {
+        // Proof-level only: both sides of one leg go instant, which the chain refuses (only the
+        // last pending affirmation can be instant); each proof still verifies on its own.
+        let (mut ledger, asset, mut issuer, investor) = setup("issuer", "investor");
+        let minting = mint(&ledger, &mut issuer, 1000);
+        issuer.commit(&mut ledger, &minting);
+        let (leg_ref, leg_enc) = settle(&ledger, &issuer, &investor, &asset, 400);
+
+        let mut sender = AccountAssetState::new(issuer.state.clone());
+        let path = ledger.account_path(issuer.leaf_index);
+        let send = sender
+            .instant_sender_affirm(
+                &issuer.keys,
+                &path,
+                &leg_ref,
+                &leg_enc,
+                asset.asset_id,
+                Some(Ok(400)),
+                &[],
+            )
+            .expect("instant sender affirmation proof");
+        ledger
+            .verify_instant_sender_affirmation(&send, &leg_enc)
+            .expect("instant sender affirmation verifies");
+        let leaf_index = ledger.insert_account_leaf(&send.account_state_commitment());
+        sender.commit(leaf_index).expect("commit the sent state");
+        assert_eq!(sender.inner.current_state.balance, 600);
+        assert_eq!(sender.counter_value().expect("counter"), 0);
+
+        let mut receiver = AccountAssetState::new(investor.state.clone());
+        let path = ledger.account_path(investor.leaf_index);
+        let receive = receiver
+            .instant_receiver_affirm(
+                &investor.keys,
+                &path,
+                &leg_ref,
+                &leg_enc,
+                asset.asset_id,
+                None,
+                &[],
+            )
+            .expect("instant receiver affirmation proof");
+        ledger
+            .verify_instant_receiver_affirmation(&receive, &leg_enc)
+            .expect("instant receiver affirmation verifies");
+        let leaf_index = ledger.insert_account_leaf(&receive.account_state_commitment());
+        receiver
+            .commit(leaf_index)
+            .expect("commit the received state");
+        assert_eq!(receiver.inner.current_state.balance, 400);
+        assert_eq!(receiver.counter_value().expect("counter"), 0);
+    }
+
+    #[test]
+    fn prepare_leg_wrong_amount_rejected() {
+        let (ledger, asset, issuer, investor) = setup("issuer", "investor");
+        let (_, leg_enc) = settle(&ledger, &issuer, &investor, &asset, 400);
+        let prepare = |amount| {
+            prepare_leg(
+                &investor.keys,
+                &leg_enc,
+                LegRole::receiver(),
+                asset.asset_id,
+                amount,
+            )
+        };
+
+        let err = prepare(Some(Ok(399))).expect_err("the amount does not match");
+        assert_eq!(err.code, ErrorCode::AmountMismatch);
+        assert_eq!(err.message, "Settlement leg amount does not match");
+
+        assert_eq!(prepare(Some(Ok(400))).expect("matches").amount, 400);
+        assert_eq!(prepare(None).expect("no amount to check").amount, 400);
+    }
+
+    /// `prepare_leg` raises its failures in the builders' order: decryption, then the asset ID,
+    /// then the amount (an amount that failed to parse included).
+    #[test]
+    fn prepare_leg_checks_in_order() {
+        let (ledger, asset, issuer, investor) = setup("issuer", "investor");
+        let (_, leg_enc) = settle(&ledger, &issuer, &investor, &asset, 400);
+        let bad_amount = || Some(Err(WasmError::invalid_input("bad amount")));
+
+        // The issuer is not the receiver: decryption fails before any other check.
+        let err = prepare_leg(
+            &issuer.keys,
+            &leg_enc,
+            LegRole::receiver(),
+            asset.asset_id + 1,
+            bad_amount(),
+        )
+        .expect_err("not the receiver");
+        assert_eq!(err.code, ErrorCode::DecryptFailed);
+        assert!(
+            err.message
+                .starts_with("Failed to decrypt settlement leg: "),
+            "{}",
+            err.message
+        );
+
+        let err = prepare_leg(
+            &investor.keys,
+            &leg_enc,
+            LegRole::receiver(),
+            asset.asset_id + 1,
+            bad_amount(),
+        )
+        .expect_err("another asset");
+        assert_eq!(err.code, ErrorCode::AssetMismatch);
+        assert_eq!(err.message, "Settlement leg asset id does not match");
+
+        let err = prepare_leg(
+            &investor.keys,
+            &leg_enc,
+            LegRole::receiver(),
+            asset.asset_id,
+            bad_amount(),
+        )
+        .expect_err("the amount did not parse");
+        assert_eq!(err.code, ErrorCode::InvalidInput);
+        assert_eq!(err.message, "bad amount");
+
+        // The sender decrypts it in the sender role.
+        let leg = prepare_leg(
+            &issuer.keys,
+            &leg_enc,
+            LegRole::sender(),
+            asset.asset_id,
+            None,
+        )
+        .expect("the sender's leg");
+        assert_eq!(leg.amount, 400);
     }
 
     #[test]
