@@ -239,23 +239,21 @@ Represents an account's public keys.
 #### `AccountAssetState`
 Represents the confidential state of an account for a specific asset.
 
-- `fromBytes(bytes: Uint8Array)` - Import from SCALE-encoded bytes
-- `toBytes(): Uint8Array` - Export as SCALE-encoded bytes
+- `fromBytes(bytes: Uint8Array)` - Import bytes from `toBytes()`; throws `UnsupportedStateVersion` for bytes saved by a pre-v1 build or with an unknown format version
+- `toBytes(): Uint8Array` - Export as versioned bytes: the magic `DWAS`, a format version byte (1), then the SCALE-encoded state and leaf index
 - `assetId(): number` - Get the asset ID
-- `balance(): number | bigint` - Get current balance. A `bigint` above `Number.MAX_SAFE_INTEGER`
-- `leafIndex(): bigint` - Get the leaf index in the account tree (after committing)
+- `balance(): bigint` - Get current balance
+- `leafIndex(): bigint | undefined` - Get the leaf index in the account tree (`undefined` until set)
+- `setLeafIndex(leafIndex: bigint)` - Set the leaf index, e.g. after registering the account for the asset
 - `hasPendingState(): boolean` - Whether a generated proof's state change is not yet committed
-- `commitPendingState(leafIndex: bigint)` - Commit pending state after on-chain transaction
+- `commitPendingState(leafIndex: bigint)` - Commit pending state after on-chain transaction; throws `NoPendingState` if there is none
+- `discardPendingState(): boolean` - Drop the pending state (e.g. the transaction failed); `true` if there was one
+- `commitment(): string` - The current state's commitment, the account tree leaf the chain stores for it: `0x` + the lowercase hex of the SCALE-encoded `AccountStateCommitment` (32 bytes)
+- `nullifier(): string` - The current state's nullifier, which the chain records when a proof spends the state, encoded the same way
+- `pendingCommitment(): string | undefined` - The pending state's commitment, the leaf the chain inserts if the last proof's transaction succeeds; `undefined` if there is no pending state
+- `counter(): number` - The pending-transaction counter: legs this account affirmed (as sender or receiver) that are not yet claimed, counter-updated or reverted
+- `toJson(): string` - The public values only, no secrets: `{"assetId", "balance" (decimal string), "counter", "leafIndex" (decimal string or null), "commitment", "nullifier", "hasPendingState"}`. It contains no key material, but links the account to its on-chain leaf and its next transaction's nullifier, and shows the confidential balance; don't send it to telemetry or logs
 - `assetMintingProof`, `senderAffirmProof`, `receiverAffirmProof`, `receiverClaimProof`, `senderCounterUpdateProof`, `senderRevertProof` - Generate the proofs that update this state
-
-#### `AccountState`
-Represents account commitment stored in the account tree.
-
-- `fromBytes(bytes: Uint8Array)` - Import from SCALE-encoded bytes
-- `toBytes(): Uint8Array` - Export as SCALE-encoded bytes
-- `assetId(): number` - Get asset ID
-- `balance(): number | bigint` - Get balance. A `bigint` above `Number.MAX_SAFE_INTEGER`
-- `counter(): bigint` - Get transaction counter
 
 ### Asset Management
 
@@ -294,7 +292,7 @@ The zero-knowledge proof for a settlement.
 - `fromBytes(bytes: Uint8Array)` - Import from bytes
 - `toBytes(): Uint8Array` - Export as bytes
 - `getEncryptedLegs(): SettlementLegsEncrypted` - Get the encrypted legs
-- `getLegCount(): number`, `getMemo()`, `getBlockNumber(): number`
+- `getLegCount(): number`, `getMemo(): Uint8Array`, `getMemoText(): string | undefined` (the memo if it is UTF-8), `getBlockNumber(): number`
 
 #### `SettlementLegEncrypted` / `SettlementLegsEncrypted`
 An encrypted settlement leg, and all encrypted legs of a settlement.

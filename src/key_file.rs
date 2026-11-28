@@ -8,6 +8,8 @@
 //! [`KeyFileError`]; only `encryptKeyFile`, `decryptKeyFile` and `DecryptedKeyFile` at the end of
 //! the file are exported to JavaScript.
 
+use crate::convert::{parse_optional_string, parse_string};
+use crate::{ErrorCode, WasmError};
 use base64::Engine as _;
 use codec::{DecodeAll, Encode};
 use crypto_secretbox::aead::{AeadInPlace, KeyInit};
@@ -19,7 +21,7 @@ use serde_json::{Map, Value};
 use wasm_bindgen::prelude::*;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::keys::check_key_consistency;
+use crate::keys::{check_key_consistency, KeyConsistencyError};
 use crate::AccountKeys;
 
 const FILE_TYPE: &str = "dart-key-file";
@@ -105,12 +107,17 @@ pub(crate) enum KeyFileError {
     /// The tag didn't verify: a wrong password or a modified payload (step 8). Deliberately
     /// doesn't say which.
     InvalidPasswordOrCorrupted,
-    /// The plaintext isn't a valid, internally consistent `AccountKeys` (step 9).
+    /// The plaintext isn't a valid `AccountKeys`, or has an invalid public key or a zero secret
+    /// key (step 9).
     Corrupted,
+    /// The plaintext's public keys don't match its secret keys (step 9).
+    InconsistentKeys,
     /// `public` doesn't match the decrypted keys (step 10).
     PublicKeyMismatch,
     /// The writer refused its input.
     Write(String),
+    /// The writer failed for a reason other than its input.
+    WriteFailed(String),
 }
 
 impl KeyFileError {
@@ -121,18 +128,38 @@ impl KeyFileError {
             Self::InvalidPasswordOrCorrupted => {
                 "Invalid password or corrupted key file".to_string()
             }
-            Self::Corrupted => "Corrupted key file: the decrypted keys are invalid".to_string(),
+            Self::Corrupted | Self::InconsistentKeys => {
+                "Corrupted key file: the decrypted keys are invalid".to_string()
+            }
             Self::PublicKeyMismatch => {
                 "Key file public keys don't match its encrypted keys".to_string()
             }
-            Self::Write(detail) => detail.clone(),
+            Self::Write(detail) | Self::WriteFailed(detail) => detail.clone(),
         }
+    }
+
+    pub(crate) fn code(&self) -> ErrorCode {
+        match self {
+            Self::Invalid(_) | Self::Write(_) => ErrorCode::InvalidInput,
+            Self::Unsupported => ErrorCode::UnsupportedFormat,
+            Self::InvalidPasswordOrCorrupted => ErrorCode::InvalidPassword,
+            // Step 9: an authenticated plaintext that isn't valid keys is a corrupted file.
+            Self::Corrupted | Self::InconsistentKeys => ErrorCode::DecodeFailed,
+            Self::PublicKeyMismatch => ErrorCode::KeyMismatch,
+            Self::WriteFailed(_) => ErrorCode::Internal,
+        }
+    }
+}
+
+impl From<KeyFileError> for WasmError {
+    fn from(e: KeyFileError) -> WasmError {
+        WasmError::new(e.code(), e.message())
     }
 }
 
 impl From<KeyFileError> for JsValue {
     fn from(e: KeyFileError) -> JsValue {
-        JsValue::from_str(&e.message())
+        WasmError::from(e).into()
     }
 }
 
@@ -176,6 +203,17 @@ fn array_at<const N: usize>(
         .ok_or(err)
 }
 
+/// The public keys in an `AccountKeys` encoding, `(acct.public, enc.public)`: bytes 64..96 and
+/// 0..32 (section 3.1). The plaintext is 128 bytes, so `err` is never returned in practice.
+fn public_keys(
+    plaintext: &[u8; PLAINTEXT_LEN],
+    err: KeyFileError,
+) -> Result<([u8; 32], [u8; 32]), KeyFileError> {
+    let account = *array_at::<32>(plaintext, 64, err.clone())?;
+    let encryption = *array_at::<32>(plaintext, 0, err)?;
+    Ok((account, encryption))
+}
+
 /// XSalsa20-Poly1305 keyed with `DK[0..32]` (section 6.2).
 fn cipher_for(
     dk: &[u8; SCRYPT_DK_LEN],
@@ -197,7 +235,7 @@ pub(crate) fn seal(
     let dk = derive_key(password, salt, params)?;
     let cipher = cipher_for(
         &dk,
-        KeyFileError::Write("Key file encryption failed".to_string()),
+        KeyFileError::WriteFailed("Key file encryption failed".to_string()),
     )?;
 
     let mut payload = [0u8; PAYLOAD_LEN];
@@ -216,7 +254,7 @@ pub(crate) fn seal(
         Err(_) => {
             // The buffer may still hold plaintext.
             payload.zeroize();
-            return Err(KeyFileError::Write(
+            return Err(KeyFileError::WriteFailed(
                 "Key file encryption failed".to_string(),
             ));
         }
@@ -228,17 +266,12 @@ pub(crate) fn seal(
 /// Reads and checks the scrypt parameters in a payload header (step 7).
 fn payload_params(payload: &[u8; PAYLOAD_LEN]) -> Result<ScryptParams, KeyFileError> {
     let u32le = |at: usize| {
-        u32::from_le_bytes([
-            payload[at],
-            payload[at + 1],
-            payload[at + 2],
-            payload[at + 3],
-        ])
+        array_at::<4>(payload, at, KeyFileError::Unsupported).map(|b| u32::from_le_bytes(*b))
     };
     let params = ScryptParams {
-        n: u32le(32),
-        p: u32le(36),
-        r: u32le(40),
+        n: u32le(32)?,
+        p: u32le(36)?,
+        r: u32le(40)?,
     };
     if ACCEPTED_PARAMS.contains(&params) {
         Ok(params)
@@ -350,7 +383,7 @@ pub(crate) fn to_json(fields: &KeyFileFields) -> Result<String, KeyFileError> {
         },
     };
     serde_json::to_string_pretty(&file)
-        .map_err(|e| KeyFileError::Write(format!("Failed to serialise the key file: {}", e)))
+        .map_err(|e| KeyFileError::WriteFailed(format!("Failed to serialise the key file: {}", e)))
 }
 
 /// Whether `path` is `m/44'/595'/{account}'/0/0` with `{account}` from 0 to 2^31 − 1, without
@@ -542,9 +575,15 @@ pub(crate) fn decrypt(
     // (`keys` is zeroized on drop if the check fails.)
     let mut keys =
         NativeAccountKeys::decode_all(&mut &plaintext[..]).map_err(|_| KeyFileError::Corrupted)?;
-    check_key_consistency(&keys).map_err(|_| KeyFileError::Corrupted)?;
+    check_key_consistency(&keys).map_err(|e| match e {
+        KeyConsistencyError::Mismatch => KeyFileError::InconsistentKeys,
+        KeyConsistencyError::InvalidPublicKey | KeyConsistencyError::ZeroSecretKey => {
+            KeyFileError::Corrupted
+        }
+    })?;
     // 10.
-    if plaintext[64..96] != fields.public_account || plaintext[0..32] != fields.public_encryption {
+    let (public_account, public_encryption) = public_keys(&plaintext, KeyFileError::Corrupted)?;
+    if public_account != fields.public_account || public_encryption != fields.public_encryption {
         keys.zeroize();
         return Err(KeyFileError::PublicKeyMismatch);
     }
@@ -583,18 +622,16 @@ pub(crate) fn encrypt_with(
     }
 
     let encoded = Zeroizing::new(keys.encode());
-    let plaintext: Zeroizing<[u8; PLAINTEXT_LEN]> = Zeroizing::new(
-        encoded
-            .as_slice()
-            .try_into()
-            .map_err(|_| KeyFileError::Write("Unexpected account keys encoding".to_string()))?,
-    );
+    let plaintext: Zeroizing<[u8; PLAINTEXT_LEN]> =
+        Zeroizing::new(encoded.as_slice().try_into().map_err(|_| {
+            KeyFileError::WriteFailed("Unexpected account keys encoding".to_string())
+        })?);
     let payload = seal(password, salt, nonce, WRITE_PARAMS, &plaintext)?;
 
-    let mut public_account = [0u8; 32];
-    public_account.copy_from_slice(&plaintext[64..96]);
-    let mut public_encryption = [0u8; 32];
-    public_encryption.copy_from_slice(&plaintext[0..32]);
+    let (public_account, public_encryption) = public_keys(
+        &plaintext,
+        KeyFileError::WriteFailed("Unexpected account keys encoding".to_string()),
+    )?;
     to_json(&KeyFileFields {
         name: name.to_string(),
         public_account,
@@ -640,6 +677,22 @@ pub(crate) fn encrypt_with(
 /// const json = encryptKeyFile(keys, password, "Treasury", "m/44'/595'/0'/0/0");
 /// ```
 #[wasm_bindgen(js_name = encryptKeyFile)]
+pub fn encrypt_key_file_js(
+    keys: &AccountKeys,
+    #[wasm_bindgen(unchecked_param_type = "string")] password: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "string")] name: JsValue,
+    #[wasm_bindgen(unchecked_optional_param_type = "string | null")] derivation_path: Option<
+        JsValue,
+    >,
+) -> Result<String, JsValue> {
+    // Never through wasm-bindgen's `String` glue (see `parse_string`).
+    let password = Zeroizing::new(parse_string(&password, "password")?);
+    let name = parse_string(&name, "name")?;
+    let derivation_path = parse_optional_string(derivation_path, "derivationPath")?;
+    encrypt_key_file(keys, password.to_string(), name, derivation_path)
+}
+
+/// Writes a key file, as `encryptKeyFile` does. For Rust callers.
 pub fn encrypt_key_file(
     keys: &AccountKeys,
     password: String,
@@ -652,7 +705,7 @@ pub fn encrypt_key_file(
     rand::rngs::OsRng
         .try_fill_bytes(&mut salt)
         .and_then(|_| rand::rngs::OsRng.try_fill_bytes(&mut nonce))
-        .map_err(|_| JsValue::from_str("The system random number generator is unavailable"))?;
+        .map_err(|_| WasmError::internal("The system random number generator is unavailable"))?;
     let created = js_sys::Date::now();
     let created = if created.is_finite() && created >= 0.0 {
         created as u64
@@ -698,6 +751,17 @@ pub fn encrypt_key_file(
 /// const keys = file.accountKeys();
 /// ```
 #[wasm_bindgen(js_name = decryptKeyFile)]
+pub fn decrypt_key_file_js(
+    #[wasm_bindgen(unchecked_param_type = "string")] json: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "string")] password: JsValue,
+) -> Result<DecryptedKeyFile, JsValue> {
+    // Never through wasm-bindgen's `String` glue (see `parse_string`).
+    let json = parse_string(&json, "json")?;
+    let password = Zeroizing::new(parse_string(&password, "password")?);
+    decrypt_key_file(json, password.to_string())
+}
+
+/// Opens a key file, as `decryptKeyFile` does. For Rust callers.
 pub fn decrypt_key_file(json: String, password: String) -> Result<DecryptedKeyFile, JsValue> {
     let password = Zeroizing::new(password);
     let (fields, inner) = decrypt(&json, password.as_bytes())?;
@@ -825,7 +889,7 @@ mod tests {
     fn native_keys(source: &KeySource) -> NativeAccountKeys {
         MasterSeed::from_mnemonic(source.mnemonic.clone(), Some(source.passphrase.clone()))
             .expect("valid mnemonic")
-            .derive_account_keys(source.account as f64)
+            .derive_account_keys_at(source.account)
             .expect("valid account")
             .inner
             .clone()
@@ -842,9 +906,9 @@ mod tests {
             KeyFileError::Invalid(_) => "invalid",
             KeyFileError::Unsupported => "unsupported",
             KeyFileError::InvalidPasswordOrCorrupted => "password",
-            KeyFileError::Corrupted => "corrupted",
+            KeyFileError::Corrupted | KeyFileError::InconsistentKeys => "corrupted",
             KeyFileError::PublicKeyMismatch => "publicKeyMismatch",
-            KeyFileError::Write(_) => "write",
+            KeyFileError::Write(_) | KeyFileError::WriteFailed(_) => "write",
         }
     }
 

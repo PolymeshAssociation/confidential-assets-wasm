@@ -27,6 +27,11 @@ export class Widget {
      * Not covered: only in the non-test code after `#[cfg(test)] mod helpers;` in src/lib.rs.
      */
     spin(): void;
+    /**
+     * Not covered: only after a Rust `..` range in tests/wasm_widget.rs and a JS `...` spread in
+     * scripts/demo.mjs.
+     */
+    readonly end: number;
 }
 export class Gadget {
     free(): void;
@@ -55,3 +60,12 @@ export function makeWidget(): Widget;
  * Not covered: only in a comment and strings of scripts/demo.mjs.
  */
 export function helperOnlyInComment(): void;
+/**
+ * Not covered: only a loop variable in tests/wasm_widget.rs and an object key in
+ * scripts/demo.mjs, never called.
+ */
+export function version(): string;
+/**
+ * Covered: scripts/demo.mjs reads `dart.ping` (JS member access counts for a free function).
+ */
+export function ping(): void;

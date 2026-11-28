@@ -1,12 +1,13 @@
 use polymesh_dart_wasm::*;
+use wasm_bindgen::JsValue;
 use wasm_bindgen_test::*;
 
 #[wasm_bindgen_test]
 fn test_public_keys_components() {
-    let mnemonic = generate_mnemonic(None).unwrap();
+    let mnemonic = generate_mnemonic(JsValue::UNDEFINED).unwrap();
     let keys = MasterSeed::from_mnemonic(mnemonic, None)
         .unwrap()
-        .derive_account_keys(0.0)
+        .derive_account_keys(JsValue::from(0.0))
         .unwrap();
     let pub_keys = keys.public_keys();
 

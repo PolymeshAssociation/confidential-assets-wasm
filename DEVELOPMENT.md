@@ -110,6 +110,8 @@ rustup target add wasm32-unknown-unknown
 
 See [Testing](README.md#testing) in the README for running the browser tests and the examples against a local chain.
 
+The wasm tests read fixtures from `tests/fixtures/` (paths, proofs and states that need a ledger to build). To regenerate them after a format change, run the ignored native test `cargo test --lib dump_fixtures -- --ignored` (`src/test_support/fixtures.rs`), then commit `tests/fixtures/`.
+
 ### Build Commands
 
 #### Build for all targets (recommended)
@@ -216,7 +218,7 @@ async function main() {
   // 6. Track account state after transaction
   const accountState = registration.getAccountAssetState();
   // ... later after transaction is finalized
-  // accountState.commitPendingState(newLeafIndex);
+  // accountState.setLeafIndex(newLeafIndex);
 }
 
 main().catch(console.error);
@@ -297,7 +299,7 @@ async function main() {
 
   // 6. Track state
   const accountState = registration.getAccountAssetState();
-  accountState.commitPendingState(result.leafIndex());
+  accountState.setLeafIndex(result.leafIndex());
 }
 
 main().catch(console.error);
@@ -458,7 +460,8 @@ export default function DartKeyManager() {
 All WASM types provide serialization methods for flexibility:
 
 ```typescript
-// SCALE encoding (compact binary format - most efficient)
+// Binary (compact): SCALE encoding. AccountAssetState bytes are versioned (magic `DWAS`,
+// format version 1, then SCALE); bytes saved by a pre-v1 build throw UnsupportedStateVersion.
 const bytes: Uint8Array = accountAssetState.toBytes();
 const restoredState = AccountAssetState.fromBytes(bytes);
 

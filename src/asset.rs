@@ -1,29 +1,130 @@
-use codec::{Decode, DecodeAll, Encode};
-use polymesh_dart::{AssetId, AssetKeys as NativeAssetKeys, AssetState as NativeAssetState};
+use crate::{WasmError, WasmResult};
+use codec::{Decode, Encode};
+use polymesh_dart::{
+    AccountPublicKey as NativeAccountPublicKey, AssetId, AssetKeys as NativeAssetKeys,
+    AssetState as NativeAssetState, EncryptionPublicKey as NativeEncryptionPublicKey,
+};
 use wasm_bindgen::prelude::*;
 
-use crate::hex_to_bytes;
+use crate::convert::{array_buffer_bytes, is_array, uint8_array_bytes};
+use crate::core::codec::{decode_exact, hex_decode, lower_hex_prefix};
+use crate::keys::{check_account_public_key, check_encryption_public_key, hex_key_error_code};
 
 /// Convert the chain's `AssetKeys` value to native `AssetKeys`. Accepts SCALE bytes as a hex string,
 /// `Uint8Array`, `ArrayBuffer` or number array, or an object `{ encKeys, mediators }`.
-fn convert_chain_asset_keys(keys: JsValue) -> Result<NativeAssetKeys, JsValue> {
+fn convert_chain_asset_keys(keys: JsValue) -> WasmResult<NativeAssetKeys> {
     let bytes = if let Some(hex) = keys.as_string() {
-        hex_to_bytes(&hex)?
-    } else if keys.is_instance_of::<js_sys::Uint8Array>()
-        || keys.is_instance_of::<js_sys::ArrayBuffer>()
-        || js_sys::Array::is_array(&keys)
-    {
-        js_sys::Uint8Array::new(&keys).to_vec()
+        hex_decode(&hex)?
+    } else if let Some(bytes) = uint8_array_bytes(&keys).or_else(|| array_buffer_bytes(&keys)) {
+        bytes
     } else {
-        return serde_wasm_bindgen::from_value(keys).map_err(|e| {
-            JsValue::from_str(&format!("Failed to decode asset keys from object: {}", e))
-        });
+        // Not `dyn_ref::<js_sys::Array>()`: its `Array.isArray` throws for a revoked `Proxy`
+        // through a non-`catch` import.
+        match is_array(&keys) {
+            Some(true) => byte_array(&keys)?,
+            Some(false) => return convert_asset_keys_object(keys),
+            None => return Err(WasmError::invalid_input("Asset keys could not be read")),
+        }
     };
     if bytes.is_empty() {
-        return Err(JsValue::from_str("Asset keys bytes are empty"));
+        return Err(WasmError::invalid_input("Asset keys bytes are empty"));
     }
-    NativeAssetKeys::decode_all(&mut &bytes[..])
-        .map_err(|e| JsValue::from_str(&format!("Failed to decode asset keys from bytes: {}", e)))
+    let keys = decode_exact(&bytes, "asset keys from bytes")?;
+    check_asset_keys(&keys, "asset keys from bytes")?;
+    Ok(keys)
+}
+
+/// Checks every key of `keys` as the key classes do: each auditor or mediator encryption key
+/// (`enc_keys`) and each mediator account key (`mediators`) must be a point on the curve other
+/// than the identity. An identity encryption key would reveal the leg's amount to anyone.
+/// Otherwise `DecodeFailed` `Failed to decode {label}: {field}: …`.
+fn check_asset_keys(keys: &NativeAssetKeys, label: &str) -> WasmResult<()> {
+    for key in &keys.enc_keys {
+        check_encryption_public_key(key, &format!("{}: enc_keys", label))?;
+    }
+    for key in &keys.mediators {
+        check_account_public_key(key, &format!("{}: mediators", label))?;
+    }
+    Ok(())
+}
+
+/// `fromBytes` of `AssetState`: exactly one state, with every key checked by
+/// [`check_asset_keys`].
+fn decode_asset_state(bytes: &[u8]) -> WasmResult<NativeAssetState> {
+    let state: NativeAssetState = decode_exact(bytes, "asset state")?;
+    check_asset_keys(&state.keys, "asset state")?;
+    Ok(state)
+}
+
+/// The bytes of a number array, each element an integer from 0 to 255. Anything else, such as
+/// `"x"`, `256`, `1.5`, `null` or a hole, is `InvalidInput`: it is not coerced to a byte. Its
+/// `length` and elements are read through `Reflect`, which catches a `Proxy` trap that throws.
+fn byte_array(array: &JsValue) -> WasmResult<Vec<u8>> {
+    let length = js_sys::Reflect::get(array, &JsValue::from_str("length"))
+        .ok()
+        .and_then(|n| n.as_f64())
+        .filter(|n| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n))
+        .ok_or_else(|| WasmError::invalid_input("Asset keys byte array has no valid length"))?;
+    (0..length as u32)
+        .map(|i| {
+            let element = js_sys::Reflect::get_u32(array, i).ok();
+            element
+                .and_then(|v| v.as_f64())
+                .filter(|n| n.fract() == 0.0 && (0.0..=255.0).contains(n))
+                .map(|n| n as u8)
+                .ok_or_else(|| {
+                    WasmError::invalid_input(format!(
+                        "Asset keys byte array element {} must be an integer from 0 to 255",
+                        i
+                    ))
+                })
+        })
+        .collect()
+}
+
+/// The `{ enc_keys | encKeys, mediators }` hex-string shape of `AssetKeys`, read as strings so that
+/// each key's prefix can be normalised: polymesh-dart's serde visitor strips only a lowercase `0x`.
+#[derive(serde::Deserialize)]
+struct AssetKeysObject {
+    #[serde(alias = "encKeys")]
+    enc_keys: Vec<String>,
+    mediators: Vec<String>,
+}
+
+/// Converts `{ enc_keys | encKeys, mediators }` with hex-string keys (`0x`, `0X` or no prefix).
+/// A wrong shape is `DecodeFailed`; a key that isn't hex is `InvalidInput`, and hex that isn't a
+/// key, a point off the curve or the identity is `DecodeFailed`, as in the `AccountPublicKey` and
+/// `EncryptionPublicKey` constructors.
+fn convert_asset_keys_object(keys: JsValue) -> WasmResult<NativeAssetKeys> {
+    let object: AssetKeysObject = serde_wasm_bindgen::from_value(keys).map_err(|e| {
+        WasmError::decode_failed(format!("Failed to decode asset keys from object: {}", e))
+    })?;
+    let key_error = |s: &str, e: polymesh_dart::Error| {
+        WasmError::new(
+            hex_key_error_code(s),
+            format!("Failed to decode asset keys from object: {}", e),
+        )
+    };
+    let enc_keys = object
+        .enc_keys
+        .iter()
+        .map(|s| {
+            NativeEncryptionPublicKey::from_str(&lower_hex_prefix(s)).map_err(|e| key_error(s, e))
+        })
+        .collect::<WasmResult<_>>()?;
+    let mediators = object
+        .mediators
+        .iter()
+        .map(|s| {
+            NativeAccountPublicKey::from_str(&lower_hex_prefix(s)).map_err(|e| key_error(s, e))
+        })
+        .collect::<WasmResult<_>>()?;
+    let keys = NativeAssetKeys {
+        enc_keys,
+        mediators,
+    };
+    check_asset_keys(&keys, "asset keys from object")?;
+    Ok(keys)
 }
 
 /// Represents the confidential asset state stored in the asset curve tree.
@@ -53,6 +154,8 @@ fn convert_chain_asset_keys(keys: JsValue) -> Result<NativeAssetKeys, JsValue> {
 pub struct AssetState {
     pub(crate) inner: NativeAssetState,
 }
+
+wasm_codec!(AssetState, inner: NativeAssetState, decode = decode_asset_state);
 
 #[wasm_bindgen]
 impl AssetState {
@@ -95,46 +198,6 @@ impl AssetState {
                 keys: convert_chain_asset_keys(asset_keys)?,
             },
         })
-    }
-
-    /// Serializes the asset state to a SCALE-encoded byte array.
-    ///
-    /// This allows you to store the asset state off-chain and restore it later.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded asset state.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = assetState.toBytes();
-    /// localStorage.setItem('assetState', JSON.stringify(Array.from(bytes)));
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Deserializes asset state from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing SCALE-encoded asset state data.
-    ///
-    /// # Returns
-    /// The deserialized `AssetState` object.
-    ///
-    /// # Errors
-    /// * Throws an error if the byte array is invalid or corrupted.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const storedBytes = JSON.parse(localStorage.getItem('assetState'));
-    /// const assetState = AssetState.fromBytes(new Uint8Array(storedBytes));
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<AssetState, JsValue> {
-        let inner = NativeAssetState::decode_all(&mut &bytes[..])
-            .map_err(|e| JsValue::from_str(&format!("Failed to decode asset state: {}", e)))?;
-        Ok(AssetState { inner })
     }
 
     /// Gets the unique asset identifier.
@@ -228,6 +291,7 @@ impl AssetState {
     #[wasm_bindgen(js_name = toJson)]
     pub fn to_json(&self) -> Result<String, JsValue> {
         serde_json::to_string(&self.inner)
-            .map_err(|e| JsValue::from_str(&format!("Failed to serialize to JSON: {}", e)))
+            .map_err(|e| WasmError::internal(format!("Failed to serialize to JSON: {}", e)))
+            .map_err(JsValue::from)
     }
 }

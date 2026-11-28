@@ -1,6 +1,9 @@
+use crate::convert::parse_bytes;
+use crate::core::codec::{decode_exact, decode_exact_with};
+use crate::{WasmError, WasmResult};
 use std::collections::{BTreeMap, BTreeSet};
 
-use codec::{Decode, Encode};
+use codec::Encode;
 
 use js_sys::Uint8Array;
 use wasm_bindgen::prelude::*;
@@ -53,53 +56,7 @@ pub struct FeeAccountLeafPathAndRoot {
     pub(crate) path: NativeFeeAccountLeafPathAndRoot,
 }
 
-#[wasm_bindgen]
-impl FeeAccountLeafPathAndRoot {
-    /// Exports the fee account leaf path and root as a SCALE-encoded byte array.
-    ///
-    /// This is useful for storing or transmitting the path and root in a compact binary format.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded path and root.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const feeAccountCurveTree = await client.getFeeAccountCurveTree();
-    /// const pathAndRoot = await feeAccountCurveTree.getLeafPathAndRoot(leafIndex);
-    /// const bytes = pathAndRoot.toBytes();
-    /// // Store or transmit bytes
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.path.encode()
-    }
-
-    /// Imports a fee account leaf path and root from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing the SCALE-encoded path and root.
-    ///
-    /// # Returns
-    /// A `FeeAccountLeafPathAndRoot` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded fee account leaf path and root.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const pathAndRoot = FeeAccountLeafPathAndRoot.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<FeeAccountLeafPathAndRoot, JsValue> {
-        let path = Decode::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to decode fee account leaf path and root: {}",
-                e
-            ))
-        })?;
-        Ok(FeeAccountLeafPathAndRoot { path })
-    }
-}
+wasm_codec!(FeeAccountLeafPathAndRoot, path: NativeFeeAccountLeafPathAndRoot, "fee account leaf path and root");
 
 /// Account leaf path and root.
 ///
@@ -111,53 +68,10 @@ pub struct AccountLeafPathAndRoot {
     pub(crate) path: NativeAccountLeafPathAndRoot,
 }
 
+wasm_codec!(AccountLeafPathAndRoot, path: NativeAccountLeafPathAndRoot, "account leaf path and root");
+
 #[wasm_bindgen]
 impl AccountLeafPathAndRoot {
-    /// Exports the account leaf path and root as a SCALE-encoded byte array.
-    ///
-    /// This is useful for storing or transmitting the path and root in a compact binary format.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded path and root.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const accountCurveTree = await client.getAccountCurveTree();
-    /// const pathAndRoot = await accountCurveTree.getLeafPathAndRoot(leafIndex);
-    /// const bytes = pathAndRoot.toBytes();
-    /// // Store or transmit bytes
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.path.encode()
-    }
-
-    /// Imports an account leaf path and root from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing the SCALE-encoded path and root.
-    ///
-    /// # Returns
-    /// A `FeeAccountLeafPathAndRoot` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded account leaf path and root.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const pathAndRoot = AccountLeafPathAndRoot.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<FeeAccountLeafPathAndRoot, JsValue> {
-        let path = Decode::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to decode account leaf path and root: {}",
-                e
-            ))
-        })?;
-        Ok(FeeAccountLeafPathAndRoot { path })
-    }
-
     /// Gets the block number at which this root was generated.
     ///
     /// The block number indicates at which blockchain state the curve tree root was calculated.
@@ -180,7 +94,8 @@ impl AccountLeafPathAndRoot {
     pub fn get_block_number(&self) -> Result<u32, JsValue> {
         self.path
             .get_block_number()
-            .map_err(|e| JsValue::from_str(&format!("Failed to get block number: {}", e)))
+            .map_err(|e| WasmError::decode_failed(format!("Failed to get block number: {}", e)))
+            .map_err(JsValue::from)
     }
 }
 
@@ -194,50 +109,10 @@ pub struct AssetLeafPathAndRoot {
     pub(crate) path: NativeAssetLeafPathAndRoot,
 }
 
+wasm_codec!(AssetLeafPathAndRoot, path: NativeAssetLeafPathAndRoot, "asset leaf path and root");
+
 #[wasm_bindgen]
 impl AssetLeafPathAndRoot {
-    /// Exports the asset leaf path and root as a SCALE-encoded byte array.
-    ///
-    /// This is useful for storing or transmitting the path and root in a compact binary format.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded path and root.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const assetCurveTree = await client.getAssetCurveTree();
-    /// const pathAndRoot = await assetCurveTree.getLeafPathAndRoot(assetState.leafIndex());
-    /// const bytes = pathAndRoot.toBytes();
-    /// // Store or transmit bytes
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.path.encode()
-    }
-
-    /// Imports an asset leaf path and root from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing the SCALE-encoded path and root.
-    ///
-    /// # Returns
-    /// An `AssetLeafPathAndRoot` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded asset leaf path and root.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const pathAndRoot = AssetLeafPathAndRoot.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<AssetLeafPathAndRoot, JsValue> {
-        let path = Decode::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!("Failed to decode asset leaf path and root: {}", e))
-        })?;
-        Ok(AssetLeafPathAndRoot { path })
-    }
-
     /// Extracts the asset tree root from the path and root.
     ///
     /// The root represents the commitment to all asset states in the tree at a specific block.
@@ -256,10 +131,9 @@ impl AssetLeafPathAndRoot {
     /// ```
     #[wasm_bindgen(js_name = getRoot)]
     pub fn get_root(&self) -> Result<AssetTreeRoot, JsValue> {
-        let root = self
-            .path
-            .root()
-            .map_err(|e| JsValue::from_str(&format!("Failed to get asset tree root: {}", e)))?;
+        let root = self.path.root().map_err(|e| {
+            WasmError::decode_failed(format!("Failed to get asset tree root: {}", e))
+        })?;
         Ok(AssetTreeRoot { root })
     }
 
@@ -285,7 +159,8 @@ impl AssetLeafPathAndRoot {
     pub fn get_block_number(&self) -> Result<u32, JsValue> {
         self.path
             .get_block_number()
-            .map_err(|e| JsValue::from_str(&format!("Failed to get block number: {}", e)))
+            .map_err(|e| WasmError::decode_failed(format!("Failed to get block number: {}", e)))
+            .map_err(JsValue::from)
     }
 }
 
@@ -298,47 +173,7 @@ pub struct AssetTreeRoot {
     pub(crate) root: NativeAssetTreeRoot,
 }
 
-#[wasm_bindgen]
-impl AssetTreeRoot {
-    /// Exports the asset tree root as a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded root.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const assetCurveTree = await client.getAssetCurveTree();
-    /// const pathAndRoot = await assetCurveTree.getLeafPathAndRoot(assetState.leafIndex());
-    /// const root = pathAndRoot.getRoot();
-    /// const bytes = root.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.root.encode()
-    }
-
-    /// Imports an asset tree root from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing the SCALE-encoded root.
-    ///
-    /// # Returns
-    /// An `AssetTreeRoot` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded asset tree root.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const root = AssetTreeRoot.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<AssetTreeRoot, JsValue> {
-        let root = Decode::decode(&mut &bytes[..])
-            .map_err(|e| JsValue::from_str(&format!("Failed to decode asset tree root: {}", e)))?;
-        Ok(AssetTreeRoot { root })
-    }
-}
+wasm_codec!(AssetTreeRoot, root: NativeAssetTreeRoot, "asset tree root");
 
 /// Asset leaf path.
 ///
@@ -349,47 +184,7 @@ pub struct AssetLeafPath {
     pub(crate) path: NativeAssetLeafPath,
 }
 
-#[wasm_bindgen]
-impl AssetLeafPath {
-    /// Exports the asset leaf path as a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded path.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const assetLeafPathBuilder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-    /// // ... set leaves and nodes ...
-    /// const path = assetLeafPathBuilder.buildLeafPath();
-    /// const bytes = path.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.path.encode()
-    }
-
-    /// Imports an asset leaf path from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing the SCALE-encoded path.
-    ///
-    /// # Returns
-    /// An `AssetLeafPath` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded asset leaf path.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const path = AssetLeafPath.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<AssetLeafPath, JsValue> {
-        let path = Decode::decode(&mut &bytes[..])
-            .map_err(|e| JsValue::from_str(&format!("Failed to decode asset leaf path: {}", e)))?;
-        Ok(AssetLeafPath { path })
-    }
-}
+wasm_codec!(AssetLeafPath, path: NativeAssetLeafPath, "asset leaf path");
 
 /// Generic leaf path builder for curve trees.
 ///
@@ -476,10 +271,13 @@ pub struct LeafPathBuilder<const L: usize, const M: usize, C: CurveTreeConfig> {
     pub root: Option<Vec<u8>>,
 }
 
+/// The inner node locations and leaf indices a leaf path needs, and the leaf index range.
+type NodeLocations<const L: usize> = (Vec<NodeLocation<L>>, Vec<LeafIndex>, (LeafIndex, LeafIndex));
+
 fn calculate_node_locations<const L: usize>(
     leaf_index: LeafIndex,
     height: NodeLevel,
-) -> (Vec<NodeLocation<L>>, Vec<LeafIndex>, (LeafIndex, LeafIndex)) {
+) -> WasmResult<NodeLocations<L>> {
     let mut node_locations = BTreeSet::new();
     let mut leaf_indices = Vec::with_capacity(L);
     let mut min_leaf_index = leaf_index;
@@ -494,9 +292,10 @@ fn calculate_node_locations<const L: usize>(
         node_locations.insert(parent);
         // Insert all of the children locations.
         for idx in 0..L {
-            let child = parent
-                .child(idx as ChildIndex)
-                .expect("Child index within bounds; qed");
+            // `idx < L`, so this can't fail.
+            let child = parent.child(idx as ChildIndex).map_err(|e| {
+                WasmError::internal(format!("Failed to locate a child node: {}", e))
+            })?;
             if child.is_leaf() {
                 let index = child.index();
                 if index < min_leaf_index {
@@ -515,11 +314,11 @@ fn calculate_node_locations<const L: usize>(
         location = parent;
     }
 
-    (
+    Ok((
         node_locations.into_iter().collect(),
         leaf_indices,
         (min_leaf_index, max_leaf_index),
-    )
+    ))
 }
 
 impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C> {
@@ -537,7 +336,7 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
     ///   nodes and leaves should be from this specific block.
     ///
     /// # Returns
-    /// A new `LeafPathBuilder` instance with:
+    /// A new `LeafPathBuilder` instance (or an `Internal` error, which indicates a bug) with:
     /// - Automatically calculated node locations that need to be queried
     /// - Automatically calculated leaf indices that need to be queried
     /// - Empty storage for nodes and leaves (must be populated via `set_node()` and `set_leaf()`)
@@ -553,10 +352,14 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
     /// let required_nodes = builder.get_locations();
     /// let required_leaves = builder.get_leaf_indices();
     /// ```
-    pub fn new(leaf_index: LeafIndex, height: NodeLevel, block_number: BlockNumber) -> Self {
+    pub fn new(
+        leaf_index: LeafIndex,
+        height: NodeLevel,
+        block_number: BlockNumber,
+    ) -> WasmResult<Self> {
         let (node_locations, leaf_indices, leaf_range) =
-            calculate_node_locations::<L>(leaf_index, height);
-        Self {
+            calculate_node_locations::<L>(leaf_index, height)?;
+        Ok(Self {
             leaf_index,
             height,
             block_number,
@@ -566,7 +369,7 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
             leaf_range,
             leaf_indices,
             root: None,
-        }
+        })
     }
 
     /// Retrieves the list of inner node locations that must be queried from the blockchain.
@@ -661,15 +464,22 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
     ///
     /// # Side Effects
     /// Stores an internal clone of the provided root bytes for later use during path construction.
+    /// The root is decoded first, and nothing is stored if that fails.
+    ///
+    /// # Errors
+    /// * `DecodeFailed` if the bytes don't decode as a root (`Failed to decode curve tree root:
+    ///   …`), or `TrailingBytes` if data follows it.
     ///
     /// # Example (Rust)
     /// ```rust, ignore
     /// let mut builder = LeafPathBuilder::new(leaf_index, height, block_number);
     /// let root_bytes = /* fetch from blockchain */;
-    /// builder.set_root(&root_bytes);
+    /// builder.set_root(&root_bytes)?;
     /// ```
-    pub fn set_root(&mut self, root: &[u8]) {
+    pub fn set_root(&mut self, root: &[u8]) -> WasmResult<()> {
+        decode_exact::<CompressedCurveTreeRoot<L, M, C>>(root, "curve tree root")?;
         self.root = Some(root.to_vec());
+        Ok(())
     }
 
     /// Stores a leaf value at the specified index, or removes it if `None` is provided.
@@ -680,16 +490,15 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
     /// # Arguments
     /// * `leaf_index` - The `LeafIndex` at which to store the leaf. Should be one of the indices
     ///   returned by `get_leaf_indices()`.
-    /// * `leaf` - An `Option<JsValue>` containing:
-    ///   - `Some(js_value)` - A SCALE-encoded leaf value to store (will be decoded internally)
-    ///   - `None` - To remove a previously stored leaf at this index
+    /// * `leaf` - `Some(bytes)`, the SCALE-encoded leaf value to store, or `None` to remove a
+    ///   previously stored leaf at this index
     ///
     /// # Returns
     /// `Ok(())` if the leaf was successfully decoded and stored, or removed.
     ///
     /// # Errors
-    /// * Returns an error if the provided leaf bytes cannot be decoded as a valid `CompressedLeafValue<C>`.
-    ///   Error message will include details about the decoding failure.
+    /// * `DecodeFailed` if the bytes don't decode as a `CompressedLeafValue<C>`, or
+    ///   `TrailingBytes` if data follows the leaf.
     ///
     /// # Example (Rust)
     /// ```rust, ignore
@@ -697,16 +506,13 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
     /// let leaf_indices = builder.get_leaf_indices();
     /// for &idx in &leaf_indices {
     ///     let leaf_bytes = /* fetch from blockchain */;
-    ///     // Create a JsValue from the bytes (in actual Wasm code)
-    ///     builder.set_leaf(idx, Some(leaf_js_value))?;
+    ///     builder.set_leaf(idx, Some(&leaf_bytes))?;
     /// }
     /// ```
-    pub fn set_leaf(&mut self, leaf_index: LeafIndex, leaf: Option<JsValue>) -> Result<(), Error> {
+    pub fn set_leaf(&mut self, leaf_index: LeafIndex, leaf: Option<&[u8]>) -> WasmResult<()> {
         if let Some(leaf) = leaf {
-            let leaf = js_sys::Uint8Array::from(leaf).to_vec();
-            let leaf = Decode::decode(&mut &leaf[..]).map_err(|e| {
-                crate::Error::other(&format!("Failed to decode curve tree leaf: {}", e))
-            })?;
+            let leaf =
+                decode_exact_with(leaf, |e| format!("Failed to decode curve tree leaf: {}", e))?;
             self.leaves.insert(leaf_index, leaf);
         } else {
             self.leaves.remove(&leaf_index);
@@ -722,18 +528,16 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
     /// # Arguments
     /// * `location_index` - A `usize` representing the position in the node locations vector.
     ///   Must be less than the length of the vector returned by `get_locations()`.
-    /// * `node` - An `Option<JsValue>` containing:
-    ///   - `Some(js_value)` - A SCALE-encoded inner node to store (will be decoded internally)
-    ///   - `None` - To remove a previously stored node at this location index
+    /// * `node` - `Some(bytes)`, the SCALE-encoded inner node to store, or `None` to remove a
+    ///   previously stored node at this location index
     ///
     /// # Returns
     /// `Ok(())` if the node was successfully decoded and stored, or removed.
     ///
     /// # Errors
-    /// * `Error` with message "Location index X out of bounds (max Y)" if the index exceeds the
-    ///   size of the node locations vector.
-    /// * `Error` if the provided node bytes cannot be decoded as a valid `CompressedInner<M, C>`.
-    ///   Error message will include details about the decoding failure.
+    /// * `InvalidInput` with message "Location index X out of bounds (max Y)" if the index is
+    ///   not less than the number of node locations.
+    /// * As for `set_node()` if the node bytes don't decode.
     ///
     /// # Example (Rust)
     /// ```rust, ignore
@@ -741,23 +545,28 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
     /// let locations = builder.get_locations();
     /// for (idx, location) in locations.iter().enumerate() {
     ///     let node_bytes = /* fetch from blockchain using location */;
-    ///     // Create a JsValue from the bytes (in actual Wasm code)
-    ///     builder.set_node_at_index(idx, Some(node_js_value))?;
+    ///     builder.set_node_at_index(idx, Some(&node_bytes))?;
     /// }
     /// ```
     pub fn set_node_at_index(
         &mut self,
         location_index: usize,
-        node: Option<JsValue>,
-    ) -> Result<(), Error> {
-        if location_index > self.node_locations.len() {
-            return Err(crate::Error::other(&format!(
-                "Location index {} out of bounds (max {})",
-                location_index,
-                self.node_locations.len()
-            )));
-        }
-        let location = self.node_locations[location_index];
+        node: Option<&[u8]>,
+    ) -> WasmResult<()> {
+        let Some(&location) = self.node_locations.get(location_index) else {
+            return Err(WasmError::invalid_input(
+                match self.node_locations.len().checked_sub(1) {
+                    Some(max) => format!(
+                        "Location index {} out of bounds (max {})",
+                        location_index, max
+                    ),
+                    None => format!(
+                        "Location index {} out of bounds (there are no node locations)",
+                        location_index
+                    ),
+                },
+            ));
+        };
         self.set_node(&location, node)
     }
 
@@ -768,16 +577,15 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
     ///
     /// # Arguments
     /// * `location` - A reference to a `NodeLocation<L>` where the node should be stored.
-    /// * `node` - An `Option<JsValue>` containing:
-    ///   - `Some(js_value)` - A SCALE-encoded inner node to store (will be decoded internally)
-    ///   - `None` - To remove a previously stored node at this location
+    /// * `node` - `Some(bytes)`, the SCALE-encoded inner node to store, or `None` to remove a
+    ///   previously stored node at this location
     ///
     /// # Returns
     /// `Ok(())` if the node was successfully decoded and stored, or removed.
     ///
     /// # Errors
-    /// * `Error` if the provided node bytes cannot be decoded as a valid `CompressedInner<M, C>`.
-    ///   Error message will include details about the decoding failure.
+    /// * `DecodeFailed` if the bytes don't decode as a `CompressedInner<M, C>`, or
+    ///   `TrailingBytes` if data follows the node.
     ///
     /// # Example (Rust)
     /// ```rust, ignore
@@ -785,19 +593,13 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
     /// let locations = builder.get_locations();
     /// for location in locations {
     ///     let node_bytes = /* fetch from blockchain using location */;
-    ///     // Create a JsValue from the bytes (in actual Wasm code)
-    ///     builder.set_node(&location, Some(node_js_value))?;
+    ///     builder.set_node(&location, Some(&node_bytes))?;
     /// }
     /// ```
-    pub fn set_node(
-        &mut self,
-        location: &NodeLocation<L>,
-        node: Option<JsValue>,
-    ) -> Result<(), Error> {
+    pub fn set_node(&mut self, location: &NodeLocation<L>, node: Option<&[u8]>) -> WasmResult<()> {
         if let Some(node) = node {
-            let node = js_sys::Uint8Array::from(node).to_vec();
-            let node = Decode::decode(&mut &node[..]).map_err(|e| {
-                crate::Error::other(&format!("Failed to decode curve tree inner node: {}", e))
+            let node = decode_exact_with(node, |e| {
+                format!("Failed to decode curve tree inner node: {}", e)
             })?;
             self.nodes.insert(*location, node);
         } else {
@@ -813,24 +615,20 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
     /// by `get_leaf_indices()` and `get_locations()` respectively.
     ///
     /// # Arguments
-    /// * `leaves` - A `Vec<JsValue>` containing SCALE-encoded leaf values, in the same order as
+    /// * `leaves` - SCALE-encoded leaf values, in the same order as
     ///   `get_leaf_indices()`. Each value will be decoded and stored at the corresponding index.
-    /// * `nodes` - A `Vec<JsValue>` containing SCALE-encoded inner nodes, in the same order as
+    /// * `nodes` - SCALE-encoded inner nodes, in the same order as
     ///   `get_locations()`. Each value will be decoded and stored at the corresponding location.
     ///
     /// # Returns
     /// `Ok(())` if all leaves and nodes were successfully decoded and stored.
     ///
     /// # Errors
-    /// * `Error` if any leaf or node cannot be decoded.
-    /// * `Error` if a location index is out of bounds (if the nodes vector is longer than expected).
+    /// * As for `set_leaf()` and `set_node()` if any leaf or node doesn't decode.
+    /// * `InvalidInput` if there are more leaves than `get_leaf_indices()` or more nodes than
+    ///   `get_locations()`.
     ///
     /// Errors are returned on the first failure encountered during iteration.
-    ///
-    /// # Panics
-    /// This method will panic if:
-    /// - The `leaves` vector length does not match `get_leaf_indices().len()`
-    /// - The `nodes` vector length does not match `get_locations().len()`
     ///
     /// # Example (Rust)
     /// ```rust, ignore
@@ -851,18 +649,20 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
     /// }
     ///
     /// // Set them all at once
-    /// builder.set_leaves_and_nodes(leaves, nodes)?;
+    /// builder.set_leaves_and_nodes(&leaves, &nodes)?;
     /// ```
-    pub fn set_leaves_and_nodes(
-        &mut self,
-        leaves: Vec<JsValue>,
-        nodes: Vec<JsValue>,
-    ) -> Result<(), Error> {
-        for (idx, leaf) in leaves.into_iter().enumerate() {
-            let leaf_index = self.leaf_indices[idx];
+    pub fn set_leaves_and_nodes(&mut self, leaves: &[&[u8]], nodes: &[&[u8]]) -> WasmResult<()> {
+        for (idx, leaf) in leaves.iter().enumerate() {
+            let leaf_index = *self.leaf_indices.get(idx).ok_or_else(|| {
+                WasmError::invalid_input(format!(
+                    "Leaf index {} out of bounds (max {})",
+                    idx,
+                    self.leaf_indices.len()
+                ))
+            })?;
             self.set_leaf(leaf_index, Some(leaf))?;
         }
-        for (idx, node) in nodes.into_iter().enumerate() {
+        for (idx, node) in nodes.iter().enumerate() {
             self.set_node_at_index(idx, Some(node))?;
         }
         Ok(())
@@ -896,9 +696,9 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> CurveTreeBackend<L, M, 
         _block_number: Option<BlockNumber>,
     ) -> Result<CompressedCurveTreeRoot<L, M, C>, Self::Error> {
         if let Some(root) = &self.root {
-            let decoded_root = Decode::decode(&mut &root[..]).map_err(|e| {
-                crate::Error::other(&format!("Failed to decode curve tree root: {}", e))
-            })?;
+            let decoded_root =
+                decode_exact_with(root, |e| format!("Failed to decode curve tree root: {}", e))
+                    .map_err(|e| crate::Error::other(&e.message))?;
             Ok(decoded_root)
         } else {
             Err(crate::Error::other(
@@ -997,6 +797,13 @@ pub struct AssetLeafPathBuilder {
     pub(crate) tree: AssetLeafPathBuilderType,
 }
 
+impl AssetLeafPathBuilder {
+    /// Sets the tree root, as `setRoot` does. For Rust callers.
+    pub fn set_root(&mut self, root: &[u8]) -> Result<(), JsValue> {
+        self.tree.backend.set_root(root).map_err(JsValue::from)
+    }
+}
+
 #[wasm_bindgen]
 impl AssetLeafPathBuilder {
     /// Creates a new asset leaf path builder.
@@ -1017,12 +824,17 @@ impl AssetLeafPathBuilder {
     /// const builder = new AssetLeafPathBuilder(leafIndex, 4, blockNumber);
     /// ```
     #[wasm_bindgen(constructor)]
-    pub fn new(leaf_index: LeafIndex, height: NodeLevel, block_number: BlockNumber) -> Self {
-        let backend = LeafPathBuilder::new(leaf_index, height, block_number);
-        Self {
-            tree: CurveTreeWithBackend::new_with_backend(backend)
-                .expect("LeafPathBuilder backend; qed"),
-        }
+    pub fn new(
+        leaf_index: LeafIndex,
+        height: NodeLevel,
+        block_number: BlockNumber,
+    ) -> Result<Self, JsValue> {
+        let backend = LeafPathBuilder::new(leaf_index, height, block_number)?;
+        Ok(Self {
+            tree: CurveTreeWithBackend::new_with_backend(backend).map_err(|e| {
+                WasmError::internal(format!("Failed to create the leaf path builder: {}", e))
+            })?,
+        })
     }
 
     /// Returns the `L` parameter of the asset tree.
@@ -1154,7 +966,14 @@ impl AssetLeafPathBuilder {
     /// Sets the tree root value.
     ///
     /// # Arguments
-    /// * `root` - A `Uint8Array` containing the SCALE-encoded tree root
+    /// * `root` - The SCALE-encoded tree root, as a `Uint8Array` or a hex string (`0x`, `0X` or
+    ///   no prefix)
+    ///
+    /// # Errors
+    /// * `InvalidInput` if the root is not a `Uint8Array` or a hex string (a number or an array
+    ///   is not coerced).
+    /// * `DecodeFailed` if the root doesn't decode, or `TrailingBytes` if data follows it. The
+    ///   root is checked here, when it is set, and the builder is unchanged by a failed call.
     ///
     /// # Example
     /// ```javascript
@@ -1163,18 +982,26 @@ impl AssetLeafPathBuilder {
     /// builder.setRoot(root);
     /// ```
     #[wasm_bindgen(js_name = setRoot)]
-    pub fn set_root(&mut self, root: &[u8]) {
-        self.tree.backend.set_root(root);
+    pub fn set_root_js(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "BytesLike")] root: JsValue,
+    ) -> Result<(), JsValue> {
+        // Read from the typed array's contents, never through wasm-bindgen's `&[u8]` glue (see
+        // `parse_uint8_array`), or decoded from hex, as `setLeaf` reads a leaf.
+        self.set_root(&parse_bytes(&root)?)
     }
 
     /// Sets a leaf value at the specified index.
     ///
     /// # Arguments
     /// * `leaf_index` - The index of the leaf in the tree
-    /// * `leaf` - A `Uint8Array` containing the SCALE-encoded leaf value, or `null`/`undefined` to remove
+    /// * `leaf` - The SCALE-encoded leaf value, as a `Uint8Array` or a hex string (`0x`, `0X` or no
+    ///   prefix), or `null`/`undefined` to remove it
     ///
     /// # Errors
-    /// * Throws an error if the leaf data cannot be decoded.
+    /// * `InvalidInput` if the leaf is not a `Uint8Array`, a hex string, `null` or `undefined`
+    ///   (a number or an array is not coerced).
+    /// * `DecodeFailed` if the leaf data cannot be decoded, or `TrailingBytes` if data follows it.
     ///
     /// # Example
     /// ```javascript
@@ -1186,12 +1013,20 @@ impl AssetLeafPathBuilder {
     pub fn set_leaf(
         &mut self,
         leaf_index: LeafIndex,
-        leaf: Option<JsValue>,
+        #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] leaf: Option<JsValue>,
     ) -> Result<(), JsValue> {
+        let leaf = leaf.as_ref().map(parse_bytes).transpose()?;
         self.tree
             .backend
-            .set_leaf(leaf_index, leaf)
-            .map_err(|e| JsValue::from_str(&format!("Failed to set leaf: {}", e)))
+            .set_leaf(leaf_index, leaf.as_deref())
+            // v0.1's text, from the `Display` of `Error::Other`.
+            .map_err(|e| {
+                WasmError::new(
+                    e.code,
+                    format!("Failed to set leaf: other error: {}", e.message),
+                )
+            })
+            .map_err(JsValue::from)
     }
 
     /// Sets an inner node at the specified location index.
@@ -1200,11 +1035,14 @@ impl AssetLeafPathBuilder {
     ///
     /// # Arguments
     /// * `location_index` - The index in the node locations array
-    /// * `node` - A `Uint8Array` containing the SCALE-encoded inner node, or `null`/`undefined` to remove
+    /// * `node` - The SCALE-encoded inner node, as a `Uint8Array` or a hex string (`0x`, `0X` or no
+    ///   prefix), or `null`/`undefined` to remove it
     ///
     /// # Errors
     /// * Throws an error if the location index is out of bounds.
-    /// * Throws an error if the node data cannot be decoded.
+    /// * `InvalidInput` if the node is not a `Uint8Array`, a hex string, `null` or `undefined`
+    ///   (a number or an array is not coerced).
+    /// * `DecodeFailed` if the node data cannot be decoded, or `TrailingBytes` if data follows it.
     ///
     /// # Example
     /// ```javascript
@@ -1219,12 +1057,20 @@ impl AssetLeafPathBuilder {
     pub fn set_node_at_index(
         &mut self,
         location_index: usize,
-        node: Option<JsValue>,
+        #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] node: Option<JsValue>,
     ) -> Result<(), JsValue> {
+        let node = node.as_ref().map(parse_bytes).transpose()?;
         self.tree
             .backend
-            .set_node_at_index(location_index, node)
-            .map_err(|e| JsValue::from_str(&format!("Failed to set node: {}", e)))
+            .set_node_at_index(location_index, node.as_deref())
+            // v0.1's text, from the `Display` of `Error::Other`.
+            .map_err(|e| {
+                WasmError::new(
+                    e.code,
+                    format!("Failed to set node: other error: {}", e.message),
+                )
+            })
+            .map_err(JsValue::from)
     }
 
     /// Builds the asset leaf path (without the root).
@@ -1250,11 +1096,13 @@ impl AssetLeafPathBuilder {
         let path = self
             .tree
             .get_path_to_leaf(self.tree.backend.leaf_index, 0, None)
-            .map_err(|e| JsValue::from_str(&format!("Failed to build asset leaf path: {}", e)))?;
+            .map_err(|e| {
+                WasmError::invalid_input(format!("Failed to build asset leaf path: {}", e))
+            })?;
 
         Ok(AssetLeafPath {
             path: WrappedCanonical::wrap(&path).map_err(|e| {
-                JsValue::from_str(&format!("Failed to wrap asset leaf path: {}", e))
+                WasmError::internal(format!("Failed to wrap asset leaf path: {}", e))
             })?,
         })
     }
@@ -1303,7 +1151,7 @@ impl AssetLeafPathBuilder {
             .tree
             .get_path_and_root(self.tree.backend.leaf_index, None)
             .map_err(|e| {
-                JsValue::from_str(&format!("Failed to build asset leaf path and root: {}", e))
+                WasmError::invalid_input(format!("Failed to build asset leaf path and root: {}", e))
             })?;
 
         Ok(AssetLeafPathAndRoot { path })
@@ -1374,6 +1222,13 @@ pub struct AccountLeafPathBuilder {
     pub(crate) tree: AccountLeafPathBuilderType,
 }
 
+impl AccountLeafPathBuilder {
+    /// Sets the tree root, as `setRoot` does. For Rust callers.
+    pub fn set_root(&mut self, root: &[u8]) -> Result<(), JsValue> {
+        self.tree.backend.set_root(root).map_err(JsValue::from)
+    }
+}
+
 #[wasm_bindgen]
 impl AccountLeafPathBuilder {
     /// Creates a new account leaf path builder.
@@ -1394,12 +1249,17 @@ impl AccountLeafPathBuilder {
     /// const builder = new AccountLeafPathBuilder(leafIndex, 4, blockNumber);
     /// ```
     #[wasm_bindgen(constructor)]
-    pub fn new(leaf_index: LeafIndex, height: NodeLevel, block_number: BlockNumber) -> Self {
-        let backend = LeafPathBuilder::new(leaf_index, height, block_number);
-        Self {
-            tree: CurveTreeWithBackend::new_with_backend(backend)
-                .expect("LeafPathBuilder backend; qed"),
-        }
+    pub fn new(
+        leaf_index: LeafIndex,
+        height: NodeLevel,
+        block_number: BlockNumber,
+    ) -> Result<Self, JsValue> {
+        let backend = LeafPathBuilder::new(leaf_index, height, block_number)?;
+        Ok(Self {
+            tree: CurveTreeWithBackend::new_with_backend(backend).map_err(|e| {
+                WasmError::internal(format!("Failed to create the leaf path builder: {}", e))
+            })?,
+        })
     }
 
     /// Returns the `L` parameter of the account tree.
@@ -1531,7 +1391,14 @@ impl AccountLeafPathBuilder {
     /// Sets the tree root value.
     ///
     /// # Arguments
-    /// * `root` - A `Uint8Array` containing the SCALE-encoded tree root
+    /// * `root` - The SCALE-encoded tree root, as a `Uint8Array` or a hex string (`0x`, `0X` or
+    ///   no prefix)
+    ///
+    /// # Errors
+    /// * `InvalidInput` if the root is not a `Uint8Array` or a hex string (a number or an array
+    ///   is not coerced).
+    /// * `DecodeFailed` if the root doesn't decode, or `TrailingBytes` if data follows it. The
+    ///   root is checked here, when it is set, and the builder is unchanged by a failed call.
     ///
     /// # Example
     /// ```javascript
@@ -1540,18 +1407,26 @@ impl AccountLeafPathBuilder {
     /// builder.setRoot(root);
     /// ```
     #[wasm_bindgen(js_name = setRoot)]
-    pub fn set_root(&mut self, root: &[u8]) {
-        self.tree.backend.set_root(root);
+    pub fn set_root_js(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "BytesLike")] root: JsValue,
+    ) -> Result<(), JsValue> {
+        // Read from the typed array's contents, never through wasm-bindgen's `&[u8]` glue (see
+        // `parse_uint8_array`), or decoded from hex, as `setLeaf` reads a leaf.
+        self.set_root(&parse_bytes(&root)?)
     }
 
     /// Sets a leaf value at the specified index.
     ///
     /// # Arguments
     /// * `leaf_index` - The index of the leaf in the tree
-    /// * `leaf` - A `Uint8Array` containing the SCALE-encoded leaf value, or `null`/`undefined` to remove
+    /// * `leaf` - The SCALE-encoded leaf value, as a `Uint8Array` or a hex string (`0x`, `0X` or no
+    ///   prefix), or `null`/`undefined` to remove it
     ///
     /// # Errors
-    /// * Throws an error if the leaf data cannot be decoded.
+    /// * `InvalidInput` if the leaf is not a `Uint8Array`, a hex string, `null` or `undefined`
+    ///   (a number or an array is not coerced).
+    /// * `DecodeFailed` if the leaf data cannot be decoded, or `TrailingBytes` if data follows it.
     ///
     /// # Example
     /// ```javascript
@@ -1563,12 +1438,20 @@ impl AccountLeafPathBuilder {
     pub fn set_leaf(
         &mut self,
         leaf_index: LeafIndex,
-        leaf: Option<JsValue>,
+        #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] leaf: Option<JsValue>,
     ) -> Result<(), JsValue> {
+        let leaf = leaf.as_ref().map(parse_bytes).transpose()?;
         self.tree
             .backend
-            .set_leaf(leaf_index, leaf)
-            .map_err(|e| JsValue::from_str(&format!("Failed to set leaf: {}", e)))
+            .set_leaf(leaf_index, leaf.as_deref())
+            // v0.1's text, from the `Display` of `Error::Other`.
+            .map_err(|e| {
+                WasmError::new(
+                    e.code,
+                    format!("Failed to set leaf: other error: {}", e.message),
+                )
+            })
+            .map_err(JsValue::from)
     }
 
     /// Sets an inner node at the specified location index.
@@ -1577,11 +1460,14 @@ impl AccountLeafPathBuilder {
     ///
     /// # Arguments
     /// * `location_index` - The index in the node locations array
-    /// * `node` - A `Uint8Array` containing the SCALE-encoded inner node, or `null`/`undefined` to remove
+    /// * `node` - The SCALE-encoded inner node, as a `Uint8Array` or a hex string (`0x`, `0X` or no
+    ///   prefix), or `null`/`undefined` to remove it
     ///
     /// # Errors
     /// * Throws an error if the location index is out of bounds.
-    /// * Throws an error if the node data cannot be decoded.
+    /// * `InvalidInput` if the node is not a `Uint8Array`, a hex string, `null` or `undefined`
+    ///   (a number or an array is not coerced).
+    /// * `DecodeFailed` if the node data cannot be decoded, or `TrailingBytes` if data follows it.
     ///
     /// # Example
     /// ```javascript
@@ -1596,12 +1482,20 @@ impl AccountLeafPathBuilder {
     pub fn set_node_at_index(
         &mut self,
         location_index: usize,
-        node: Option<JsValue>,
+        #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] node: Option<JsValue>,
     ) -> Result<(), JsValue> {
+        let node = node.as_ref().map(parse_bytes).transpose()?;
         self.tree
             .backend
-            .set_node_at_index(location_index, node)
-            .map_err(|e| JsValue::from_str(&format!("Failed to set node: {}", e)))
+            .set_node_at_index(location_index, node.as_deref())
+            // v0.1's text, from the `Display` of `Error::Other`.
+            .map_err(|e| {
+                WasmError::new(
+                    e.code,
+                    format!("Failed to set node: other error: {}", e.message),
+                )
+            })
+            .map_err(JsValue::from)
     }
 
     /// Builds the account leaf path with the root included.
@@ -1648,7 +1542,7 @@ impl AccountLeafPathBuilder {
             .tree
             .get_path_and_root(self.tree.backend.leaf_index, None)
             .map_err(|e| {
-                JsValue::from_str(&format!(
+                WasmError::invalid_input(format!(
                     "Failed to build account leaf path and root: {}",
                     e
                 ))

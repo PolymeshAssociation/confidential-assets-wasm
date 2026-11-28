@@ -18,10 +18,16 @@
         "test:wasm": "wasm-pack test --node --release",
         "test:browser": "WASM_BINDGEN_USE_BROWSER=1 WASM_BINDGEN_TEST_TIMEOUT=600 wasm-pack test --headless --firefox --release",
         "test:scripts": "node scripts/check-binding-coverage.test.mjs",
-        "coverage": "cargo llvm-cov clean --workspace && cargo llvm-cov --lib",
+        "coverage": "cargo llvm-cov clean --workspace && cargo llvm-cov --lib --no-report && cargo llvm-cov report && npm run coverage:core",
+        "coverage:core": "cargo llvm-cov report --fail-under-lines 90 --ignore-filename-regex '/src/([^/]+\\.rs$|(client|settlement|test_support)/)'",
+        "test:js": "node scripts/usable-after-error.mjs",
+        "types-check": "tsc --noEmit -p scripts/tsconfig.types-check.json",
         "lint": "cargo fmt --check && cargo clippy --all-targets -- -D warnings",
         "check:bindings": "node scripts/check-binding-coverage.mjs pkg-node/polymesh_dart_wasm.d.ts",
         "clean": "rm -rf pkg pkg-web pkg-node target"
+    },
+    "devDependencies": {
+        "typescript": "7.0.2"
     },
     "repository": {
         "type": "git",

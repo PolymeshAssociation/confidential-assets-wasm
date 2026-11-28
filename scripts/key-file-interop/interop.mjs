@@ -135,7 +135,7 @@ async function main () {
     assert.equal(opened.created(), pjsFile.meta.created);
     assert.throws(
       () => dart.decryptKeyFile(JSON.stringify(pjsFile), password + 'x'),
-      (e) => e === 'Invalid password or corrupted key file'
+      (e) => e.name === 'DartWasmError' && e.code === 'InvalidPassword'
     );
     console.log(`ok (a) polkadot.js jsonEncrypt -> decryptKeyFile, password ${JSON.stringify(password)} (decryptKeyFile ${openMs.toFixed(0)} ms)`);
 

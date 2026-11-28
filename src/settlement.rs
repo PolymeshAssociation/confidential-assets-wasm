@@ -1,4 +1,5 @@
-use codec::{DecodeAll, Encode};
+use crate::{WasmError, WasmResult};
+use codec::Encode;
 use polymesh_dart::{
     AssetId, Balance, DecryptedLeg as NativeDecryptedLeg,
     InstantSettlementProof as NativeInstantSettlementProof,
@@ -10,10 +11,13 @@ use polymesh_dart::{
 };
 use wasm_bindgen::prelude::*;
 
+use crate::convert::{
+    parse_account_public_key, parse_balance, parse_memo, settlement_ref_to_js, submitter_context,
+};
+use crate::core::codec::decode_exact_with;
 use crate::{
-    bytes_to_jsvalue, jsvalue_to_balance, jsvalue_to_bytes, settlement_ref_to_jsvalue,
-    submitter_context, AccountKeys, AccountPublicKey, AccountPublicKeys, AssetLeafPath, AssetState,
-    AssetTreeRoot, EncryptionKeyPair, EncryptionPublicKey,
+    AccountKeys, AccountPublicKey, AccountPublicKeys, AssetLeafPath, AssetState, AssetTreeRoot,
+    BalanceLike, BytesLike, EncryptionKeyPair, EncryptionPublicKey, TextOrBytes,
 };
 
 mod leg;
@@ -51,10 +55,10 @@ impl SettlementBuilder {
     /// Creates a new settlement builder.
     ///
     /// # Arguments
-    /// * `memo` - A string or byte array memo/description for this settlement. Accepts:
-    ///   - String (will be converted to UTF-8 bytes)
-    ///   - Hex string with "0x" prefix
-    ///   - `Uint8Array`
+    /// * `memo` - The memo/description for this settlement. Accepts:
+    ///   - A string, stored as its UTF-8 bytes. A string is never hex-decoded: `"0x12"` is the four
+    ///     bytes `30 78 31 32`.
+    ///   - A `Uint8Array`, stored as is.
     /// * `block_number` - The block number at which the asset tree root was captured (as a number).
     /// * `root` - The asset tree root at the specified block number.
     ///
@@ -72,11 +76,11 @@ impl SettlementBuilder {
     /// ```
     #[wasm_bindgen(constructor)]
     pub fn new(
-        memo: JsValue,
+        memo: TextOrBytes,
         block_number: u32,
         root: &AssetTreeRoot,
     ) -> Result<SettlementBuilder, JsValue> {
-        let memo = jsvalue_to_bytes(&memo)?;
+        let memo = parse_memo(&memo)?;
         Ok(SettlementBuilder {
             inner: NativeSettlementBuilder::new_root(&memo, block_number, root.root.clone()),
         })
@@ -124,13 +128,12 @@ impl SettlementBuilder {
         asset_id: AssetId,
         path: &AssetLeafPath,
     ) -> Result<(), JsValue> {
-        let path = path
-            .path
-            .decode()
-            .map_err(|e| JsValue::from_str(&format!("Failed to decode asset leaf path: {}", e)))?;
-        self.inner
-            .add_path(asset_id, path)
-            .map_err(|e| JsValue::from_str(&format!("Failed to add asset leaf path: {}", e)))?;
+        let path = path.path.decode().map_err(|e| {
+            WasmError::decode_failed(format!("Failed to decode asset leaf path: {}", e))
+        })?;
+        self.inner.add_path(asset_id, path).map_err(|e| {
+            WasmError::invalid_input(format!("Failed to add asset leaf path: {}", e))
+        })?;
 
         Ok(())
     }
@@ -157,13 +160,12 @@ impl SettlementBuilder {
     /// const result = await signer.createSettlement(proof);
     /// ```
     #[wasm_bindgen(js_name = build)]
-    pub fn build(self, submitter: Option<JsValue>) -> Result<SettlementProof, JsValue> {
-        let ctx = submitter_context(submitter)?;
+    pub fn build(self, submitter: Option<BytesLike>) -> Result<SettlementProof, JsValue> {
+        let ctx = submitter_context(submitter.as_deref())?;
         let mut rng = rand::rngs::OsRng;
-        let proof = self
-            .inner
-            .build_with_context(&ctx, &mut rng)
-            .map_err(|e| JsValue::from_str(&format!("Failed to build settlement proof: {}", e)))?;
+        let proof = self.inner.build_with_context(&ctx, &mut rng).map_err(|e| {
+            WasmError::proof_failed(format!("Failed to build settlement proof: {}", e))
+        })?;
         Ok(SettlementProof { inner: proof })
     }
 }
@@ -248,9 +250,9 @@ impl LegBuilder {
         sender: &AccountPublicKeys,
         receiver: &AccountPublicKeys,
         asset: &AssetState,
-        amount: JsValue,
+        amount: BalanceLike,
     ) -> Result<LegBuilder, JsValue> {
-        let amount = jsvalue_to_balance(&amount)?;
+        let amount = parse_balance(&amount)?;
         Ok(LegBuilder {
             sender: *sender,
             receiver: *receiver,
@@ -284,6 +286,8 @@ impl LegBuilder {
 pub struct SettlementLegsEncrypted {
     pub(crate) inner: Vec<NativeLegEncrypted>,
 }
+
+wasm_codec!(SettlementLegsEncrypted, inner: Vec<NativeLegEncrypted>, "encrypted legs");
 
 #[wasm_bindgen]
 impl SettlementLegsEncrypted {
@@ -324,42 +328,6 @@ impl SettlementLegsEncrypted {
             .map(|leg| SettlementLegEncrypted { inner: leg.clone() })
     }
 
-    /// Serializes all encrypted legs to a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded encrypted legs.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = encryptedLegs.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Deserializes encrypted legs from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing SCALE-encoded encrypted legs data.
-    ///
-    /// # Returns
-    /// The deserialized `SettlementLegsEncrypted`.
-    ///
-    /// # Errors
-    /// * Throws an error if the byte array is invalid or corrupted.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const encryptedLegs = SettlementLegsEncrypted.fromBytes(legsBytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<SettlementLegsEncrypted, JsValue> {
-        let inner = DecodeAll::decode_all(&mut &bytes[..])
-            .map_err(|e| JsValue::from_str(&format!("Failed to decode encrypted legs: {}", e)))?;
-        Ok(SettlementLegsEncrypted { inner })
-    }
-
     /// Attempts to decrypt all legs using account keys.
     ///
     /// This method tries to decrypt each leg. Successfully decrypted legs (where you are
@@ -372,7 +340,8 @@ impl SettlementLegsEncrypted {
     /// A `SettlementLegs` object where each leg is either decrypted (`Some`) or not (`None`).
     ///
     /// # Errors
-    /// * Throws an error naming the first leg that is malformed or fails to decrypt for your role.
+    /// * Throws a `DecryptFailed` error naming the first leg that is malformed or fails to
+    ///   decrypt for your role.
     ///
     /// # Example
     /// ```javascript
@@ -391,7 +360,7 @@ impl SettlementLegsEncrypted {
             let leg = leg_enc
                 .try_decrypt_partial(&account_keys.inner)
                 .map_err(|e| {
-                    JsValue::from_str(&format!("Failed to decrypt leg {}: {}", leg_index, e))
+                    WasmError::decrypt_failed(format!("Failed to decrypt leg {}: {}", leg_index, e))
                 })?
                 .map(|(leg, role)| SettlementLeg::from_native(leg, role));
             legs.push(leg);
@@ -406,16 +375,19 @@ impl SettlementLegsEncrypted {
     ///
     /// # Arguments
     /// * `encryption_key` - The encryption key pair for the mediator or auditor.
-    /// * `affirmation_key` - Optional mediator account (affirmation) public key, as an
-    ///   `AccountPublicKey`, hex string or `Uint8Array`. Without it every decrypted leg reports the
+    /// * `affirmation_key` - Optional mediator account (affirmation) public key, in any form
+    ///   `new AccountPublicKey()` accepts (`AccountPublicKeyLike`), or `null`/`undefined`. Without it every decrypted leg reports the
     ///   `Auditor` role.
-    /// * `max_amount` - Optional upper bound on the leg amount (`bigint` or number). Bounds decryption time.
+    /// * `max_amount` - Optional upper bound on the leg amount, as a `BalanceLike` (`bigint`, number or
+    ///   string). Bounds decryption time.
     ///
     /// # Returns
     /// A `SettlementLegs` object where each leg is either decrypted (`Some`) or not (`None`).
     ///
     /// # Errors
     /// * Throws an error if `max_amount` is not a valid balance.
+    /// * `InvalidInput` if `affirmation_key` is not an account public key form, such as an
+    ///   `AccountPublicKeys` or an `EncryptionPublicKey`; `DecodeFailed` if it is not a key.
     ///
     /// # Example
     /// ```javascript
@@ -428,8 +400,11 @@ impl SettlementLegsEncrypted {
     pub fn try_decrypt_as_mediator_or_auditor(
         &self,
         encryption_key: &EncryptionKeyPair,
+        #[wasm_bindgen(unchecked_optional_param_type = "AccountPublicKeyLike | null")]
         affirmation_key: Option<JsValue>,
-        max_amount: Option<JsValue>,
+        #[wasm_bindgen(unchecked_optional_param_type = "BalanceLike | null")] max_amount: Option<
+            BalanceLike,
+        >,
     ) -> Result<SettlementLegs, JsValue> {
         let max_amount = optional_balance(max_amount)?;
         let affirmation_key = optional_account_public_key(affirmation_key)?;
@@ -515,11 +490,7 @@ impl SettlementLegs {
     /// ```
     #[wasm_bindgen(js_name = getLeg)]
     pub fn get_leg(&self, index: usize) -> Option<SettlementLeg> {
-        if index >= self.legs.len() {
-            None
-        } else {
-            self.legs[index].clone()
-        }
+        self.legs.get(index).cloned().flatten()
     }
 }
 
@@ -547,100 +518,45 @@ pub struct SettlementLegEncrypted {
     pub(crate) inner: NativeLegEncrypted,
 }
 
+wasm_codec!(
+    SettlementLegEncrypted,
+    inner: NativeLegEncrypted,
+    decode = decode_leg_encrypted,
+    doc = "This expects the SCALE encoding (compact length prefix + payload bytes): the format `toBytes()`/`toHex()` produce and the chain storage value's SCALE encoding. If your hex is the bare payload without the length prefix (e.g. from polkadot-js `Bytes.toHex()` or an indexer such as SubQuery), use `fromBareHex()` instead."
+);
+
+/// Decodes the SCALE encoding of an encrypted leg (compact length prefix + payload), as
+/// `toBytes()`/`toHex()` produce it and as the chain stores it, for `fromBytes` and `fromHex`.
+/// With the `decode_checks` feature the payload is validated too, so an invalid leg fails here
+/// rather than silently returning `null` from a later `tryDecrypt()`. Hex of the bare payload
+/// (polkadot-js `Bytes.toHex()`, an indexer) goes through `fromBareHex()` instead.
+fn decode_leg_encrypted(bytes: &[u8]) -> WasmResult<NativeLegEncrypted> {
+    let inner: NativeLegEncrypted = decode_exact_with(bytes, |_| {
+        "Expected SCALE-encoded hex (compact length prefix + payload), as produced by \
+         toHex(). If this hex is the bare payload (e.g. from polkadot-js Bytes.toHex() \
+         or an indexer), use fromBareHex() instead."
+            .to_string()
+    })?;
+    #[cfg(feature = "decode_checks")]
+    {
+        inner
+            .decode()
+            .map_err(|e| WasmError::decode_failed(format!("Invalid encrypted leg: {}", e)))?;
+    }
+    Ok(inner)
+}
+
+impl SettlementLegEncrypted {
+    /// Decodes a leg from the hex of its bare payload, as `fromBareHex` does. For Rust callers.
+    pub fn from_bare_hex(hex_str: &str) -> Result<SettlementLegEncrypted, JsValue> {
+        let bytes = crate::core::codec::hex_decode(hex_str)?;
+        // Bare payload bytes — wrap with the SCALE Vec<u8> compact-length prefix
+        Self::from_bytes(&bytes.encode())
+    }
+}
+
 #[wasm_bindgen]
 impl SettlementLegEncrypted {
-    /// Serializes the encrypted leg to a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded encrypted leg.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = encryptedLeg.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Deserializes an encrypted leg from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing SCALE-encoded encrypted leg data.
-    ///
-    /// # Returns
-    /// The deserialized `SettlementLegEncrypted`.
-    ///
-    /// # Errors
-    /// * Throws an error if the byte array is invalid or corrupted.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const encryptedLeg = SettlementLegEncrypted.fromBytes(legBytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<SettlementLegEncrypted, JsValue> {
-        let inner = NativeLegEncrypted::decode_all(&mut &bytes[..]).map_err(|_e| {
-            JsValue::from_str(
-                "Expected SCALE-encoded hex (compact length prefix + payload), as produced by \
-                 toHex(). If this hex is the bare payload (e.g. from polkadot-js Bytes.toHex() \
-                 or an indexer), use fromBareHex() instead.",
-            )
-        })?;
-        #[cfg(feature = "decode_checks")]
-        {
-            inner
-                .decode()
-                .map_err(|e| JsValue::from_str(&format!("Invalid encrypted leg: {}", e)))?;
-        }
-        Ok(SettlementLegEncrypted { inner })
-    }
-
-    /// Exports the encrypted leg as a hexadecimal string.
-    ///
-    /// # Returns
-    /// A hex-encoded string representation of the encrypted leg.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const hexString = encryptedLeg.toHex();
-    /// ```
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Deserializes an encrypted leg from its SCALE-encoded hexadecimal form.
-    ///
-    /// Expects the SCALE encoding (compact length prefix + payload bytes) — the
-    /// format produced by `toHex()`/`toBytes()` and by SCALE-encoding the chain
-    /// storage value. If your hex is the bare payload without the length prefix
-    /// (e.g. from polkadot-js `Bytes.toHex()` or an indexer such as SubQuery),
-    /// use `fromBareHex()` instead.
-    ///
-    /// The payload is validated, so an invalid leg fails here rather than
-    /// silently returning `null` from a later `tryDecrypt()`.
-    ///
-    /// # Arguments
-    /// * `hex_str` - A SCALE-encoded hex string (with or without "0x" prefix).
-    ///
-    /// # Returns
-    /// The deserialized `SettlementLegEncrypted`.
-    ///
-    /// # Errors
-    /// * Throws an error if the hex string is invalid, lacks a valid SCALE
-    ///   length prefix, or the payload is not a valid encrypted leg.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const encryptedLeg = SettlementLegEncrypted.fromHex(otherLeg.toHex());
-    /// ```
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<SettlementLegEncrypted, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-
     /// Deserializes an encrypted leg from its bare (unprefixed) hexadecimal form.
     ///
     /// Expects the bare payload bytes without a SCALE length prefix — the format
@@ -667,10 +583,11 @@ impl SettlementLegEncrypted {
     /// const encryptedLeg = SettlementLegEncrypted.fromBareHex(indexerRow.encryptedData);
     /// ```
     #[wasm_bindgen(js_name = fromBareHex)]
-    pub fn from_bare_hex(hex_str: &str) -> Result<SettlementLegEncrypted, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        // Bare payload bytes — wrap with the SCALE Vec<u8> compact-length prefix
-        Self::from_bytes(&bytes.encode())
+    pub fn from_bare_hex_js(
+        #[wasm_bindgen(unchecked_param_type = "string")] hex_str: JsValue,
+    ) -> Result<SettlementLegEncrypted, JsValue> {
+        // Never through wasm-bindgen's `&str` glue (see `parse_string`).
+        Self::from_bare_hex(&crate::convert::parse_string(&hex_str, "hex")?)
     }
 
     /// Attempts to decrypt the leg using account keys.
@@ -685,7 +602,7 @@ impl SettlementLegEncrypted {
     /// * `None` if you are not the sender or receiver of this leg.
     ///
     /// # Errors
-    /// * Throws an error if the leg is malformed or fails to decrypt for your role.
+    /// * Throws a `DecryptFailed` error if the leg is malformed or fails to decrypt for your role.
     ///
     /// # Example
     /// ```javascript
@@ -706,7 +623,7 @@ impl SettlementLegEncrypted {
         let decrypted = self
             .inner
             .try_decrypt_partial(&account_keys.inner)
-            .map_err(|e| JsValue::from_str(&format!("Failed to decrypt leg: {}", e)))?;
+            .map_err(|e| WasmError::decrypt_failed(format!("Failed to decrypt leg: {}", e)))?;
         Ok(decrypted.map(|(leg, role)| SettlementLeg::from_native(leg, role)))
     }
 
@@ -717,22 +634,26 @@ impl SettlementLegEncrypted {
     /// # Arguments
     /// * `encryption_key` - The encryption key pair for the mediator or auditor.
     /// * `max_asset_id` - Optional maximum asset ID to limit decryption scope.
-    /// * `affirmation_key` - Optional mediator account (affirmation) public key, as an
-    ///   `AccountPublicKey`, hex string or `Uint8Array`. Without it a decrypted leg reports the
+    /// * `affirmation_key` - Optional mediator account (affirmation) public key, in any form
+    ///   `new AccountPublicKey()` accepts (`AccountPublicKeyLike`), or `null`/`undefined`. Without it a decrypted leg reports the
     ///   `Auditor` role.
-    /// * `max_amount` - Optional upper bound on the leg amount (`bigint` or number). Bounds decryption time.
+    /// * `max_amount` - Optional upper bound on the leg amount, as a `BalanceLike` (`bigint`, number or
+    ///   string). Bounds decryption time.
     ///
     /// # Returns
     /// * `Some(SettlementLeg)` if decryption succeeded.
     /// * `None` if the key is not a mediator/auditor key of the leg. When the asset ID is revealed,
-    ///   only the amount identifies the key, so a leg whose amount is above `max_amount` is also `None`.
+    ///   only the amount identifies the key, so a leg whose amount is above `max_amount` is also
+    ///   `None`.
     ///
     /// # Errors
     /// * Throws an error if `max_amount` is not a valid balance.
-    /// * Throws an error if the key is a mediator/auditor key of the leg but the amount is above
-    ///   `max_amount`.
-    /// * Throws an error if `affirmation_key` matches a mediator of the leg but the asset ID is
-    ///   above `max_asset_id`.
+    /// * Throws an `AmountMismatch` error if the key is a mediator/auditor key of the leg but the
+    ///   amount is above `max_amount`.
+    /// * Throws an `AssetMismatch` error if `affirmation_key` matches a mediator of the leg but the
+    ///   asset ID is above `max_asset_id`.
+    /// * `InvalidInput` if `affirmation_key` is not an account public key form, such as an
+    ///   `AccountPublicKeys` or an `EncryptionPublicKey`; `DecodeFailed` if it is not a key.
     ///
     /// # Example
     /// ```javascript
@@ -749,9 +670,14 @@ impl SettlementLegEncrypted {
     pub fn try_decrypt_as_mediator_or_auditor(
         &self,
         encryption_key: &EncryptionKeyPair,
-        max_asset_id: Option<AssetId>,
+        #[wasm_bindgen(unchecked_optional_param_type = "number | null")] max_asset_id: Option<
+            AssetId,
+        >,
+        #[wasm_bindgen(unchecked_optional_param_type = "AccountPublicKeyLike | null")]
         affirmation_key: Option<JsValue>,
-        max_amount: Option<JsValue>,
+        #[wasm_bindgen(unchecked_optional_param_type = "BalanceLike | null")] max_amount: Option<
+            BalanceLike,
+        >,
     ) -> Result<Option<SettlementLeg>, JsValue> {
         let max_amount = optional_balance(max_amount)?;
         let affirmation_key = optional_account_public_key(affirmation_key)?;
@@ -763,13 +689,14 @@ impl SettlementLegEncrypted {
             max_amount,
         ) {
             Ok((leg, role)) => Ok(Some(SettlementLeg::from_native(leg.into(), role))),
-            Err(
-                e @ (polymesh_dart::Error::AmountExceedsBound(_)
-                | polymesh_dart::Error::AssetIdExceedsBound(_)),
-            ) => Err(JsValue::from_str(&format!(
-                "Failed to decrypt settlement leg: {}",
-                e
-            ))),
+            Err(e @ polymesh_dart::Error::AmountExceedsBound(_)) => Err(
+                WasmError::amount_mismatch(format!("Failed to decrypt settlement leg: {}", e))
+                    .into(),
+            ),
+            Err(e @ polymesh_dart::Error::AssetIdExceedsBound(_)) => Err(
+                WasmError::asset_mismatch(format!("Failed to decrypt settlement leg: {}", e))
+                    .into(),
+            ),
             Err(_) => Ok(None),
         }
     }
@@ -810,8 +737,14 @@ impl SettlementLegEncrypted {
         let mediator = self
             .inner
             .find_mediator(&encryption_key.inner, &affirmation_key.inner)
-            .map_err(|e| JsValue::from_str(&format!("Failed to find mediator: {}", e)))?;
-        Ok(mediator.map(|(med_idx, _)| med_idx as u8))
+            .map_err(|e| WasmError::decode_failed(format!("Failed to find mediator: {}", e)))?;
+        mediator
+            .map(|(index, _)| {
+                u8::try_from(index).map_err(|_| {
+                    WasmError::internal(format!("Mediator index {} is out of range", index)).into()
+                })
+            })
+            .transpose()
     }
 }
 
@@ -908,48 +841,14 @@ pub struct SettlementProof {
     pub(crate) inner: NativeSettlementProof,
 }
 
+wasm_codec!(SettlementProof, inner: NativeSettlementProof, "settlement proof");
+
 #[wasm_bindgen]
 impl SettlementProof {
-    /// Serializes the settlement proof to a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = proof.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Deserializes a settlement proof from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing SCALE-encoded proof data.
-    ///
-    /// # Returns
-    /// The deserialized `SettlementProof`.
-    ///
-    /// # Errors
-    /// * Throws an error if the byte array is invalid or corrupted.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = SettlementProof.fromBytes(proofBytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<SettlementProof, JsValue> {
-        let inner = NativeSettlementProof::decode_all(&mut &bytes[..])
-            .map_err(|e| JsValue::from_str(&format!("Failed to decode settlement proof: {}", e)))?;
-        Ok(SettlementProof { inner })
-    }
-
     /// Gets the settlement memo/description.
     ///
     /// # Returns
-    /// The memo as a string (if valid UTF-8) or hex string (if binary data).
+    /// The memo's bytes, as a `Uint8Array`.
     ///
     /// # Example
     /// ```javascript
@@ -957,8 +856,22 @@ impl SettlementProof {
     /// console.log('Settlement memo:', memo);
     /// ```
     #[wasm_bindgen(js_name = getMemo)]
-    pub fn get_memo(&self) -> JsValue {
-        bytes_to_jsvalue(&self.inner.memo)
+    pub fn get_memo(&self) -> Vec<u8> {
+        self.inner.memo.to_vec()
+    }
+
+    /// Gets the settlement memo as text.
+    ///
+    /// # Returns
+    /// The memo as a string if its bytes are valid UTF-8, or `undefined` otherwise.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const memo = proof.getMemoText() ?? '(binary memo)';
+    /// ```
+    #[wasm_bindgen(js_name = getMemoText)]
+    pub fn get_memo_text(&self) -> Option<String> {
+        String::from_utf8(self.inner.memo.to_vec()).ok()
     }
 
     /// Gets the block number at which the asset tree root was captured.
@@ -992,15 +905,6 @@ impl SettlementProof {
         self.inner.legs.len()
     }
 
-    /// Gets the settlement reference, as a "0x"-prefixed hex string.
-    ///
-    /// Instant affirmations are generated before the settlement is on-chain, so they take the
-    /// reference from here.
-    #[wasm_bindgen(js_name = settlementRef)]
-    pub fn settlement_ref(&self) -> JsValue {
-        settlement_ref_to_jsvalue(&self.inner.settlement_ref())
-    }
-
     /// Extracts the encrypted legs from the settlement proof.
     ///
     /// The encrypted legs contain the transfer details that can only be decrypted
@@ -1024,6 +928,15 @@ impl SettlementProof {
             .collect();
 
         SettlementLegsEncrypted { inner: legs }
+    }
+
+    /// Gets the settlement reference, as a "0x"-prefixed hex string.
+    ///
+    /// Instant affirmations are generated before the settlement is on-chain, so they take the
+    /// reference from here.
+    #[wasm_bindgen(js_name = settlementRef)]
+    pub fn settlement_ref(&self) -> JsValue {
+        settlement_ref_to_js(&self.inner.settlement_ref())
     }
 }
 
@@ -1071,8 +984,8 @@ impl InstantSettlementProofBuilder {
     /// legs added so far.
     ///
     /// # Errors
-    /// * Throws an error if every leg of the settlement is already added.
-    /// * Throws an error if either proof is for a different leg.
+    /// * Throws an `InvalidInput` error if every leg of the settlement is already added, or if
+    ///   either proof is for a different leg.
     #[wasm_bindgen(js_name = addLeg)]
     pub fn add_leg(
         &mut self,
@@ -1088,9 +1001,9 @@ impl InstantSettlementProofBuilder {
     /// Adds a mediator's affirmation to leg `leg_id`.
     ///
     /// # Errors
-    /// * Throws an error if leg `leg_id` is not added yet.
-    /// * Throws an error if the proof is for a different leg or rejects the leg.
-    /// * Throws an error if the leg already has an affirmation from the same mediator.
+    /// * Throws an `InvalidInput` error if leg `leg_id` is not added yet, if the proof is for a
+    ///   different leg or rejects the leg, or if the leg already has an affirmation from the same
+    ///   mediator.
     #[wasm_bindgen(js_name = addMediatorAffirmation)]
     pub fn add_mediator_affirmation(
         &mut self,
@@ -1106,11 +1019,10 @@ impl InstantSettlementProofBuilder {
     /// Builds the `InstantSettlementProof`.
     ///
     /// # Errors
-    /// * Throws an error if a leg of the settlement has no affirmations.
-    /// * Throws an error if a leg with a hidden asset ID lacks an affirmation from one of its
-    ///   mediators. A leg with a revealed asset ID takes its mediators from the asset, so the chain
-    ///   checks that count.
-    /// * Throws an error if a leg has more mediators than the chain allows.
+    /// * Throws an `InvalidInput` error if a leg of the settlement has no affirmations, if a leg
+    ///   with a hidden asset ID lacks an affirmation from one of its mediators (a leg with a
+    ///   revealed asset ID takes its mediators from the asset, so the chain checks that count), or
+    ///   if a leg has more mediators than the chain allows.
     #[wasm_bindgen(js_name = build)]
     pub fn build(&self) -> Result<InstantSettlementProof, JsValue> {
         let inner = self.inner.clone().build().map_err(builder_error)?;
@@ -1119,7 +1031,7 @@ impl InstantSettlementProofBuilder {
 }
 
 fn builder_error(e: polymesh_dart::Error) -> JsValue {
-    JsValue::from_str(&format!("Failed to build instant settlement proof: {}", e))
+    WasmError::invalid_input(format!("Failed to build instant settlement proof: {}", e)).into()
 }
 
 /// A settlement bundled with every leg's affirmations, for the `executeInstantSettlement`
@@ -1129,45 +1041,14 @@ pub struct InstantSettlementProof {
     pub(crate) inner: NativeInstantSettlementProof,
 }
 
+wasm_codec!(InstantSettlementProof, inner: NativeInstantSettlementProof, "instant settlement proof");
+
 #[wasm_bindgen]
 impl InstantSettlementProof {
-    /// Exports the proof as a SCALE-encoded byte array.
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Imports a proof from a SCALE-encoded byte array.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded instant settlement proof.
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<InstantSettlementProof, JsValue> {
-        let inner = NativeInstantSettlementProof::decode_all(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!("Failed to decode instant settlement proof: {}", e))
-        })?;
-        Ok(InstantSettlementProof { inner })
-    }
-
-    /// Exports the proof as a hex string without a "0x" prefix.
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Imports a proof from a hex string, with or without a "0x"/"0X" prefix.
-    ///
-    /// # Errors
-    /// * Throws an error if the string is not valid hex or not a valid proof.
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<InstantSettlementProof, JsValue> {
-        Self::from_bytes(&crate::hex_to_bytes(hex_str)?)
-    }
-
     /// Gets the settlement reference, as a "0x"-prefixed hex string.
     #[wasm_bindgen(js_name = settlementRef)]
     pub fn settlement_ref(&self) -> JsValue {
-        settlement_ref_to_jsvalue(&self.inner.settlement_ref())
+        settlement_ref_to_js(&self.inner.settlement_ref())
     }
 
     /// Gets the number of legs.
@@ -1177,48 +1058,26 @@ impl InstantSettlementProof {
     }
 }
 
-/// Parses an optional account public key from an `AccountPublicKey` object, a hex string, a
-/// `Uint8Array` or a Polkadot.js `Codec`. `null` and `undefined` give `None`.
-fn optional_account_public_key(
-    value: Option<JsValue>,
-) -> Result<Option<AccountPublicKey>, JsValue> {
-    let Some(value) = value.filter(|v| !v.is_null_or_undefined()) else {
-        return Ok(None);
-    };
-    // NOTE: An object with `toBytes()` must be an `AccountPublicKey` instance. Its prototype is
-    // compared with that of a fresh `AccountPublicKey`, since `EncryptionPublicKey` has the same
-    // encoded length.
-    if value.is_object() {
-        let to_bytes = js_sys::Reflect::get(&value, &JsValue::from_str("toBytes"))?;
-        if to_bytes.is_function() {
-            let not_account_public_key = || {
-                JsValue::from_str(
-                    "affirmationKey must be an AccountPublicKey, hex string or Uint8Array",
-                )
-            };
-            let bytes = js_sys::Function::from(to_bytes).call0(&value)?;
-            let bytes = js_sys::Uint8Array::new(&bytes).to_vec();
-            let key = AccountPublicKey::from_bytes(&bytes).map_err(|_| not_account_public_key())?;
-            let reference = JsValue::from(key);
-            let is_instance = js_sys::Object::is(
-                &js_sys::Object::get_prototype_of(&value),
-                &js_sys::Object::get_prototype_of(&reference),
-            );
-            return if is_instance {
-                Ok(Some(key))
-            } else {
-                Err(not_account_public_key())
-            };
-        }
-    }
-    AccountPublicKey::new(value).map(Some)
+/// Parses an optional `affirmationKey` with [`parse_account_public_key`]: an `AccountPublicKey`
+/// (not consumed), a hex string, a `Uint8Array`, an `ArrayBuffer` or a Polkadot.js `Codec`.
+/// `null` and `undefined` give `None`. B7: an `AccountPublicKeys` or an `EncryptionPublicKey`
+/// (the same encoded length) is `InvalidInput`.
+fn optional_account_public_key(value: Option<JsValue>) -> WasmResult<Option<AccountPublicKey>> {
+    value
+        .filter(|v| !v.is_null_or_undefined())
+        .map(|v| {
+            parse_account_public_key(&v)
+                .map(AccountPublicKey::from_native)
+                .map_err(|e| {
+                    WasmError::new(e.code, format!("Invalid affirmationKey: {}", e.message))
+                })
+        })
+        .transpose()
 }
 
-fn optional_balance(value: Option<JsValue>) -> Result<Option<Balance>, JsValue> {
-    match value.filter(|v| !v.is_null_or_undefined()) {
-        Some(value) => jsvalue_to_balance(&value).map(Some),
-        None => Ok(None),
-    }
+/// `null` and `undefined` give `None`.
+fn optional_balance(value: Option<BalanceLike>) -> WasmResult<Option<Balance>> {
+    value.map(|v| parse_balance(&v)).transpose()
 }
 
 #[cfg(test)]
@@ -1226,6 +1085,7 @@ mod tests {
     use super::*;
     use crate::MasterSeed;
     use rand::RngCore as _;
+    use wasm_bindgen::JsCast;
     use wasm_bindgen_test::*;
 
     fn new_keys() -> AccountKeys {
@@ -1233,7 +1093,7 @@ mod tests {
         rand::rngs::OsRng.fill_bytes(&mut seed);
         MasterSeed::from_bytes(seed.to_vec())
             .unwrap()
-            .derive_account_keys(0.0)
+            .derive_account_keys(JsValue::from(0))
             .unwrap()
     }
 
@@ -1269,7 +1129,7 @@ mod tests {
             &sender.public_keys(),
             &receiver.public_keys(),
             asset,
-            JsValue::from_f64(amount as f64),
+            JsValue::from_f64(amount as f64).unchecked_into(),
         )
         .unwrap();
         let inner = leg
@@ -1318,7 +1178,11 @@ mod tests {
         assert!(AssetState::new(7, JsValue::from_str(&hex), None).is_ok());
         let empty = AssetState::new(7, js_sys::Uint8Array::new_with_length(0).into(), None);
         assert_eq!(
-            empty.err().and_then(|e| e.as_string()).as_deref(),
+            empty
+                .err()
+                .and_then(|e| e.dyn_into::<js_sys::Error>().ok())
+                .map(|e| String::from(e.message()))
+                .as_deref(),
             Some("Asset keys bytes are empty")
         );
     }
@@ -1442,14 +1306,14 @@ mod tests {
             JsValue::from_str("abc"),
         ] {
             assert!(leg
-                .try_decrypt_as_mediator_or_auditor(&enc, None, None, Some(bad))
+                .try_decrypt_as_mediator_or_auditor(&enc, None, None, Some(bad.unchecked_into()))
                 .is_err());
         }
         let ok = leg.try_decrypt_as_mediator_or_auditor(
             &enc,
             None,
             None,
-            Some(js_sys::BigInt::from(1000u64).into()),
+            Some(JsValue::from(js_sys::BigInt::from(1000u64)).unchecked_into()),
         );
         assert_eq!(ok.unwrap().unwrap().amount, 100);
     }
@@ -1460,36 +1324,120 @@ mod tests {
         let leg = encrypted_leg(&mediator, 100);
         let enc = mediator.encryption_key_pair();
         let public_keys = mediator.public_keys();
+        let code = |err: JsValue| {
+            js_sys::Reflect::get(&err, &"code".into())
+                .unwrap()
+                .as_string()
+                .unwrap()
+        };
         for wrong in [
             JsValue::from(public_keys),
             JsValue::from(public_keys.encryption_public_key()),
         ] {
-            assert!(leg
+            let err = leg
                 .try_decrypt_as_mediator_or_auditor(&enc, None, Some(wrong), None)
-                .is_err());
+                .err()
+                .unwrap();
+            assert_eq!(code(err), "InvalidInput");
         }
         let legs = SettlementLegsEncrypted {
             inner: vec![leg.inner.clone()],
         };
-        assert!(legs
+        let err = legs
             .try_decrypt_as_mediator_or_auditor(&enc, Some(public_keys.into()), None)
-            .is_err());
+            .err()
+            .unwrap();
+        assert_eq!(code(err), "InvalidInput");
+        // An `AccountPublicKey` instance is accepted, and not consumed.
+        let key = JsValue::from(public_keys.account_public_key());
+        for _ in 0..2 {
+            assert!(leg
+                .try_decrypt_as_mediator_or_auditor(&enc, None, Some(key.clone()), None)
+                .is_ok());
+        }
         assert_eq!(decrypt_as_mediator(&leg, &mediator).role, "Mediator");
     }
 
+    /// A revoked `Proxy` (on which `Array.isArray` throws) is `InvalidInput`, and the identity
+    /// point `DecodeFailed`, each with the `Invalid affirmationKey:` prefix.
     #[wasm_bindgen_test]
-    fn balance_round_trips_above_max_safe_integer() {
-        let max_safe = js_sys::Number::MAX_SAFE_INTEGER as u64;
-        for balance in [0, 1000, max_safe] {
-            let value = crate::balance_to_jsvalue(balance);
-            assert_eq!(value.as_f64(), Some(balance as f64));
-            assert_eq!(crate::jsvalue_to_balance(&value).unwrap(), balance);
-        }
-        for balance in [max_safe + 1, 1 << 55, u64::MAX] {
-            let value = crate::balance_to_jsvalue(balance);
-            assert!(value.is_bigint());
-            assert_eq!(crate::jsvalue_to_balance(&value).unwrap(), balance);
-        }
+    fn affirmation_key_rejects_revoked_proxy_and_identity() {
+        let mediator = new_keys();
+        let leg = encrypted_leg(&mediator, 100);
+        let enc = mediator.encryption_key_pair();
+        let error = |err: JsValue| {
+            let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
+            let err: js_sys::Error = err.dyn_into().unwrap();
+            (code.as_string().unwrap(), String::from(err.message()))
+        };
+        let revoked = js_sys::Function::new_no_args(
+            "const r = Proxy.revocable({}, {}); r.revoke(); return r.proxy;",
+        )
+        .call0(&JsValue::NULL)
+        .unwrap();
+        let (code, message) = error(
+            leg.try_decrypt_as_mediator_or_auditor(&enc, None, Some(revoked.clone()), None)
+                .err()
+                .unwrap(),
+        );
+        assert_eq!(code, "InvalidInput");
+        assert!(message.starts_with("Invalid affirmationKey: "), "{message}");
+        let legs = SettlementLegsEncrypted {
+            inner: vec![leg.inner.clone()],
+        };
+        let err = legs
+            .try_decrypt_as_mediator_or_auditor(&enc, Some(revoked), None)
+            .err()
+            .unwrap();
+        assert_eq!(error(err).0, "InvalidInput");
+
+        let zero = JsValue::from(js_sys::Uint8Array::new_with_length(32));
+        let (code, message) = error(
+            leg.try_decrypt_as_mediator_or_auditor(&enc, None, Some(zero), None)
+                .err()
+                .unwrap(),
+        );
+        assert_eq!(code, "DecodeFailed");
+        assert_eq!(
+            message,
+            "Invalid affirmationKey: Failed to decode account public key: the identity point is \
+             not a valid key"
+        );
+        assert_eq!(decrypt_as_mediator(&leg, &mediator).role, "Mediator");
+    }
+
+    /// `getMemo` returns the memo's bytes; `getMemoText` returns them only if they are UTF-8.
+    #[wasm_bindgen_test]
+    fn memo_getters_return_bytes_and_text() {
+        use crate::test_support::{fixed_keys, TestLedger};
+        let mut ledger = TestLedger::new();
+        let asset = ledger.create_asset(&[], &[]);
+        let proof = |memo: &[u8]| {
+            let inner = NativeSettlementBuilder::<()>::new(memo)
+                .leg(NativeLegBuilder {
+                    sender: fixed_keys("sender").public_keys(),
+                    receiver: fixed_keys("receiver").public_keys(),
+                    asset: asset.clone(),
+                    amount: 1,
+                    config: NativeLegConfig::default(),
+                    public_enc_keys: vec![],
+                })
+                .encrypt_and_prove(&mut rand::rngs::OsRng, ledger.asset_tree())
+                .unwrap();
+            SettlementProof { inner }
+        };
+        let text = proof(b"0x12");
+        assert_eq!(text.get_memo(), b"0x12".to_vec());
+        assert_eq!(text.get_memo_text().as_deref(), Some("0x12"));
+        let binary = proof(&[0xff, 0x00]);
+        assert_eq!(binary.get_memo(), vec![0xff, 0x00]);
+        assert_eq!(binary.get_memo_text(), None);
+        // A memo with trailing bytes after the proof is rejected with `TrailingBytes`.
+        let mut padded = text.to_bytes();
+        padded.push(0);
+        let err = SettlementProof::from_bytes(&padded).err().unwrap();
+        let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
+        assert_eq!(code.as_string().as_deref(), Some("TrailingBytes"));
     }
 
     #[wasm_bindgen_test]

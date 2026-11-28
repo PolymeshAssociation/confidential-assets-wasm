@@ -32,6 +32,7 @@ test('covers exactly the bindings a wasm test or script calls', () => {
     'Gadget.reset', // the wasm test module of src/lib.rs
     'Widget.commitPendingState', // tests/wasm_widget.rs, which names Widget
     'makeWidget()', // tests/wasm_widget.rs, as make_widget
+    'ping()', // scripts/demo.mjs, as dart.ping
   ]);
 });
 
@@ -57,6 +58,17 @@ test('a member is covered only when accessed, not by a variable of the same name
   assert.ok(untested.includes('Gadget.sender'));
 });
 
+test('a free function is covered only by a call, not a loop variable or an object key', () => {
+  const { untested, covered } = check({ dts, root: fixtures, allow: [] });
+  assert.ok(untested.includes('version()'));
+  assert.ok(covered.has('ping()'));
+});
+
+test('a name after a Rust `..` range or a JS `...` spread is not a member access', () => {
+  const { untested } = check({ dts, root: fixtures, allow: [] });
+  assert.ok(untested.includes('Widget.end'));
+});
+
 test('#[cfg(test)] mod x; has no body', () => {
   const src = readFileSync(path.join(fixtures, 'src/lib.rs'), 'utf8');
   const items = testItems(stripRust(src));
@@ -70,7 +82,7 @@ test('#[cfg(test)] mod x; has no body', () => {
 test('the exact allow-list passes', () => {
   const r = run('allow.json');
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /11 exported bindings, 4 tested, 7 allow-listed/);
+  assert.match(r.stdout, /14 exported bindings, 5 tested, 9 allow-listed/);
 });
 
 test('stale allow-list entries fail', () => {

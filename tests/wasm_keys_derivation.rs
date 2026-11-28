@@ -5,7 +5,7 @@
 
 use polymesh_dart_wasm::*;
 use serde::{Deserialize, Serialize};
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::*;
 
 const VECTORS: &str = include_str!("vectors/derivation-v1.json");
@@ -44,8 +44,43 @@ struct Vector {
     secret_key_hex: String,
 }
 
+/// An `initialState` entry: the account asset state that registering account `account` of
+/// `mnemonic` (empty passphrase) for `assetId` as identity `did` creates, with nullifier counter
+/// `counter`. Checked by `keys::vectors` in the library's native tests.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InitialStateVector {
+    /// `"initialState"`.
+    kind: String,
+    mnemonic: String,
+    account: u32,
+    did: String,
+    asset_id: u32,
+    counter: u16,
+    /// `0x` + the SCALE encoding of the state's `AccountStateCommitment`.
+    commitment: String,
+    /// `0x` + the SCALE encoding of the state's `AccountStateNullifier`.
+    nullifier: String,
+}
+
+/// An entry of the file: the key entries (no `kind`) come first, then the `initialState` ones.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Entry {
+    InitialState(InitialStateVector),
+    Keys(Vector),
+}
+
+/// The key entries.
 fn vectors() -> Vec<Vector> {
-    serde_json::from_str(VECTORS).unwrap()
+    let entries: Vec<Entry> = serde_json::from_str(VECTORS).unwrap();
+    entries
+        .into_iter()
+        .filter_map(|e| match e {
+            Entry::Keys(v) => Some(v),
+            Entry::InitialState(_) => None,
+        })
+        .collect()
 }
 
 fn hex0x(bytes: Vec<u8>) -> String {
@@ -68,8 +103,10 @@ fn path_for(account: u32) -> String {
     DART_KEY_PATH_TEMPLATE.replace("{account}", &account.to_string())
 }
 
-/// Prints the vectors file. Native only (it prints to stdout); run it, then paste the output into
-/// `tests/vectors/derivation-v1.json`:
+/// Prints the vectors file: the key entries, then the `initialState` entries. Native only (it
+/// prints to stdout); run it, then paste the JSON it prints into
+/// `tests/vectors/derivation-v1.json`. The committed entries must never change; the library's
+/// `keys::vectors` tests check them.
 /// `cargo test --release --test wasm_keys_derivation generate_derivation_vectors -- --ignored --nocapture`
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
@@ -86,7 +123,8 @@ fn generate_derivation_vectors() {
     for (mnemonic, passphrase, accounts) in inputs {
         let master = from_mnemonic(mnemonic, passphrase);
         for &account in accounts {
-            let keys = master.derive_account_keys(account as f64).unwrap();
+            // The Rust-side `deriveAccountKeys`: a `JsValue` can't be made off wasm.
+            let keys = master.derive_account_keys_at(account).unwrap();
             let (account_public_key, encryption_public_key) = public_keys_hex(&keys);
             vectors.push(Vector {
                 mnemonic: mnemonic.to_string(),
@@ -100,11 +138,53 @@ fn generate_derivation_vectors() {
             });
         }
     }
+    // The initial account asset states of the first key entry's account: DART's
+    // `init_asset_state(assetId, counter, did)`, the state `registerAccountAssetProof` creates
+    // (with counter 0), for two assets, two counters and two identities.
+    let first = &vectors[0];
+    let native = polymesh_dart::MasterSeed::from_seed(&first.seed)
+        .unwrap()
+        .derive_account_keys(&first.path)
+        .unwrap();
+    {
+        use codec::Encode;
+        let public = native.public_keys();
+        assert_eq!(hex0x(public.acct.encode()), first.account_public_key);
+        assert_eq!(hex0x(public.enc.encode()), first.encryption_public_key);
+    }
+    let did_1 = [1u8; 32];
+    let did_2 = [2u8; 32];
+    let states = [
+        (did_1, 1, 0),
+        (did_1, 1, 1),
+        (did_1, u32::MAX, 0),
+        (did_1, u32::MAX, 1),
+        (did_2, 1, 0),
+    ];
+    let (mnemonic, account) = (first.mnemonic.clone(), first.account);
+    let mut entries: Vec<Entry> = vectors.into_iter().map(Entry::Keys).collect();
+    for (did, asset_id, counter) in states {
+        use codec::Encode;
+        let (state, _) = native.init_asset_state(asset_id, counter, &did).unwrap();
+        let commitment = state.current_state.commitment().unwrap().encode();
+        let nullifier = state.current_state.nullifier().unwrap().encode();
+        assert_eq!((commitment.len(), nullifier.len()), (32, 32));
+        entries.push(Entry::InitialState(InitialStateVector {
+            kind: "initialState".to_string(),
+            mnemonic: mnemonic.clone(),
+            account,
+            did: hex0x(did.to_vec()),
+            asset_id,
+            counter,
+            commitment: hex0x(commitment),
+            nullifier: hex0x(nullifier),
+        }));
+    }
     // The generators of section 2.3.
     let gens = polymesh_dart::dart_gens();
     eprintln!("sig_key_gen {}", spec::compressed(&gens.sig_key_gen()));
     eprintln!("enc_key_gen {}", spec::compressed(&gens.enc_key_gen()));
-    println!("{}", serde_json::to_string_pretty(&vectors).unwrap());
+    println!("{}", serde_json::to_string_pretty(&entries).unwrap());
 }
 
 #[wasm_bindgen_test]
@@ -123,7 +203,9 @@ fn mnemonic_vectors_match() {
         );
         assert_eq!(v.path, path_for(v.account));
         let master = from_mnemonic(&v.mnemonic, &v.passphrase);
-        let keys = master.derive_account_keys(v.account as f64).unwrap();
+        let keys = master
+            .derive_account_keys(JsValue::from(v.account as f64))
+            .unwrap();
         assert_eq!(
             public_keys_hex(&keys),
             (
@@ -155,7 +237,7 @@ fn mnemonic_vectors_match() {
         let from_seed = MasterSeed::from_bytes(seed).unwrap();
         assert_eq!(
             from_seed
-                .derive_account_keys(v.account as f64)
+                .derive_account_keys(JsValue::from(v.account as f64))
                 .unwrap()
                 .to_secret_key_hex(),
             v.secret_key_hex,
@@ -199,8 +281,9 @@ fn vector_seeds_follow_the_spec_bip39_construction() {
     assert_ne!(nfc, nfkd);
     // And `fromMnemonic` normalises it: the NFKD spelling gives the same keys.
     assert_eq!(
+        // (`deriveAccountKeys` through its Rust side, so the test also runs natively.)
         from_mnemonic(ABANDON_ABOUT, "cafe\u{301} fi")
-            .derive_account_keys(0.0)
+            .derive_account_keys_at(0)
             .unwrap()
             .to_secret_key_hex(),
         v.secret_key_hex
@@ -348,8 +431,16 @@ fn mnemonic_seed_matches_official_bip39_vectors() {
         let from_phrase = from_mnemonic(mnemonic, "TREZOR");
         for account in [0, 1, MAX_ACCOUNT] {
             assert_eq!(
-                public_keys_hex(&from_phrase.derive_account_keys(account as f64).unwrap()),
-                public_keys_hex(&from_bytes.derive_account_keys(account as f64).unwrap()),
+                public_keys_hex(
+                    &from_phrase
+                        .derive_account_keys(JsValue::from(account as f64))
+                        .unwrap()
+                ),
+                public_keys_hex(
+                    &from_bytes
+                        .derive_account_keys(JsValue::from(account as f64))
+                        .unwrap()
+                ),
             );
         }
     }
@@ -370,7 +461,7 @@ fn derivation_matches_native_dart_at_literal_path() {
     ] {
         let expected = native.derive_account_keys(path).unwrap().public_keys();
         let public = wrapped
-            .derive_account_keys(account as f64)
+            .derive_account_keys(JsValue::from(account as f64))
             .unwrap()
             .public_keys();
         assert_eq!(
@@ -388,22 +479,22 @@ fn derivation_matches_native_dart_at_literal_path() {
 fn mnemonic_and_passphrase_are_normalised() {
     let expected = public_keys_hex(
         &from_mnemonic(ABANDON_ABOUT, "caf\u{e9}")
-            .derive_account_keys(0.0)
+            .derive_account_keys(JsValue::from(0.0))
             .unwrap(),
     );
     // Extra and non-space whitespace in the phrase, and a decomposed passphrase.
     let messy = format!("  {}\n", ABANDON_ABOUT.replace(' ', " \t "));
     let keys = from_mnemonic(&messy, "cafe\u{301}")
-        .derive_account_keys(0.0)
+        .derive_account_keys(JsValue::from(0.0))
         .unwrap();
     assert_eq!(public_keys_hex(&keys), expected);
     // No passphrase is the empty passphrase.
     let none = MasterSeed::from_mnemonic(ABANDON_ABOUT.to_string(), None).unwrap();
     assert_eq!(
-        public_keys_hex(&none.derive_account_keys(0.0).unwrap()),
+        public_keys_hex(&none.derive_account_keys(JsValue::from(0.0)).unwrap()),
         public_keys_hex(
             &from_mnemonic(ABANDON_ABOUT, "")
-                .derive_account_keys(0.0)
+                .derive_account_keys(JsValue::from(0.0))
                 .unwrap()
         ),
     );
@@ -433,34 +524,47 @@ fn account_index_out_of_range_rejected() {
         f64::INFINITY,
         f64::NEG_INFINITY,
     ] {
-        assert!(seed.derive_account_keys(bad).is_err(), "account {}", bad);
+        assert!(
+            seed.derive_account_keys(JsValue::from(bad)).is_err(),
+            "account {}",
+            bad
+        );
     }
-    assert!(seed.derive_account_keys(MAX_ACCOUNT as f64).is_ok());
+    assert!(seed
+        .derive_account_keys(JsValue::from(MAX_ACCOUNT as f64))
+        .is_ok());
 }
 
 #[wasm_bindgen_test]
 fn same_mnemonic_different_accounts_differ() {
     let seed = from_mnemonic(ABANDON_ABOUT, "");
-    let a = public_keys_hex(&seed.derive_account_keys(0.0).unwrap());
-    let b = public_keys_hex(&seed.derive_account_keys(1.0).unwrap());
+    let a = public_keys_hex(&seed.derive_account_keys(JsValue::from(0.0)).unwrap());
+    let b = public_keys_hex(&seed.derive_account_keys(JsValue::from(1.0)).unwrap());
     assert_ne!(a.0, b.0);
     assert_ne!(a.1, b.1);
     // Deterministic for the same account.
-    assert_eq!(a, public_keys_hex(&seed.derive_account_keys(0.0).unwrap()));
+    assert_eq!(
+        a,
+        public_keys_hex(&seed.derive_account_keys(JsValue::from(0.0)).unwrap())
+    );
 }
 
 #[wasm_bindgen_test]
 fn generated_mnemonic_has_requested_length_and_valid_checksum() {
     for words in [12, 15, 18, 21, 24] {
-        let phrase = generate_mnemonic(Some(words)).unwrap();
+        let phrase = generate_mnemonic(JsValue::from(words)).unwrap();
         assert_eq!(phrase.split(' ').count(), words as usize);
         assert!(MasterSeed::from_mnemonic(phrase, None).is_ok());
     }
-    let default = generate_mnemonic(None).unwrap();
+    let default = generate_mnemonic(JsValue::UNDEFINED).unwrap();
     assert_eq!(default.split(' ').count(), 24);
-    assert_ne!(default, generate_mnemonic(None).unwrap());
+    assert_ne!(default, generate_mnemonic(JsValue::UNDEFINED).unwrap());
     for bad in [0, 11, 13, 25, 27] {
-        assert!(generate_mnemonic(Some(bad)).is_err(), "words {}", bad);
+        assert!(
+            generate_mnemonic(JsValue::from(bad)).is_err(),
+            "words {}",
+            bad
+        );
     }
 }
 
@@ -474,7 +578,7 @@ fn from_bytes_rejects_short_seed() {
 #[wasm_bindgen_test]
 fn secret_key_hex_round_trip() {
     let keys = from_mnemonic(ABANDON_ABOUT, "")
-        .derive_account_keys(0.0)
+        .derive_account_keys(JsValue::from(0.0))
         .unwrap();
     let hex = keys.to_secret_key_hex();
     assert!(hex.starts_with("0x"));
@@ -505,15 +609,16 @@ fn edited_secret_hex(hex: &str, edit: impl FnOnce(&mut Vec<u8>)) -> String {
 fn import_err(hex: String) -> String {
     AccountKeys::from_secret_key_hex(hex)
         .expect_err("must be rejected")
-        .as_string()
-        .unwrap()
+        .dyn_into::<js_sys::Error>()
+        .map(|e| String::from(e.message()))
+        .expect("errors are Error objects")
 }
 
 /// Section 3.2: an imported secret key must be consistent, whatever its source.
 #[wasm_bindgen_test]
 fn inconsistent_secret_key_hex_rejected() {
     let hex = from_mnemonic(ABANDON_ABOUT, "")
-        .derive_account_keys(0.0)
+        .derive_account_keys(JsValue::from(0.0))
         .unwrap()
         .to_secret_key_hex();
     const MISMATCH: &str = "Invalid secret key: the public keys don't match the secret keys";
@@ -535,7 +640,7 @@ fn inconsistent_secret_key_hex_rejected() {
     assert_eq!(import_err(swapped), MISMATCH);
     // Another account's public key.
     let other = from_mnemonic(ABANDON_ABOUT, "")
-        .derive_account_keys(1.0)
+        .derive_account_keys(JsValue::from(1.0))
         .unwrap()
         .to_secret_key_hex();
     let other = ::hex::decode(&other[2..]).unwrap();
@@ -573,9 +678,76 @@ fn lone_surrogate_passphrase_is_replacement_character() {
     let keys = |passphrase: String| {
         MasterSeed::from_mnemonic(ABANDON_ABOUT.to_string(), Some(passphrase))
             .unwrap()
-            .derive_account_keys(0.0)
+            .derive_account_keys(JsValue::from(0.0))
             .unwrap()
             .to_secret_key_hex()
     };
     assert_eq!(keys(converted), keys("\u{fffd}".to_string()));
+}
+
+/// The `code` of a thrown `DartWasmError`.
+fn thrown_code(err: JsValue) -> String {
+    js_sys::Reflect::get(&err, &JsValue::from_str("code"))
+        .unwrap()
+        .as_string()
+        .expect("code is a string")
+}
+
+/// `deriveAccountKeys(index)` and `generateMnemonic(words)` take a number and coerce nothing.
+/// wasm-bindgen's own conversion read `null` and `false` as 0, `24.7` as 24 and `2**32 + 24` as 24.
+#[wasm_bindgen_test]
+fn number_arguments_are_not_coerced() {
+    let seed = from_mnemonic(ABANDON_ABOUT, "");
+    for expr in [
+        "null",
+        "undefined",
+        "false",
+        "true",
+        "[]",
+        "[0]",
+        "\"0\"",
+        "0n",
+        "({})",
+        "24.7",
+        "-1",
+        "2**31",
+        "2**32",
+    ] {
+        let err = seed
+            .derive_account_keys(js_sys::eval(expr).unwrap())
+            .err()
+            .unwrap_or_else(|| panic!("deriveAccountKeys({}) must be rejected", expr));
+        assert_eq!(
+            thrown_code(err),
+            "InvalidInput",
+            "deriveAccountKeys({})",
+            expr
+        );
+    }
+    assert!(seed
+        .derive_account_keys(js_sys::eval("2**31 - 1").unwrap())
+        .is_ok());
+
+    for expr in [
+        "null",
+        "false",
+        "true",
+        "[]",
+        "[24]",
+        "\"24\"",
+        "24n",
+        "24.7",
+        "-24",
+        "2**32 + 24",
+    ] {
+        let err = generate_mnemonic(js_sys::eval(expr).unwrap())
+            .err()
+            .unwrap_or_else(|| panic!("generateMnemonic({}) must be rejected", expr));
+        assert_eq!(
+            thrown_code(err),
+            "InvalidInput",
+            "generateMnemonic({})",
+            expr
+        );
+    }
 }

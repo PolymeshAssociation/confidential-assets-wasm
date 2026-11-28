@@ -6,6 +6,7 @@
 use base64::Engine as _;
 use polymesh_dart_wasm::*;
 use serde_json::{json, Value};
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::*;
 
 /// A key file written by polkadot.js 13.5.9 `jsonEncrypt`, from
@@ -25,7 +26,7 @@ const PUBLIC_KEY_MISMATCH: &str = "Key file public keys don't match its encrypte
 fn keys(account: u32) -> AccountKeys {
     MasterSeed::from_mnemonic(ABANDON_ABOUT.to_string(), None)
         .unwrap()
-        .derive_account_keys(account as f64)
+        .derive_account_keys(JsValue::from(account as f64))
         .unwrap()
 }
 
@@ -47,8 +48,9 @@ fn decrypt_err(json: &str, password: &str) -> String {
     decrypt_key_file(json.to_string(), password.to_string())
         .err()
         .expect("the key file must be rejected")
-        .as_string()
-        .expect("errors are strings")
+        .dyn_into::<js_sys::Error>()
+        .map(|e| String::from(e.message()))
+        .expect("errors are Error objects")
 }
 
 fn b64() -> base64::engine::GeneralPurpose {
@@ -453,8 +455,9 @@ fn writer_validates_its_inputs() {
             path.map(str::to_string),
         )
         .expect_err("must be refused")
-        .as_string()
-        .unwrap()
+        .dyn_into::<js_sys::Error>()
+        .map(|e| String::from(e.message()))
+        .expect("errors are Error objects")
     };
     assert!(err("", None).contains("password"));
     for bad in [

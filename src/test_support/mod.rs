@@ -14,9 +14,6 @@
 //! it. So a path taken afterwards is against a root the verifier can find, and the roots of earlier
 //! blocks are never overwritten: proofs built against them keep verifying.
 
-// The harness is shared by the native tests of later modules; not every helper is used yet.
-#![allow(dead_code)]
-
 use std::collections::BTreeMap;
 
 use polymesh_dart::{
@@ -38,6 +35,9 @@ use polymesh_dart::{
 use sha2::{Digest, Sha256};
 
 use crate::{NativeAccountLeafPathAndRoot, NativeAssetLeafPathAndRoot};
+
+#[cfg(test)]
+mod fixtures;
 
 /// The identity (DID bytes) that `Holder::register` and `mint` build proofs with.
 pub(crate) const DID: [u8; 32] = [7u8; 32];
@@ -278,7 +278,15 @@ impl Holder {
         label: &str,
         asset: &NativeAssetState,
     ) -> Holder {
-        let keys = fixed_keys(label);
+        Holder::register_keys(ledger, fixed_keys(label), asset)
+    }
+
+    /// [`Holder::register`] with the given keys.
+    pub(crate) fn register_keys(
+        ledger: &mut TestLedger,
+        keys: NativeAccountKeys,
+        asset: &NativeAssetState,
+    ) -> Holder {
         let (proof, state) = NativeAccountAssetRegistrationProof::new(
             &mut rand::rngs::OsRng,
             &keys,

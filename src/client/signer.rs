@@ -1,3 +1,4 @@
+use crate::WasmError;
 use bounded_collections::{BoundedBTreeMap, BoundedBTreeSet, TryCollect};
 
 use polymesh_api::{
@@ -19,11 +20,11 @@ use polymesh_dart::{
 };
 use wasm_bindgen::prelude::*;
 
-use crate::{
-    asset::AssetState, identity_id_to_jsvalue, jsvalue_to_bytes, jsvalue_to_identity_id,
-    settlement_ref_to_jsvalue, AccountPublicKeys, MediatorAffirmationProof,
+use crate::convert::{
+    block_hash_to_js, did_to_js, parse_asset_data, parse_did, settlement_ref_to_js,
 };
-use crate::{block_hash_to_jsvalue, error::Error};
+use crate::error::Error;
+use crate::{asset::AssetState, AccountPublicKeys, DidLike, MediatorAffirmationProof, TextOrBytes};
 use crate::{
     keys::{AccountRegistrationProof, EncryptionPublicKey},
     AccountAssetRegistrationProof, InstantSettlementProof, ReceiverAffirmationProof,
@@ -254,7 +255,7 @@ impl PolymeshSigner {
             .identity()
             .key_records(account_id)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to query identity: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to query identity: {}", e)))?;
 
         match key_records {
             Some(KeyRecord::PrimaryKey(did) | KeyRecord::SecondaryKey(did)) => Ok(Some(did)),
@@ -335,7 +336,7 @@ impl PolymeshSigner {
     pub async fn identity(&self) -> Result<JsValue, JsValue> {
         let did = self.get_did().await?;
         match did {
-            Some(did) => Ok(identity_id_to_jsvalue(&did)),
+            Some(did) => Ok(did_to_js(&did)),
             _ => Ok(JsValue::NULL),
         }
     }
@@ -363,14 +364,15 @@ impl PolymeshSigner {
     #[wasm_bindgen(js_name = addConfidentialRoleClaims)]
     pub async fn add_confidential_role_claims(
         &mut self,
-        did: JsValue,
+        did: DidLike,
         roles: Vec<String>,
     ) -> Result<(), JsValue> {
-        let did = jsvalue_to_identity_id(&did)?;
+        let did = parse_did(&did)?;
         let scopes = role_claim_scopes(&roles)?;
         self.add_custom_kyc_claims(did, scopes)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to add role claims: {}", e)))
+            .map_err(|e| WasmError::chain(format!("Failed to add role claims: {}", e)))?;
+        Ok(())
     }
 
     /// Register DART account keys and link them to this signer's Polymesh identity.
@@ -407,29 +409,29 @@ impl PolymeshSigner {
                 self.api
                     .call()
                     .confidential_assets()
-                    .register_accounts(scale_convert(&proof.inner))
+                    .register_accounts(scale_convert(&proof.inner)?)
                     .map_err(|e| {
-                        JsValue::from_str(&format!("Failed to create register account call: {}", e))
+                        WasmError::chain(format!("Failed to create register account call: {}", e))
                     })?,
             )
             .await
             .map_err(|e| {
-                JsValue::from_str(&format!("Failed to submit register account call: {}", e))
+                WasmError::chain(format!("Failed to submit register account call: {}", e))
             })?;
 
         // Check if the transaction was successful
         res.ok()
             .await
-            .map_err(|e| JsValue::from_str(&format!("Register account call failed: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Register account call failed: {}", e)))?;
 
         // Get the block hash.
         let hash = res.wait_in_block().await.map_err(|e| {
-            JsValue::from_str(&format!(
+            WasmError::chain(format!(
                 "Failed to wait for register account call to be included: {}",
                 e
             ))
         })?;
-        Ok(block_hash_to_jsvalue(hash))
+        Ok(block_hash_to_js(hash))
     }
 
     /// Create a new confidential asset on-chain.
@@ -446,10 +448,13 @@ impl PolymeshSigner {
     ///   privileges in the asset system. Pass an empty array if no mediators are needed.
     /// * `auditors` - Array of `EncryptionPublicKey` objects for auditors. Auditors can decrypt
     ///   and verify all transactions for this asset. Pass an empty array if no auditors are needed.
-    /// * `data` - Asset metadata/descriptor. Accepts:
-    ///   - String (ASCII text)
-    ///   - Hex string with "0x" prefix (e.g., `"0x1234..."`)
-    ///   - `Uint8Array` (raw bytes)
+    /// * `data` - Asset metadata/descriptor, stored on chain as bytes. Accepts:
+    ///   - A string starting with `0x` or `0X`: hex-decoded (e.g., `"0x1234"` is the two bytes `12 34`).
+    ///     Only one prefix is stripped, so `"0x0x12"` throws.
+    ///   - Any other string: its UTF-8 bytes. Unprefixed hex is text, so `"cafe"` is the four
+    ///     bytes `63 61 66 65`, not `ca fe`.
+    ///   - A `Uint8Array`: the raw bytes.
+    ///   Invalid hex after a `0x`/`0X` prefix, numbers, arrays and other values throw `InvalidInput`.
     ///
     /// # Returns
     /// A `CreateAssetResult` containing:
@@ -473,7 +478,8 @@ impl PolymeshSigner {
     /// const auditorKey = new EncryptionPublicKey("0x5678...");
     /// const mediators = []; // No mediators
     /// const auditors = [auditorKey]; // Auditor key
-    /// const result = await issuer.createAsset(mediators, auditors, "My Confidential Asset");
+    /// const data = new TextEncoder().encode("My Confidential Asset"); // or "0x..." hex
+    /// const result = await issuer.createAsset("My Asset", "MYA", 6, mediators, auditors, data);
     ///
     /// const assetId = result.assetId();
     /// const assetState = result.assetState();
@@ -488,31 +494,31 @@ impl PolymeshSigner {
         decimals: u8,
         mediators: Vec<AccountPublicKeys>,
         auditors: Vec<EncryptionPublicKey>,
-        data: JsValue,
+        data: TextOrBytes,
     ) -> Result<CreateAssetResult, JsValue> {
         let mediators: BoundedBTreeMap<_, _, _> = mediators
             .into_iter()
             .map(|k| (k.account.inner, k.encryption.inner))
             .try_collect()
-            .map_err(|e| JsValue::from_str(&format!("Too many asset mediators: {}", e)))?;
+            .map_err(|e| WasmError::invalid_input(format!("Too many asset mediators: {}", e)))?;
         let auditors: BoundedBTreeSet<_, _> =
             auditors
                 .into_iter()
                 .map(|k| k.inner)
                 .try_collect()
-                .map_err(|e| JsValue::from_str(&format!("Too many asset auditors: {}", e)))?;
+                .map_err(|e| WasmError::invalid_input(format!("Too many asset auditors: {}", e)))?;
 
         // Return the Create Asset result.
         let asset_keys =
             NativeAssetKeys::new_bounded::<()>(&mediators, &auditors).map_err(|e| {
-                JsValue::from_str(&format!(
+                WasmError::chain(format!(
                     "Failed to create AssetState from event data: {}",
                     e
                 ))
             })?;
 
-        // Convert `data` from a JS string or byte array.
-        let data = jsvalue_to_bytes(&data)?;
+        // `data` is a `Uint8Array`, a `0x` hex string, or any other string as UTF-8.
+        let data = parse_asset_data(&data)?;
 
         let mut res = self
             .submit_and_watch(
@@ -520,43 +526,39 @@ impl PolymeshSigner {
                     .call()
                     .confidential_assets()
                     .create_asset(
-                        scale_convert(&name),
-                        scale_convert(&symbol),
+                        scale_convert(&name)?,
+                        scale_convert(&symbol)?,
                         decimals,
-                        scale_convert(&mediators),
-                        scale_convert(&auditors),
+                        scale_convert(&mediators)?,
+                        scale_convert(&auditors)?,
                         data,
                     )
                     .map_err(|e| {
-                        JsValue::from_str(&format!("Failed to create create asset call: {}", e))
+                        WasmError::chain(format!("Failed to create create asset call: {}", e))
                     })?,
             )
             .await
-            .map_err(|e| {
-                JsValue::from_str(&format!("Failed to submit create asset call: {}", e))
-            })?;
+            .map_err(|e| WasmError::chain(format!("Failed to submit create asset call: {}", e)))?;
 
         // Check if the transaction was successful
         res.ok()
             .await
-            .map_err(|e| JsValue::from_str(&format!("Create asset call failed: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Create asset call failed: {}", e)))?;
 
         // Get the block hash.
         let block_hash = res
             .wait_in_block()
             .await
-            .map_err(|e| {
-                JsValue::from_str(&format!("Failed to finalize create asset call: {}", e))
-            })?
+            .map_err(|e| WasmError::chain(format!("Failed to finalize create asset call: {}", e)))?
             .ok_or_else(|| {
-                JsValue::from_str("Create asset transaction finalized without success")
+                WasmError::chain("Create asset transaction finalized without success")
             })?;
 
         // Process events to find the AssetCreated event.
         let events = res
             .events()
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to fetch events: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to fetch events: {}", e)))?;
         if let Some(events) = events {
             for event in &events.0 {
                 if let RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::AssetCreated {
@@ -579,9 +581,10 @@ impl PolymeshSigner {
         }
 
         // Transactino must have failed if we reach here.
-        Err(JsValue::from_str(
-            "Create asset transaction finalized without AssetCreated event",
-        ))
+        Err(
+            WasmError::chain("Create asset transaction finalized without AssetCreated event")
+                .into(),
+        )
     }
 
     /// Register an account with a confidential asset.
@@ -613,9 +616,9 @@ impl PolymeshSigner {
     /// const results = await issuer.registerAccountAsset(proof);
     /// console.log('Account registered at leaf index:', results.leafIndex());
     ///
-    /// // Track the state locally
+    /// // Track the state locally. A registration has no pending state, so set the leaf index.
     /// const accountState = registration.getAccountAssetState();
-    /// accountState.commitPendingState(results.leafIndex());
+    /// accountState.setLeafIndex(results.leafIndex());
     /// ```
     #[wasm_bindgen(js_name = registerAccountAsset)]
     pub async fn register_account_asset(
@@ -624,9 +627,9 @@ impl PolymeshSigner {
     ) -> Result<AccountStateResult, JsValue> {
         // Wrap the proof in a batched proof.
         let proof = BatchedAccountAssetRegistrationProof::<()> {
-            proofs: vec![proof.inner.clone()]
-                .try_into()
-                .map_err(|_| JsValue::from_str("Too many account asset registration proofs"))?,
+            proofs: vec![proof.inner.clone()].try_into().map_err(|_| {
+                WasmError::invalid_input("Too many account asset registration proofs")
+            })?,
         };
 
         let res = self
@@ -634,9 +637,9 @@ impl PolymeshSigner {
                 self.api
                     .call()
                     .confidential_assets()
-                    .register_account_assets(scale_convert(&proof))
+                    .register_account_assets(scale_convert(&proof)?)
                     .map_err(|e| {
-                        JsValue::from_str(&format!(
+                        WasmError::chain(format!(
                             "Failed to create register account asset call: {}",
                             e
                         ))
@@ -644,18 +647,21 @@ impl PolymeshSigner {
             )
             .await
             .map_err(|e| {
-                JsValue::from_str(&format!(
+                WasmError::chain(format!(
                     "Failed to submit register account asset call: {}",
                     e
                 ))
             })?;
 
-        AccountStateResult::from_tx(res).await.map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to process register account asset transaction: {}",
-                e
-            ))
-        })
+        AccountStateResult::from_tx(res)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!(
+                    "Failed to process register account asset transaction: {}",
+                    e
+                ))
+            })
+            .map_err(JsValue::from)
     }
 
     /// Mint confidential asset tokens to an account.
@@ -707,17 +713,20 @@ impl PolymeshSigner {
                 self.api
                     .call()
                     .confidential_assets()
-                    .mint_asset(scale_convert(&proof.inner))
+                    .mint_asset(scale_convert(&proof.inner)?)
                     .map_err(|e| {
-                        JsValue::from_str(&format!("Failed to create mint asset call: {}", e))
+                        WasmError::chain(format!("Failed to create mint asset call: {}", e))
                     })?,
             )
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to submit mint asset call: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to submit mint asset call: {}", e)))?;
 
-        AccountStateResult::from_tx(res).await.map_err(|e| {
-            JsValue::from_str(&format!("Failed to process mint asset transaction: {}", e))
-        })
+        AccountStateResult::from_tx(res)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!("Failed to process mint asset transaction: {}", e))
+            })
+            .map_err(JsValue::from)
     }
 
     /// Create a settlement from a settlement proof.
@@ -770,20 +779,23 @@ impl PolymeshSigner {
                 self.api
                     .call()
                     .confidential_assets()
-                    .create_settlement(scale_convert(&proof.inner))
+                    .create_settlement(scale_convert(&proof.inner)?)
                     .map_err(|e| {
-                        JsValue::from_str(&format!("Failed to create settlement call: {}", e))
+                        WasmError::chain(format!("Failed to create settlement call: {}", e))
                     })?,
             )
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to submit settlement call: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to submit settlement call: {}", e)))?;
 
-        CreateSettlementResult::from_tx(res).await.map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to process create settlement transaction: {}",
-                e
-            ))
-        })
+        CreateSettlementResult::from_tx(res)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!(
+                    "Failed to process create settlement transaction: {}",
+                    e
+                ))
+            })
+            .map_err(JsValue::from)
     }
 
     /// Creates and settles a settlement in one transaction.
@@ -815,25 +827,25 @@ impl PolymeshSigner {
                 self.api
                     .call()
                     .confidential_assets()
-                    .execute_instant_settlement(scale_convert(&proof.inner))
+                    .execute_instant_settlement(scale_convert(&proof.inner)?)
                     .map_err(|e| {
-                        JsValue::from_str(&format!(
-                            "Failed to create instant settlement call: {}",
-                            e
-                        ))
+                        WasmError::chain(format!("Failed to create instant settlement call: {}", e))
                     })?,
             )
             .await
             .map_err(|e| {
-                JsValue::from_str(&format!("Failed to submit instant settlement call: {}", e))
+                WasmError::chain(format!("Failed to submit instant settlement call: {}", e))
             })?;
 
-        InstantSettlementResult::from_tx(res).await.map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to process instant settlement transaction: {}",
-                e
-            ))
-        })
+        InstantSettlementResult::from_tx(res)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!(
+                    "Failed to process instant settlement transaction: {}",
+                    e
+                ))
+            })
+            .map_err(JsValue::from)
     }
 
     /// Sender affirmation of a settlement leg.
@@ -892,25 +904,25 @@ impl PolymeshSigner {
                 self.api
                     .call()
                     .confidential_assets()
-                    .sender_affirmation(scale_convert(&proof.inner))
+                    .sender_affirmation(scale_convert(&proof.inner)?)
                     .map_err(|e| {
-                        JsValue::from_str(&format!(
-                            "Failed to create sender affirmation call: {}",
-                            e
-                        ))
+                        WasmError::chain(format!("Failed to create sender affirmation call: {}", e))
                     })?,
             )
             .await
             .map_err(|e| {
-                JsValue::from_str(&format!("Failed to submit sender affirmation call: {}", e))
+                WasmError::chain(format!("Failed to submit sender affirmation call: {}", e))
             })?;
 
-        AccountStateResult::from_tx(res).await.map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to process sender affirmation transaction: {}",
-                e
-            ))
-        })
+        AccountStateResult::from_tx(res)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!(
+                    "Failed to process sender affirmation transaction: {}",
+                    e
+                ))
+            })
+            .map_err(JsValue::from)
     }
 
     /// Sender counter update.
@@ -960,9 +972,9 @@ impl PolymeshSigner {
                 self.api
                     .call()
                     .confidential_assets()
-                    .sender_update_counter(scale_convert(&proof.inner))
+                    .sender_update_counter(scale_convert(&proof.inner)?)
                     .map_err(|e| {
-                        JsValue::from_str(&format!(
+                        WasmError::chain(format!(
                             "Failed to create sender update counter call: {}",
                             e
                         ))
@@ -970,18 +982,21 @@ impl PolymeshSigner {
             )
             .await
             .map_err(|e| {
-                JsValue::from_str(&format!(
+                WasmError::chain(format!(
                     "Failed to submit sender update counter call: {}",
                     e
                 ))
             })?;
 
-        AccountStateResult::from_tx(res).await.map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to process sender affirmation transaction: {}",
-                e
-            ))
-        })
+        AccountStateResult::from_tx(res)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!(
+                    "Failed to process sender affirmation transaction: {}",
+                    e
+                ))
+            })
+            .map_err(JsValue::from)
     }
 
     /// Sender revert/cancellation of a settlement leg.
@@ -1031,22 +1046,23 @@ impl PolymeshSigner {
                 self.api
                     .call()
                     .confidential_assets()
-                    .sender_revert_affirmation(scale_convert(&proof.inner))
+                    .sender_revert_affirmation(scale_convert(&proof.inner)?)
                     .map_err(|e| {
-                        JsValue::from_str(&format!("Failed to create sender revert call: {}", e))
+                        WasmError::chain(format!("Failed to create sender revert call: {}", e))
                     })?,
             )
             .await
-            .map_err(|e| {
-                JsValue::from_str(&format!("Failed to submit sender revert call: {}", e))
-            })?;
+            .map_err(|e| WasmError::chain(format!("Failed to submit sender revert call: {}", e)))?;
 
-        AccountStateResult::from_tx(res).await.map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to process sender affirmation transaction: {}",
-                e
-            ))
-        })
+        AccountStateResult::from_tx(res)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!(
+                    "Failed to process sender affirmation transaction: {}",
+                    e
+                ))
+            })
+            .map_err(JsValue::from)
     }
 
     /// Receiver affirmation of a settlement leg.
@@ -1105,9 +1121,9 @@ impl PolymeshSigner {
                 self.api
                     .call()
                     .confidential_assets()
-                    .receiver_affirmation(scale_convert(&proof.inner))
+                    .receiver_affirmation(scale_convert(&proof.inner)?)
                     .map_err(|e| {
-                        JsValue::from_str(&format!(
+                        WasmError::chain(format!(
                             "Failed to create receiver affirmation call: {}",
                             e
                         ))
@@ -1115,18 +1131,18 @@ impl PolymeshSigner {
             )
             .await
             .map_err(|e| {
-                JsValue::from_str(&format!(
-                    "Failed to submit receiver affirmation call: {}",
-                    e
-                ))
+                WasmError::chain(format!("Failed to submit receiver affirmation call: {}", e))
             })?;
 
-        AccountStateResult::from_tx(res).await.map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to process receiver affirmation transaction: {}",
-                e
-            ))
-        })
+        AccountStateResult::from_tx(res)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!(
+                    "Failed to process receiver affirmation transaction: {}",
+                    e
+                ))
+            })
+            .map_err(JsValue::from)
     }
 
     /// Receiver claim of a settlement leg.
@@ -1188,22 +1204,25 @@ impl PolymeshSigner {
                 self.api
                     .call()
                     .confidential_assets()
-                    .receiver_claim(scale_convert(&proof.inner))
+                    .receiver_claim(scale_convert(&proof.inner)?)
                     .map_err(|e| {
-                        JsValue::from_str(&format!("Failed to create receiver claim call: {}", e))
+                        WasmError::chain(format!("Failed to create receiver claim call: {}", e))
                     })?,
             )
             .await
             .map_err(|e| {
-                JsValue::from_str(&format!("Failed to submit receiver claim call: {}", e))
+                WasmError::chain(format!("Failed to submit receiver claim call: {}", e))
             })?;
 
-        AccountStateResult::from_tx(res).await.map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to process receiver claim transaction: {}",
-                e
-            ))
-        })
+        AccountStateResult::from_tx(res)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!(
+                    "Failed to process receiver claim transaction: {}",
+                    e
+                ))
+            })
+            .map_err(JsValue::from)
     }
 
     /// Mediator affirmation of a settlement leg.
@@ -1252,9 +1271,9 @@ impl PolymeshSigner {
                 self.api
                     .call()
                     .confidential_assets()
-                    .mediator_affirmation(scale_convert(&proof.inner))
+                    .mediator_affirmation(scale_convert(&proof.inner)?)
                     .map_err(|e| {
-                        JsValue::from_str(&format!(
+                        WasmError::chain(format!(
                             "Failed to create mediator affirmation call: {}",
                             e
                         ))
@@ -1262,25 +1281,22 @@ impl PolymeshSigner {
             )
             .await
             .map_err(|e| {
-                JsValue::from_str(&format!(
-                    "Failed to submit mediator affirmation call: {}",
-                    e
-                ))
+                WasmError::chain(format!("Failed to submit mediator affirmation call: {}", e))
             })?;
 
         // Check if the transaction was successful
         res.ok()
             .await
-            .map_err(|e| JsValue::from_str(&format!("Mediator affirmation call failed: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Mediator affirmation call failed: {}", e)))?;
 
         // Get the block hash.
         let hash = res.wait_in_block().await.map_err(|e| {
-            JsValue::from_str(&format!(
+            WasmError::chain(format!(
                 "Failed to wait for mediator affirmation call to be included: {}",
                 e
             ))
         })?;
-        Ok(block_hash_to_jsvalue(hash))
+        Ok(block_hash_to_js(hash))
     }
 }
 
@@ -1329,7 +1345,7 @@ impl CreateSettlementResult {
                     },
                 ) = &event.event
                 {
-                    settlement_ref = Some(scale_convert(s_ref));
+                    settlement_ref = Some(scale_convert(s_ref)?);
                 }
             }
         }
@@ -1355,7 +1371,7 @@ impl CreateSettlementResult {
     /// ```
     #[wasm_bindgen(js_name = blockHash)]
     pub fn block_hash(&self) -> JsValue {
-        block_hash_to_jsvalue(Some(self.block_hash))
+        block_hash_to_js(Some(self.block_hash))
     }
 
     /// Get the settlement reference, if available.
@@ -1377,7 +1393,7 @@ impl CreateSettlementResult {
     #[wasm_bindgen(js_name = settlementRef)]
     pub fn settlement_ref(&self) -> JsValue {
         match &self.settlement_ref {
-            Some(s_ref) => JsValue::from(settlement_ref_to_jsvalue(s_ref)),
+            Some(s_ref) => settlement_ref_to_js(s_ref),
             None => JsValue::NULL,
         }
     }
@@ -1412,7 +1428,7 @@ impl InstantSettlementResult {
                             settlement_ref: s_ref,
                             ..
                         },
-                    ) => settlement_ref = Some(scale_convert(s_ref)),
+                    ) => settlement_ref = Some(scale_convert(s_ref)?),
                     RuntimeEvent::ConfidentialAssets(
                         ConfidentialAssetsEvent::AccountStateLeafInserted { leaf_index, .. },
                     ) => leaf_indices.push(*leaf_index),
@@ -1430,10 +1446,11 @@ impl InstantSettlementResult {
 
     fn leaf_index(&self, position: usize) -> Result<u64, JsValue> {
         self.leaf_indices.get(position).copied().ok_or_else(|| {
-            JsValue::from_str(&format!(
+            WasmError::invalid_input(format!(
                 "Instant settlement inserted only {} account leaves",
                 self.leaf_indices.len()
             ))
+            .into()
         })
     }
 }
@@ -1443,14 +1460,14 @@ impl InstantSettlementResult {
     /// Gets the block hash where the settlement executed.
     #[wasm_bindgen(js_name = blockHash)]
     pub fn block_hash(&self) -> JsValue {
-        block_hash_to_jsvalue(Some(self.block_hash))
+        block_hash_to_js(Some(self.block_hash))
     }
 
     /// Gets the settlement reference, or `null` if the event was not found.
     #[wasm_bindgen(js_name = settlementRef)]
     pub fn settlement_ref(&self) -> JsValue {
         match &self.settlement_ref {
-            Some(s_ref) => settlement_ref_to_jsvalue(s_ref),
+            Some(s_ref) => settlement_ref_to_js(s_ref),
             None => JsValue::NULL,
         }
     }
@@ -1548,7 +1565,7 @@ impl CreateAssetResult {
     /// ```
     #[wasm_bindgen(js_name = blockHash)]
     pub fn block_hash(&self) -> JsValue {
-        block_hash_to_jsvalue(Some(self.block_hash))
+        block_hash_to_js(Some(self.block_hash))
     }
 }
 
@@ -1560,8 +1577,9 @@ impl CreateAssetResult {
 ///
 /// # Usage
 /// After a successful account state transaction, use the `leafIndex()` to update your local
-/// `AccountAssetState` by calling `commitPendingState(leafIndex)`. This ensures your local state
-/// stays synchronized with the on-chain state.
+/// `AccountAssetState`: `setLeafIndex(leafIndex)` after a registration,
+/// `commitPendingState(leafIndex)` after the other transactions. This keeps your local state
+/// synchronized with the on-chain state.
 ///
 /// # Example
 /// ```javascript
@@ -1631,14 +1649,15 @@ impl AccountStateResult {
     /// ```
     #[wasm_bindgen(js_name = blockHash)]
     pub fn block_hash(&self) -> JsValue {
-        block_hash_to_jsvalue(Some(self.block_hash))
+        block_hash_to_js(Some(self.block_hash))
     }
 
     /// Get the leaf index of the account state in the account curve tree.
     ///
-    /// After a successful transaction, use this value to update your local `AccountAssetState`
-    /// by calling `accountState.commitPendingState(leafIndex)`. This keeps your local state
-    /// synchronized with the on-chain account tree.
+    /// After a successful transaction, use this value to update your local `AccountAssetState`:
+    /// `accountState.setLeafIndex(leafIndex)` after a registration (which leaves no pending
+    /// state), `accountState.commitPendingState(leafIndex)` after the other transactions. This
+    /// keeps your local state synchronized with the on-chain account tree.
     ///
     /// # Returns
     /// The leaf index as a `u64`.
@@ -1648,9 +1667,13 @@ impl AccountStateResult {
     /// const results = await signer.registerAccountAsset(proof);
     /// const leafIndex = results.leafIndex();
     ///
-    /// // Update local state
-    /// accountState.commitPendingState(leafIndex);
+    /// // A registration leaves no pending state: set the leaf index, don't commit
+    /// accountState.setLeafIndex(leafIndex);
     /// console.log('Account is now at leaf index:', leafIndex);
+    ///
+    /// // After a mint, affirmation, claim, etc.: commit the pending state
+    /// const minted = await signer.mintAsset(mintingProof);
+    /// accountState.commitPendingState(minted.leafIndex());
     /// ```
     #[wasm_bindgen(js_name = leafIndex)]
     pub fn leaf_index(&self) -> u64 {
@@ -1661,15 +1684,13 @@ impl AccountStateResult {
 /// Map role names to the custom scopes of their default DART claims.
 pub(crate) fn role_claim_scopes(roles: &[String]) -> Result<Vec<Vec<u8>>, JsValue> {
     if roles.is_empty() {
-        return Err(JsValue::from_str("No confidential roles given"));
+        return Err(WasmError::invalid_input("No confidential roles given").into());
     }
     roles
         .iter()
         .map(|role| match role.as_str() {
             "AssetCreator" | "Auditor" | "Mediator" => Ok(format!("DART:{role}").into_bytes()),
-            _ => Err(JsValue::from_str(&format!(
-                "Unknown confidential role: {role}"
-            ))),
+            _ => Err(WasmError::invalid_input(format!("Unknown confidential role: {role}")).into()),
         })
         .collect()
 }

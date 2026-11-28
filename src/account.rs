@@ -1,4 +1,5 @@
-use codec::{Decode, Encode};
+use crate::{WasmError, WasmResult};
+use codec::Encode;
 use polymesh_dart::{
     AccountAssetRegistrationProof as NativeAccountAssetRegistrationProof,
     AccountAssetState as NativeAccountAssetState, AccountState as NativeAccountState,
@@ -11,15 +12,22 @@ use polymesh_dart::{
     SenderCounterUpdateProof as NativeSenderCounterUpdateProof,
     SenderRevertAffirmationProof as NativeSenderRevertAffirmationProof,
 };
-use polymesh_dart::{AssetId, LegRole};
+use polymesh_dart::{
+    AccountKeys as NativeAccountKeys, AssetId, Balance, LegEncrypted as NativeLegEncrypted, LegRole,
+};
+use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
+use crate::convert::{
+    balance_to_js, parse_balance, parse_did, parse_settlement_ref, submitter_context,
+};
+use crate::core::codec::hex_encode;
+use crate::core::state_format::{decode_state, encode_state};
 use crate::{
-    balance_to_jsvalue, jsvalue_to_balance, jsvalue_to_identity_id, jsvalue_to_settlement_ref,
-    AccountKeys, AccountLeafPathAndRoot, InstantReceiverAffirmationProof,
-    InstantSenderAffirmationProof, ReceiverAffirmationProof, ReceiverClaimProof,
-    SenderAffirmationProof, SenderCounterUpdateProof, SenderRevertAffirmationProof,
-    SettlementLegEncrypted,
+    AccountKeys, AccountLeafPathAndRoot, BalanceLike, BytesLike, DidLike,
+    InstantReceiverAffirmationProof, InstantSenderAffirmationProof, ReceiverAffirmationProof,
+    ReceiverClaimProof, SenderAffirmationProof, SenderCounterUpdateProof,
+    SenderRevertAffirmationProof, SettlementLegEncrypted,
 };
 
 /// Manages the confidential account state for a specific asset.
@@ -35,37 +43,161 @@ use crate::{
 /// const registration = issuerKeys.registerAccountAssetProof(assetId, issuerDid);
 /// const accountState = registration.getAccountAssetState();
 ///
-/// // After a successful transaction, commit the new state
+/// // After registering, record the account's leaf index
 /// const results = await issuer.registerAccountAsset(registration.getProof());
-/// accountState.commitPendingState(results.leafIndex());
+/// accountState.setLeafIndex(results.leafIndex());
+///
+/// // After each later transaction, commit the proof's pending state
+/// const minted = await issuer.mintAsset(
+///   accountState.assetMintingProof(issuerKeys, path, issuerDid, 1000n),
+/// );
+/// accountState.commitPendingState(minted.leafIndex());
 ///
 /// // Check the balance
 /// console.log('Balance:', accountState.balance());
 /// ```
 #[wasm_bindgen]
-#[derive(Clone, Debug, Encode, Decode)]
+#[derive(Clone)]
 pub struct AccountAssetState {
     pub(crate) inner: NativeAccountAssetState,
-    pub(crate) leaf_index: u64,
+    /// The account's leaf in the account curve tree; `None` until it is set.
+    pub(crate) leaf_index: Option<u64>,
 }
 
 impl AccountAssetState {
+    /// Decodes a state saved by `toBytes`, as `fromBytes` does. For Rust callers.
+    pub fn from_bytes(bytes: &[u8]) -> Result<AccountAssetState, JsValue> {
+        let (inner, leaf_index) = decode_state(bytes)?;
+        Ok(AccountAssetState { inner, leaf_index })
+    }
+
     pub fn new(inner: NativeAccountAssetState) -> Self {
         AccountAssetState {
             inner,
-            leaf_index: u64::MAX,
+            leaf_index: None,
         }
+    }
+
+    /// Commits the pending state and sets the leaf index to `leaf_index`. Fails with
+    /// `NoPendingState`, changing nothing, if there is no pending state.
+    pub(crate) fn commit(&mut self, leaf_index: u64) -> WasmResult<()> {
+        let committed = self
+            .inner
+            .commit_pending_state()
+            .map_err(|e| WasmError::internal(format!("Failed to commit pending state: {}", e)))?;
+        if !committed {
+            return Err(WasmError::no_pending_state(
+                "There is no pending state to commit; build a proof first, or use setLeafIndex() after registration",
+            ));
+        }
+        self.leaf_index = Some(leaf_index);
+        Ok(())
+    }
+
+    /// Drops the pending state. Returns whether there was one.
+    pub(crate) fn discard(&mut self) -> bool {
+        self.inner.pending_state.take().is_some()
+    }
+
+    /// The canonical hex of the current state's commitment, as JavaScript's `commitment()`.
+    pub(crate) fn commitment_hex(&self) -> WasmResult<String> {
+        state_commitment_hex(&self.inner.current_state)
+    }
+
+    /// The canonical hex of the pending state's commitment, if there is a pending state.
+    pub(crate) fn pending_commitment_hex(&self) -> WasmResult<Option<String>> {
+        self.inner
+            .pending_state
+            .as_ref()
+            .map(state_commitment_hex)
+            .transpose()
+    }
+
+    /// The canonical hex of the current state's nullifier, as JavaScript's `nullifier()`.
+    pub(crate) fn nullifier_hex(&self) -> WasmResult<String> {
+        let nullifier = self
+            .inner
+            .current_state
+            .nullifier()
+            .map_err(|e| WasmError::internal(format!("Failed to compute nullifier: {}", e)))?;
+        Ok(hex_encode(&nullifier.encode()))
+    }
+
+    /// The current state's pending-transaction counter, as JavaScript's `counter()`.
+    pub(crate) fn counter_value(&self) -> WasmResult<u32> {
+        let counter = self.inner.current_state.counter;
+        u32::try_from(counter).map_err(|_| {
+            WasmError::internal(format!(
+                "Pending transaction counter {} does not fit in a u32",
+                counter
+            ))
+        })
+    }
+
+    /// The public-only JSON of JavaScript's `toJson()`.
+    pub(crate) fn json(&self) -> WasmResult<String> {
+        let json = StateJson {
+            asset_id: self.inner.asset_id(),
+            balance: self.inner.current_state.balance.to_string(),
+            counter: self.counter_value()?,
+            leaf_index: self.leaf_index.map(|i| i.to_string()),
+            commitment: self.commitment_hex()?,
+            nullifier: self.nullifier_hex()?,
+            has_pending_state: self.inner.pending_state.is_some(),
+        };
+        serde_json::to_string(&json)
+            .map_err(|e| WasmError::internal(format!("Failed to serialize to JSON: {}", e)))
+    }
+}
+
+/// `0x` + the lowercase hex of the SCALE-encoded `AccountStateCommitment` of `state`: the leaf
+/// value the chain stores in the account curve tree.
+fn state_commitment_hex(state: &NativeAccountState) -> WasmResult<String> {
+    let commitment = state
+        .commitment()
+        .map_err(|e| WasmError::internal(format!("Failed to compute commitment: {}", e)))?;
+    Ok(hex_encode(&commitment.encode()))
+}
+
+/// The fields of `AccountAssetState.toJson()`, in order. Only public values: no `rho`, randomness
+/// or identity.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StateJson {
+    asset_id: AssetId,
+    balance: String,
+    counter: u32,
+    leaf_index: Option<String>,
+    commitment: String,
+    nullifier: String,
+    has_pending_state: bool,
+}
+
+/// Prints the public values only: the account state's `rho`, randomness and identity are
+/// `<redacted>`.
+impl std::fmt::Debug for AccountAssetState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountAssetState")
+            .field("asset_id", &self.inner.asset_id())
+            .field("balance", &self.inner.current_state.balance)
+            .field("counter", &self.inner.current_state.counter)
+            .field("leaf_index", &self.leaf_index)
+            .field("has_pending_state", &self.inner.pending_state.is_some())
+            .field("secrets", &format_args!("<redacted>"))
+            .finish()
     }
 }
 
 #[wasm_bindgen]
 impl AccountAssetState {
-    /// Serializes the account asset state to a SCALE-encoded byte array.
+    /// Serializes the account asset state, so it can be stored off-chain and restored later with
+    /// `fromBytes()`.
     ///
-    /// This allows you to store the state off-chain and restore it later.
+    /// The bytes are versioned: the 4-byte magic `DWAS`, a 1-byte format version (currently 1),
+    /// then the SCALE-encoded state and leaf index.
     ///
     /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded state.
+    /// A `Uint8Array` containing the versioned state.
     ///
     /// # Example
     /// ```javascript
@@ -75,19 +207,26 @@ impl AccountAssetState {
     /// ```
     #[wasm_bindgen(js_name = toBytes)]
     pub fn to_bytes(&self) -> Vec<u8> {
-        self.encode()
+        encode_state(&self.inner, self.leaf_index)
     }
 
-    /// Deserializes account asset state from a SCALE-encoded byte array.
+    /// Deserializes account asset state written by `toBytes()`.
     ///
     /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing SCALE-encoded account asset state data.
+    /// * `bytes` - A `Uint8Array` from `toBytes()`.
     ///
     /// # Returns
     /// The deserialized `AccountAssetState` object.
     ///
     /// # Errors
-    /// * Throws an error if the byte array is invalid or corrupted.
+    /// * `UnsupportedStateVersion` if the bytes were saved by a pre-v1 build (message "state saved
+    ///   by a pre-v1 build; run recovery") or carry an unknown format version. Run state recovery
+    ///   (the `deriveAccountAssetState` / `applyObservedTransition` APIs, coming in a later
+    ///   release, with an indexer) or use a new account; re-registering the same account for the
+    ///   asset is rejected by the chain (`AccountAssetAlreadyRegistered`). Check
+    ///   `err.code === 'UnsupportedStateVersion'` to offer recovery instead of hiding the balance.
+    /// * `DecodeFailed` if the bytes are corrupted or truncated.
+    /// * `TrailingBytes` if data follows the state.
     ///
     /// # Example
     /// ```javascript
@@ -95,11 +234,12 @@ impl AccountAssetState {
     /// const accountState = AccountAssetState.fromBytes(new Uint8Array(storedBytes));
     /// ```
     #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<AccountAssetState, JsValue> {
-        let state = AccountAssetState::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!("Failed to decode account asset state: {}", e))
-        })?;
-        Ok(state)
+    pub fn from_bytes_js(
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array")] bytes: JsValue,
+    ) -> Result<AccountAssetState, JsValue> {
+        // Read from the typed array's contents, never through wasm-bindgen's `&[u8]` glue (see
+        // `parse_uint8_array`).
+        Self::from_bytes(&crate::convert::parse_uint8_array(&bytes)?)
     }
 
     /// Gets the asset ID associated with this account state.
@@ -119,52 +259,96 @@ impl AccountAssetState {
 
     /// Gets the leaf index of this account in the account curve tree.
     ///
-    /// The leaf index is assigned when an account is registered for an asset and is
-    /// needed to retrieve the account's curve tree path for proof generation.
+    /// The leaf index is the position of the account's current state commitment in the account
+    /// curve tree, needed to fetch the tree path for the next proof. It is set by
+    /// `setLeafIndex()` after registration and by `commitPendingState()` after each later
+    /// transaction.
     ///
     /// # Returns
-    /// The leaf index as a `bigint`. Returns `u64::MAX` if not yet set.
+    /// The leaf index as a `bigint`, or `undefined` if it has not been set yet.
     ///
     /// # Example
     /// ```javascript
     /// const leafIndex = accountState.leafIndex();
+    /// if (leafIndex === undefined) throw new Error('account not registered yet');
     /// const path = await accountCurveTree.getLeafPathAndRoot(leafIndex);
     /// ```
     #[wasm_bindgen(js_name = leafIndex)]
-    pub fn leaf_index(&self) -> u64 {
+    pub fn leaf_index(&self) -> Option<u64> {
         self.leaf_index
     }
 
-    /// Commits a pending state change to the current state and updates the leaf index.
+    /// Sets the leaf index without touching the pending state.
     ///
-    /// After a successful transaction that modifies the account state (e.g., minting,
-    /// affirming a settlement), you must call this method with the new leaf index
-    /// from the transaction results. This updates the local state to match the on-chain state.
+    /// Use it after registering the account for the asset: a registration state has no pending
+    /// state to commit, so `commitPendingState()` would throw.
     ///
     /// # Arguments
-    /// * `leaf_index` - The new leaf index from the transaction results. Pass `u64::MAX`
-    ///   (JavaScript: `18446744073709551615n`) to discard pending state without committing.
+    /// * `leaf_index` - The leaf index from the transaction results.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const registration = accountKeys.registerAccountAssetProof(assetId, myDid);
+    /// const results = await signer.registerAccountAsset(registration.getProof());
+    /// const accountState = registration.getAccountAssetState();
+    /// accountState.setLeafIndex(results.leafIndex());
+    /// ```
+    #[wasm_bindgen(js_name = setLeafIndex)]
+    pub fn set_leaf_index(&mut self, leaf_index: u64) {
+        self.leaf_index = Some(leaf_index);
+    }
+
+    /// Commits the pending state change to the current state and sets the leaf index.
+    ///
+    /// After a successful transaction that modifies the account state (e.g., minting,
+    /// affirming a settlement), call this method with the new leaf index from the
+    /// transaction results. This updates the local state to match the on-chain state.
+    ///
+    /// # Arguments
+    /// * `leaf_index` - The new leaf index from the transaction results. Every value,
+    ///   including `2n ** 64n - 1n`, is an ordinary leaf index.
+    ///
+    /// # Errors
+    /// * Throws `NoPendingState` if there is no pending state (no proof was built since the
+    ///   last commit or discard, or the state was just registered: use `setLeafIndex()` for
+    ///   that). The state and the leaf index are left unchanged.
     ///
     /// # Example
     /// ```javascript
     /// // Generate and submit a minting proof
-    /// const mintingProof = accountState.assetMintingProof(keys, path, 1000n);
+    /// const mintingProof = accountState.assetMintingProof(keys, path, did, 1000n);
     /// const results = await signer.mintAsset(mintingProof);
     ///
     /// // Commit the pending state with the new leaf index
     /// accountState.commitPendingState(results.leafIndex());
     /// ```
     #[wasm_bindgen(js_name = commitPendingState)]
-    pub fn commit_pending_state(&mut self, leaf_index: u64) {
-        if leaf_index == u64::MAX {
-            // Remove pending state without committing
-            self.inner.pending_state = None;
-        } else {
-            self.inner
-                .commit_pending_state()
-                .expect("Failed to commit pending state");
-            self.leaf_index = leaf_index;
-        }
+    pub fn commit_pending_state(&mut self, leaf_index: u64) -> Result<(), JsValue> {
+        self.commit(leaf_index).map_err(JsValue::from)
+    }
+
+    /// Drops the pending state change, keeping the current state and the leaf index.
+    ///
+    /// Use it when the transaction a proof was built for failed or was never submitted, and after
+    /// a proof builder throws: DART sets the pending state before generating the proof, so a
+    /// build that fails partway may still leave one.
+    ///
+    /// # Returns
+    /// `true` if a pending state was dropped, `false` if there was none.
+    ///
+    /// # Example
+    /// ```javascript
+    /// try {
+    ///   const results = await signer.mintAsset(mintingProof);
+    ///   accountState.commitPendingState(results.leafIndex());
+    /// } catch (e) {
+    ///   accountState.discardPendingState();
+    ///   throw e;
+    /// }
+    /// ```
+    #[wasm_bindgen(js_name = discardPendingState)]
+    pub fn discard_pending_state(&mut self) -> bool {
+        self.discard()
     }
 
     /// Checks if there is a pending state change that hasn't been committed yet.
@@ -190,25 +374,126 @@ impl AccountAssetState {
     /// Gets the current confidential balance for this account asset.
     ///
     /// # Returns
-    /// The balance as a number up to `Number.MAX_SAFE_INTEGER`, and as a `bigint` above it.
+    /// The balance, as a `bigint`.
     ///
     /// # Example
     /// ```javascript
     /// const balance = accountState.balance();
     /// console.log('Current balance:', balance);
     /// ```
-    #[wasm_bindgen(js_name = balance)]
+    #[wasm_bindgen(js_name = balance, unchecked_return_type = "bigint")]
     pub fn balance(&self) -> JsValue {
-        balance_to_jsvalue(self.inner.current_state.balance)
+        balance_to_js(self.inner.current_state.balance)
     }
 
-    /// Exports the account asset state as a JSON string for debugging purposes.
+    /// Gets the commitment of the current state: the leaf the chain stores in the account curve
+    /// tree for it.
+    ///
+    /// Compare it with the chain's account tree leaf to detect stale local state.
     ///
     /// # Returns
-    /// A JSON string representation of the state.
+    /// `0x` + the lowercase hex of the SCALE-encoded `AccountStateCommitment` (32 bytes, a
+    /// compressed curve point), the encoding the chain stores.
     ///
     /// # Errors
-    /// * Throws an error if serialization fails.
+    /// * Throws `Internal` if the state is corrupted and has no valid commitment.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const commitment = accountState.commitment(); // '0x…' (64 hex digits)
+    /// ```
+    #[wasm_bindgen(js_name = commitment)]
+    pub fn commitment(&self) -> Result<String, JsValue> {
+        Ok(self.commitment_hex()?)
+    }
+
+    /// Gets the nullifier of the current state: the value the chain records when a proof spends
+    /// this state.
+    ///
+    /// If the chain has recorded it, this state was already spent, and the local state is stale.
+    ///
+    /// # Returns
+    /// `0x` + the lowercase hex of the SCALE-encoded `AccountStateNullifier` (32 bytes, a
+    /// compressed curve point).
+    ///
+    /// # Errors
+    /// * Throws `Internal` if the state is corrupted and has no valid nullifier.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const nullifier = accountState.nullifier();
+    /// ```
+    #[wasm_bindgen(js_name = nullifier)]
+    pub fn nullifier(&self) -> Result<String, JsValue> {
+        Ok(self.nullifier_hex()?)
+    }
+
+    /// Gets the commitment of the pending state: the leaf the chain will insert if the last
+    /// proof's transaction succeeds.
+    ///
+    /// A proof builder that throws partway may still leave a pending state (DART sets it before
+    /// generating the proof), so call `discardPendingState()` after a failed build.
+    ///
+    /// # Returns
+    /// The commitment, encoded as by `commitment()`, or `undefined` if there is no pending state.
+    ///
+    /// # Errors
+    /// * Throws `Internal` if the pending state is corrupted and has no valid commitment.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const proof = accountState.assetMintingProof(keys, path, did, 1000n);
+    /// const next = accountState.pendingCommitment(); // the leaf the mint will insert
+    /// ```
+    #[wasm_bindgen(js_name = pendingCommitment)]
+    pub fn pending_commitment(&self) -> Result<Option<String>, JsValue> {
+        Ok(self.pending_commitment_hex()?)
+    }
+
+    /// Gets the pending-transaction counter of the current state: the number of settlement legs
+    /// this account has affirmed, as sender or receiver, that are not finished for it yet. A
+    /// sender or receiver affirmation adds one; a claim, a sender counter update or a sender
+    /// revert takes one away.
+    ///
+    /// # Returns
+    /// The counter, as a `number`.
+    ///
+    /// # Errors
+    /// * Throws `Internal` if the counter does not fit in 32 bits (only a corrupted state can
+    ///   have such a counter).
+    ///
+    /// # Example
+    /// ```javascript
+    /// const counter = accountState.counter();
+    /// ```
+    #[wasm_bindgen(js_name = counter)]
+    pub fn counter(&self) -> Result<u32, JsValue> {
+        Ok(self.counter_value()?)
+    }
+
+    /// Exports the public values of the account asset state as a JSON string, for logging and
+    /// debugging.
+    ///
+    /// The JSON holds no secrets: the state's `rho`, randomness and identity are left out. It
+    /// contains no key material, but links the account to its on-chain leaf and its next
+    /// transaction's nullifier, and shows the confidential balance; don't send it to telemetry or
+    /// logs. Its fields, in this order:
+    /// * `assetId` - the asset ID, a number.
+    /// * `balance` - the current balance, a decimal string (a balance can exceed
+    ///   `Number.MAX_SAFE_INTEGER`).
+    /// * `counter` - the pending-transaction counter, a number (as `counter()`).
+    /// * `leafIndex` - the leaf index, a decimal string, or `null` if it is not set.
+    /// * `commitment` - the current state's commitment (as `commitment()`).
+    /// * `nullifier` - the current state's nullifier (as `nullifier()`).
+    /// * `hasPendingState` - whether there is a pending state, a boolean.
+    ///
+    /// # Returns
+    /// A JSON string, such as
+    /// `{"assetId":1,"balance":"1000","counter":0,"leafIndex":"7","commitment":"0x…","nullifier":"0x…","hasPendingState":false}`.
+    ///
+    /// # Errors
+    /// * Throws `Internal` if the state is corrupted (no valid commitment or nullifier, or a
+    ///   counter wider than 32 bits).
     ///
     /// # Example
     /// ```javascript
@@ -216,8 +501,7 @@ impl AccountAssetState {
     /// ```
     #[wasm_bindgen(js_name = toJson)]
     pub fn to_json(&self) -> Result<String, JsValue> {
-        serde_json::to_string(&self.inner)
-            .map_err(|e| JsValue::from_str(&format!("Failed to serialize to JSON: {}", e)))
+        Ok(self.json()?)
     }
 
     /// Generates a zero-knowledge proof for minting new assets to this account.
@@ -267,11 +551,11 @@ impl AccountAssetState {
         &mut self,
         keys: &AccountKeys,
         path: &AccountLeafPathAndRoot,
-        did: JsValue,
-        amount: JsValue,
+        did: DidLike,
+        amount: BalanceLike,
     ) -> Result<AssetMintingProof, JsValue> {
-        let did = jsvalue_to_identity_id(&did)?;
-        let amount = jsvalue_to_balance(&amount)?;
+        let did = parse_did(&did)?;
+        let amount = parse_balance(&amount)?;
         let mut rng = rand::rngs::OsRng;
 
         let proof = NativeAssetMintingProof::new(
@@ -283,7 +567,7 @@ impl AccountAssetState {
             amount,
         )
         .map_err(|e| {
-            JsValue::from_str(&format!("Failed to generate asset minting proof: {}", e))
+            WasmError::proof_failed(format!("Failed to generate asset minting proof: {}", e))
         })?;
 
         Ok(AssetMintingProof { inner: proof })
@@ -346,18 +630,19 @@ impl AccountAssetState {
         &mut self,
         keys: &AccountKeys,
         path: &AccountLeafPathAndRoot,
-        settlement_ref: JsValue,
+        settlement_ref: BytesLike,
         leg_id: LegId,
         leg_enc: &SettlementLegEncrypted,
         asset_id: AssetId,
-        amount: JsValue,
+        amount: Option<BalanceLike>,
     ) -> Result<SenderAffirmationProof, JsValue> {
-        let settlement_ref = jsvalue_to_settlement_ref(&settlement_ref)?;
+        let settlement_ref = parse_settlement_ref(&settlement_ref)?;
         let leg_ref = LegRef::new(settlement_ref, leg_id);
-        let amount = checked_leg_amount(leg_enc, LegRole::sender(), keys, asset_id, &amount)?;
         let keys = &keys.inner;
         let mut rng = rand::rngs::OsRng;
         let leg_enc = &leg_enc.inner;
+
+        let amount = checked_leg_amount(leg_enc, LegRole::sender(), keys, asset_id, amount)?;
 
         let proof = NativeSenderAffirmationProof::new(
             &mut rng,
@@ -369,7 +654,7 @@ impl AccountAssetState {
             &path.path,
         )
         .map_err(|e| {
-            JsValue::from_str(&format!(
+            WasmError::proof_failed(format!(
                 "Failed to generate sender affirmation proof: {}",
                 e
             ))
@@ -388,7 +673,8 @@ impl AccountAssetState {
     /// # Arguments
     /// * `keys` - The account keys proving ownership of this account.
     /// * `path` - The curve tree path from the account leaf to the tree root.
-    /// * `settlement_ref` - The settlement reference ID (as a `bigint` or number).
+    /// * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex string
+    ///   with an optional `0x`/`0X` prefix.
     /// * `leg_id` - The leg ID within the settlement.
     /// * `leg_enc` - The encrypted settlement leg.
     /// * `asset_id` - The asset ID (must match the leg's asset).
@@ -421,18 +707,19 @@ impl AccountAssetState {
         &mut self,
         keys: &AccountKeys,
         path: &AccountLeafPathAndRoot,
-        settlement_ref: JsValue,
+        settlement_ref: BytesLike,
         leg_id: LegId,
         leg_enc: &SettlementLegEncrypted,
         asset_id: AssetId,
-        amount: JsValue,
+        amount: Option<BalanceLike>,
     ) -> Result<SenderCounterUpdateProof, JsValue> {
-        let settlement_ref = jsvalue_to_settlement_ref(&settlement_ref)?;
+        let settlement_ref = parse_settlement_ref(&settlement_ref)?;
         let leg_ref = LegRef::new(settlement_ref, leg_id);
-        let amount = checked_leg_amount(leg_enc, LegRole::sender(), keys, asset_id, &amount)?;
         let keys = &keys.inner;
         let mut rng = rand::rngs::OsRng;
         let leg_enc = &leg_enc.inner;
+
+        let amount = checked_leg_amount(leg_enc, LegRole::sender(), keys, asset_id, amount)?;
 
         let proof = NativeSenderCounterUpdateProof::new(
             &mut rng,
@@ -444,7 +731,7 @@ impl AccountAssetState {
             &path.path,
         )
         .map_err(|e| {
-            JsValue::from_str(&format!(
+            WasmError::proof_failed(format!(
                 "Failed to generate sender counter update proof: {}",
                 e
             ))
@@ -463,7 +750,8 @@ impl AccountAssetState {
     /// # Arguments
     /// * `keys` - The account keys proving ownership of this account.
     /// * `path` - The curve tree path from the account leaf to the tree root.
-    /// * `settlement_ref` - The settlement reference ID (as a `bigint` or number).
+    /// * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex string
+    ///   with an optional `0x`/`0X` prefix.
     /// * `leg_id` - The leg ID within the settlement.
     /// * `leg_enc` - The encrypted settlement leg.
     /// * `asset_id` - The asset ID being reverted (must match the leg's asset).
@@ -500,18 +788,19 @@ impl AccountAssetState {
         &mut self,
         keys: &AccountKeys,
         path: &AccountLeafPathAndRoot,
-        settlement_ref: JsValue,
+        settlement_ref: BytesLike,
         leg_id: LegId,
         leg_enc: &SettlementLegEncrypted,
         asset_id: AssetId,
-        amount: JsValue,
+        amount: Option<BalanceLike>,
     ) -> Result<SenderRevertAffirmationProof, JsValue> {
-        let settlement_ref = jsvalue_to_settlement_ref(&settlement_ref)?;
+        let settlement_ref = parse_settlement_ref(&settlement_ref)?;
         let leg_ref = LegRef::new(settlement_ref, leg_id);
-        let amount = checked_leg_amount(leg_enc, LegRole::sender(), keys, asset_id, &amount)?;
         let keys = &keys.inner;
         let mut rng = rand::rngs::OsRng;
         let leg_enc = &leg_enc.inner;
+
+        let amount = checked_leg_amount(leg_enc, LegRole::sender(), keys, asset_id, amount)?;
 
         let proof = NativeSenderRevertAffirmationProof::new(
             &mut rng,
@@ -523,7 +812,7 @@ impl AccountAssetState {
             &path.path,
         )
         .map_err(|e| {
-            JsValue::from_str(&format!("Failed to generate sender revert proof: {}", e))
+            WasmError::proof_failed(format!("Failed to generate sender revert proof: {}", e))
         })?;
 
         Ok(SenderRevertAffirmationProof { inner: proof })
@@ -540,7 +829,8 @@ impl AccountAssetState {
     /// # Arguments
     /// * `keys` - The account keys proving ownership of this account.
     /// * `path` - The curve tree path from the account leaf to the tree root.
-    /// * `settlement_ref` - The settlement reference ID (as a `bigint` or number).
+    /// * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex string
+    ///   with an optional `0x`/`0X` prefix.
     /// * `leg_id` - The leg ID within the settlement.
     /// * `leg_enc` - The encrypted settlement leg containing transfer details.
     /// * `asset_id` - The asset ID being received (must match the leg's asset).
@@ -581,18 +871,19 @@ impl AccountAssetState {
         &mut self,
         keys: &AccountKeys,
         path: &AccountLeafPathAndRoot,
-        settlement_ref: JsValue,
+        settlement_ref: BytesLike,
         leg_id: LegId,
         leg_enc: &SettlementLegEncrypted,
         asset_id: AssetId,
-        amount: JsValue,
+        amount: Option<BalanceLike>,
     ) -> Result<ReceiverAffirmationProof, JsValue> {
-        let settlement_ref = jsvalue_to_settlement_ref(&settlement_ref)?;
+        let settlement_ref = parse_settlement_ref(&settlement_ref)?;
         let leg_ref = LegRef::new(settlement_ref, leg_id);
-        let amount = checked_leg_amount(leg_enc, LegRole::receiver(), keys, asset_id, &amount)?;
         let keys = &keys.inner;
         let mut rng = rand::rngs::OsRng;
         let leg_enc = &leg_enc.inner;
+
+        let amount = checked_leg_amount(leg_enc, LegRole::receiver(), keys, asset_id, amount)?;
 
         let proof = NativeReceiverAffirmationProof::new(
             &mut rng,
@@ -604,7 +895,7 @@ impl AccountAssetState {
             &path.path,
         )
         .map_err(|e| {
-            JsValue::from_str(&format!(
+            WasmError::proof_failed(format!(
                 "Failed to generate receiver affirmation proof: {}",
                 e
             ))
@@ -635,22 +926,28 @@ impl AccountAssetState {
     /// * Throws an error if the leg cannot be decrypted as the sender.
     /// * Throws an error if the asset ID or the provided amount doesn't match the leg.
     /// * Throws an error if proof generation fails.
-    #[wasm_bindgen(js_name = senderInstantAffirmProof)]
     #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
+    #[wasm_bindgen(js_name = senderInstantAffirmProof)]
     pub fn sender_instant_affirm_proof(
         &mut self,
         keys: &AccountKeys,
         path: &AccountLeafPathAndRoot,
-        settlement_ref: JsValue,
+        settlement_ref: BytesLike,
         leg_id: LegId,
         leg_enc: &SettlementLegEncrypted,
         asset_id: AssetId,
-        amount: JsValue,
-        submitter: Option<JsValue>,
+        amount: Option<BalanceLike>,
+        submitter: Option<BytesLike>,
     ) -> Result<InstantSenderAffirmationProof, JsValue> {
-        let ctx = crate::submitter_context(submitter)?;
-        let leg_ref = LegRef::new(jsvalue_to_settlement_ref(&settlement_ref)?, leg_id);
-        let amount = checked_leg_amount(leg_enc, LegRole::sender(), keys, asset_id, &amount)?;
+        let ctx = submitter_context(submitter.as_deref())?;
+        let leg_ref = LegRef::new(parse_settlement_ref(&settlement_ref)?, leg_id);
+        let amount = checked_leg_amount(
+            &leg_enc.inner,
+            LegRole::sender(),
+            &keys.inner,
+            asset_id,
+            amount,
+        )?;
         let proof = NativeInstantSenderAffirmationProof::new_with_context(
             &mut rand::rngs::OsRng,
             &keys.inner,
@@ -662,7 +959,7 @@ impl AccountAssetState {
             &path.path,
         )
         .map_err(|e| {
-            JsValue::from_str(&format!(
+            WasmError::proof_failed(format!(
                 "Failed to generate instant sender affirmation proof: {}",
                 e
             ))
@@ -683,22 +980,28 @@ impl AccountAssetState {
     /// * Throws an error if the leg cannot be decrypted as the receiver.
     /// * Throws an error if the asset ID or the provided amount doesn't match the leg.
     /// * Throws an error if proof generation fails.
-    #[wasm_bindgen(js_name = receiverInstantAffirmProof)]
     #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
+    #[wasm_bindgen(js_name = receiverInstantAffirmProof)]
     pub fn receiver_instant_affirm_proof(
         &mut self,
         keys: &AccountKeys,
         path: &AccountLeafPathAndRoot,
-        settlement_ref: JsValue,
+        settlement_ref: BytesLike,
         leg_id: LegId,
         leg_enc: &SettlementLegEncrypted,
         asset_id: AssetId,
-        amount: JsValue,
-        submitter: Option<JsValue>,
+        amount: Option<BalanceLike>,
+        submitter: Option<BytesLike>,
     ) -> Result<InstantReceiverAffirmationProof, JsValue> {
-        let ctx = crate::submitter_context(submitter)?;
-        let leg_ref = LegRef::new(jsvalue_to_settlement_ref(&settlement_ref)?, leg_id);
-        let amount = checked_leg_amount(leg_enc, LegRole::receiver(), keys, asset_id, &amount)?;
+        let ctx = submitter_context(submitter.as_deref())?;
+        let leg_ref = LegRef::new(parse_settlement_ref(&settlement_ref)?, leg_id);
+        let amount = checked_leg_amount(
+            &leg_enc.inner,
+            LegRole::receiver(),
+            &keys.inner,
+            asset_id,
+            amount,
+        )?;
         let proof = NativeInstantReceiverAffirmationProof::new_with_context(
             &mut rand::rngs::OsRng,
             &keys.inner,
@@ -710,7 +1013,7 @@ impl AccountAssetState {
             &path.path,
         )
         .map_err(|e| {
-            JsValue::from_str(&format!(
+            WasmError::proof_failed(format!(
                 "Failed to generate instant receiver affirmation proof: {}",
                 e
             ))
@@ -728,7 +1031,8 @@ impl AccountAssetState {
     /// # Arguments
     /// * `keys` - The account keys proving ownership of this account.
     /// * `path` - The curve tree path from the account leaf to the tree root.
-    /// * `settlement_ref` - The settlement reference ID (as a `bigint` or number).
+    /// * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex string
+    ///   with an optional `0x`/`0X` prefix.
     /// * `leg_id` - The leg ID within the settlement.
     /// * `leg_enc` - The encrypted settlement leg containing transfer details.
     /// * `asset_id` - The asset ID being claimed (must match the leg's asset).
@@ -773,18 +1077,19 @@ impl AccountAssetState {
         &mut self,
         keys: &AccountKeys,
         path: &AccountLeafPathAndRoot,
-        settlement_ref: JsValue,
+        settlement_ref: BytesLike,
         leg_id: LegId,
         leg_enc: &SettlementLegEncrypted,
         asset_id: AssetId,
-        amount: JsValue,
+        amount: Option<BalanceLike>,
     ) -> Result<ReceiverClaimProof, JsValue> {
-        let settlement_ref = jsvalue_to_settlement_ref(&settlement_ref)?;
+        let settlement_ref = parse_settlement_ref(&settlement_ref)?;
         let leg_ref = LegRef::new(settlement_ref, leg_id);
-        let amount = checked_leg_amount(leg_enc, LegRole::receiver(), keys, asset_id, &amount)?;
         let keys = &keys.inner;
         let mut rng = rand::rngs::OsRng;
         let leg_enc = &leg_enc.inner;
+
+        let amount = checked_leg_amount(leg_enc, LegRole::receiver(), keys, asset_id, amount)?;
 
         let proof = NativeReceiverClaimProof::new(
             &mut rng,
@@ -796,138 +1101,10 @@ impl AccountAssetState {
             &path.path,
         )
         .map_err(|e| {
-            JsValue::from_str(&format!("Failed to generate receiver claim proof: {}", e))
+            WasmError::proof_failed(format!("Failed to generate receiver claim proof: {}", e))
         })?;
 
         Ok(ReceiverClaimProof { inner: proof })
-    }
-}
-
-/// Represents the on-chain commitment value stored in the account curve tree.
-///
-/// This is a read-only snapshot of an account's state at a specific point in time,
-/// containing the asset ID, balance, and transaction counter. Unlike `AccountAssetState`,
-/// this type doesn't track pending changes and is primarily used for verification
-/// and debugging purposes.
-///
-/// # Example
-/// ```javascript
-/// // Typically obtained from on-chain queries or deserialization
-/// const accountState = AccountState.fromBytes(stateBytes);
-/// console.log('Asset ID:', accountState.assetId());
-/// console.log('Balance:', accountState.balance());
-/// console.log('Counter:', accountState.counter());
-/// ```
-#[wasm_bindgen]
-pub struct AccountState {
-    pub(crate) inner: NativeAccountState,
-}
-
-impl AccountState {
-    pub fn new(inner: NativeAccountState) -> Self {
-        AccountState { inner }
-    }
-}
-
-#[wasm_bindgen]
-impl AccountState {
-    /// Serializes the account state to a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded state.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = accountState.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Deserializes account state from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing SCALE-encoded account state data.
-    ///
-    /// # Returns
-    /// The deserialized `AccountState` object.
-    ///
-    /// # Errors
-    /// * Throws an error if the byte array is invalid or corrupted.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const accountState = AccountState.fromBytes(encodedBytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<AccountState, JsValue> {
-        let inner = NativeAccountState::decode(&mut &bytes[..])
-            .map_err(|e| JsValue::from_str(&format!("Failed to decode account state: {}", e)))?;
-        Ok(AccountState { inner })
-    }
-
-    /// Gets the asset ID associated with this account state.
-    ///
-    /// # Returns
-    /// The numeric asset ID.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const assetId = accountState.assetId();
-    /// ```
-    #[wasm_bindgen(js_name = assetId)]
-    pub fn asset_id(&self) -> AssetId {
-        self.inner.asset_id
-    }
-
-    /// Gets the confidential balance for this account.
-    ///
-    /// # Returns
-    /// The balance as a number up to `Number.MAX_SAFE_INTEGER`, and as a `bigint` above it.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const balance = accountState.balance();
-    /// ```
-    #[wasm_bindgen(js_name = balance)]
-    pub fn balance(&self) -> JsValue {
-        balance_to_jsvalue(self.inner.balance)
-    }
-
-    /// Gets the pending transaction counter for this account.
-    ///
-    /// The counter increments with each transaction to prevent replay attacks and
-    /// ensure transaction ordering.
-    ///
-    /// # Returns
-    /// The counter value as a `bigint`.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const counter = accountState.counter();
-    /// ```
-    #[wasm_bindgen(js_name = counter)]
-    pub fn counter(&self) -> u64 {
-        self.inner.counter
-    }
-
-    /// Exports the account state as a JSON string for debugging purposes.
-    ///
-    /// # Returns
-    /// A JSON string representation of the state.
-    ///
-    /// # Errors
-    /// * Throws an error if serialization fails.
-    ///
-    /// # Example
-    /// ```javascript
-    /// console.log('State:', accountState.toJson());
-    /// ```
-    #[wasm_bindgen(js_name = toJson)]
-    pub fn to_json(&self) -> Result<String, JsValue> {
-        serde_json::to_string(&self.inner)
-            .map_err(|e| JsValue::from_str(&format!("Failed to serialize to JSON: {}", e)))
     }
 }
 
@@ -947,49 +1124,7 @@ pub struct BatchedAccountAssetRegistrationProof {
     pub(crate) proofs: Vec<NativeAccountAssetRegistrationProof>,
 }
 
-#[wasm_bindgen]
-impl BatchedAccountAssetRegistrationProof {
-    /// Serializes the batched proof to a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded batched proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = batchedProof.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.proofs.encode()
-    }
-
-    /// Deserializes a batched proof from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing SCALE-encoded batched proof data.
-    ///
-    /// # Returns
-    /// The deserialized `BatchedAccountAssetRegistrationProof` object.
-    ///
-    /// # Errors
-    /// * Throws an error if the byte array is invalid or corrupted.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const batchedProof = BatchedAccountAssetRegistrationProof.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<BatchedAccountAssetRegistrationProof, JsValue> {
-        let proofs =
-            Vec::<NativeAccountAssetRegistrationProof>::decode(&mut &bytes[..]).map_err(|e| {
-                JsValue::from_str(&format!(
-                    "Failed to decode batched registration proof: {}",
-                    e
-                ))
-            })?;
-        Ok(BatchedAccountAssetRegistrationProof { proofs })
-    }
-}
+wasm_codec!(BatchedAccountAssetRegistrationProof, proofs: Vec<NativeAccountAssetRegistrationProof>, "batched registration proof");
 
 /// A zero-knowledge proof that registers an account for a specific confidential asset.
 ///
@@ -1011,82 +1146,7 @@ pub struct AccountAssetRegistrationProof {
     pub(crate) inner: NativeAccountAssetRegistrationProof,
 }
 
-#[wasm_bindgen]
-impl AccountAssetRegistrationProof {
-    /// Serializes the proof to a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = proof.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Deserializes a proof from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing SCALE-encoded proof data.
-    ///
-    /// # Returns
-    /// The deserialized `AccountAssetRegistrationProof` object.
-    ///
-    /// # Errors
-    /// * Throws an error if the byte array is invalid or corrupted.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = AccountAssetRegistrationProof.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<AccountAssetRegistrationProof, JsValue> {
-        let inner = NativeAccountAssetRegistrationProof::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!("Failed to decode registration proof: {}", e))
-        })?;
-        Ok(AccountAssetRegistrationProof { inner })
-    }
-
-    /// Exports the proof as a hexadecimal string.
-    ///
-    /// # Returns
-    /// A hex-encoded string representation of the proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const hexString = proof.toHex();
-    /// console.log('Proof:', hexString);
-    /// ```
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Deserializes a proof from a hexadecimal string.
-    ///
-    /// # Arguments
-    /// * `hex_str` - A hex-encoded string containing the proof data.
-    ///
-    /// # Returns
-    /// The deserialized `AccountAssetRegistrationProof` object.
-    ///
-    /// # Errors
-    /// * Throws an error if the hex string is invalid or contains non-hex characters.
-    /// * Throws an error if the decoded bytes don't represent a valid proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = AccountAssetRegistrationProof.fromHex('0x1234abcd...');
-    /// ```
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<AccountAssetRegistrationProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-}
+wasm_codec!(AccountAssetRegistrationProof, inner: NativeAccountAssetRegistrationProof, "registration proof");
 
 /// Contains both the registration proof and the resulting account asset state when
 /// registering an account for a specific confidential asset.
@@ -1104,7 +1164,7 @@ impl AccountAssetRegistrationProof {
 ///
 /// // Get the state to track locally
 /// const accountState = registration.getAccountAssetState();
-/// accountState.commitPendingState(results.leafIndex());
+/// accountState.setLeafIndex(results.leafIndex());
 /// ```
 #[wasm_bindgen]
 pub struct AccountAssetRegistration {
@@ -1181,8 +1241,8 @@ impl AccountAssetRegistration {
 
     /// Gets the resulting account asset state that should be tracked locally.
     ///
-    /// After submitting the registration proof on-chain, you should commit the
-    /// transaction results to this state using `commitPendingState()`.
+    /// After submitting the registration proof on-chain, record the leaf index from the
+    /// transaction results with `setLeafIndex()`. A registration has no pending state to commit.
     ///
     /// # Returns
     /// An `AccountAssetState` object that can be used to track the account's
@@ -1194,7 +1254,7 @@ impl AccountAssetRegistration {
     ///
     /// // After submitting the proof
     /// const results = await signer.registerAccountAsset(registration.getProof());
-    /// accountState.commitPendingState(results.leafIndex());
+    /// accountState.setLeafIndex(results.leafIndex());
     ///
     /// // Now you can use the state for future operations
     /// console.log('Balance:', accountState.balance());
@@ -1222,102 +1282,306 @@ pub struct AssetMintingProof {
     pub(crate) inner: NativeAssetMintingProof,
 }
 
-#[wasm_bindgen]
-impl AssetMintingProof {
-    /// Serializes the proof to a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = mintingProof.toBytes();
-    /// console.log('Proof size:', bytes.length, 'bytes');
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
+wasm_codec!(AssetMintingProof, inner: NativeAssetMintingProof, "minting proof");
 
-    /// Deserializes a minting proof from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing SCALE-encoded minting proof data.
-    ///
-    /// # Returns
-    /// The deserialized `AssetMintingProof` object.
-    ///
-    /// # Errors
-    /// * Throws an error if the byte array is invalid or corrupted.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const mintingProof = AssetMintingProof.fromBytes(storedBytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<AssetMintingProof, JsValue> {
-        let inner = NativeAssetMintingProof::decode(&mut &bytes[..])
-            .map_err(|e| JsValue::from_str(&format!("Failed to decode minting proof: {}", e)))?;
-        Ok(AssetMintingProof { inner })
-    }
-
-    /// Exports the proof as a hexadecimal string.
-    ///
-    /// # Returns
-    /// A hex-encoded string representation of the proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const hexString = mintingProof.toHex();
-    /// ```
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Deserializes a minting proof from a hexadecimal string.
-    ///
-    /// # Arguments
-    /// * `hex_str` - A hex-encoded string containing the proof data.
-    ///
-    /// # Returns
-    /// The deserialized `AssetMintingProof` object.
-    ///
-    /// # Errors
-    /// * Throws an error if the hex string is invalid or contains non-hex characters.
-    /// * Throws an error if the decoded bytes don't represent a valid proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const mintingProof = AssetMintingProof.fromHex('0xabcd1234...');
-    /// ```
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<AssetMintingProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-}
-
-/// Leg amount after decrypting `leg_enc` as `role` and checking it against `asset_id` and, unless
-/// `null` or `undefined`, `amount`.
+/// The leg's amount, after decrypting `leg_enc` as `role` and checking it against `asset_id` and,
+/// unless `None`, `amount`. `DecryptFailed` if the leg doesn't decrypt as `role` with `keys`,
+/// `AssetMismatch` or `AmountMismatch` if it doesn't match.
 pub(crate) fn checked_leg_amount(
-    leg_enc: &SettlementLegEncrypted,
+    leg_enc: &NativeLegEncrypted,
     role: LegRole,
-    keys: &AccountKeys,
+    keys: &NativeAccountKeys,
     asset_id: AssetId,
-    amount: &JsValue,
-) -> Result<polymesh_dart::Balance, JsValue> {
-    let leg = leg_enc
-        .inner
-        .decrypt_partial(role, &keys.inner)
-        .map_err(|e| JsValue::from_str(&format!("Failed to decrypt settlement leg: {}", e)))?;
+    amount: Option<BalanceLike>,
+) -> Result<Balance, WasmError> {
+    let leg = leg_enc.decrypt_partial(role, keys).map_err(|e| {
+        WasmError::decrypt_failed(format!("Failed to decrypt settlement leg: {}", e))
+    })?;
     if leg.asset_id != asset_id {
-        return Err(JsValue::from_str("Settlement leg asset ID does not match"));
-    }
-    if !amount.is_null_or_undefined() && leg.amount != jsvalue_to_balance(amount)? {
-        return Err(JsValue::from_str(
-            "Settlement leg amount does not match provided amount",
+        return Err(WasmError::asset_mismatch(
+            "Settlement leg asset ID does not match",
         ));
     }
+    if let Some(amount) = amount {
+        if leg.amount != parse_balance(&amount)? {
+            return Err(WasmError::amount_mismatch(
+                "Settlement leg amount does not match provided amount",
+            ));
+        }
+    }
     Ok(leg.amount)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::codec::hex_encode;
+    use crate::error::ErrorCode;
+    use crate::test_support::{fixed_keys, mint, settle, setup, TestLedger, DID};
+    use polymesh_dart::AccountStateUpdate;
+
+    /// DART's canonical hex for a commitment or nullifier: `0x` + its SCALE encoding.
+    fn dart_hex(value: &impl Encode) -> String {
+        hex_encode(&value.encode())
+    }
+
+    #[test]
+    fn commitment_matches_registration_leaf() {
+        let mut ledger = TestLedger::new();
+        let asset = ledger.create_asset(&[], &[]);
+        let keys = fixed_keys("issuer");
+        let (proof, native) = NativeAccountAssetRegistrationProof::<()>::new(
+            &mut rand::rngs::OsRng,
+            &keys,
+            asset.asset_id,
+            0,
+            &DID,
+            polymesh_dart::curve_tree::get_account_curve_tree_parameters(),
+            None,
+        )
+        .expect("registration proof");
+        let state = AccountAssetState::new(native);
+        ledger.insert_account_leaf(&proof.account_state_commitment);
+
+        let commitment = state.commitment_hex().expect("commitment");
+        assert_eq!(commitment, dart_hex(&proof.account_state_commitment));
+        // 32 bytes (a compressed point), lowercase, `0x`-prefixed.
+        assert_eq!(commitment.len(), 2 + 64);
+        assert!(commitment.starts_with("0x"));
+        assert_eq!(commitment, commitment.to_lowercase());
+        assert_eq!(state.pending_commitment_hex().expect("no pending"), None);
+    }
+
+    #[test]
+    fn pending_commitment_is_next_leaf() {
+        let (mut ledger, _asset, mut holder, _) = setup("issuer", "investor");
+        let minting = mint(&ledger, &mut holder, 1000);
+        let next = dart_hex(&minting.account_state_commitment());
+
+        let mut state = AccountAssetState::new(holder.state.clone());
+        assert_eq!(
+            state.pending_commitment_hex().expect("pending"),
+            Some(next.clone())
+        );
+        assert_ne!(state.commitment_hex().expect("commitment"), next);
+
+        state.commit(9).expect("commit the minted state");
+        assert_eq!(state.commitment_hex().expect("commitment"), next);
+        assert_eq!(state.pending_commitment_hex().expect("no pending"), None);
+
+        // It is the leaf the chain inserts: a proof against that leaf verifies.
+        holder.commit(&mut ledger, &minting);
+        let next_minting = mint(&ledger, &mut holder, 1);
+        ledger
+            .verify_minting(&next_minting, &DID)
+            .expect("a proof from the committed leaf verifies");
+    }
+
+    #[test]
+    fn nullifier_changes_after_commit() {
+        let (mut ledger, _asset, mut holder, _) = setup("issuer", "investor");
+        let before = AccountAssetState::new(holder.state.clone())
+            .nullifier_hex()
+            .expect("nullifier");
+        let minting = mint(&ledger, &mut holder, 1000);
+        // The proof spends the current state, so it reveals the state's nullifier.
+        assert_eq!(before, dart_hex(&minting.nullifier()));
+        assert_eq!(before.len(), 2 + 64);
+        assert_eq!(before, before.to_lowercase());
+
+        holder.commit(&mut ledger, &minting);
+        let after = AccountAssetState::new(holder.state.clone())
+            .nullifier_hex()
+            .expect("nullifier");
+        assert_ne!(after, before);
+        let next = mint(&ledger, &mut holder, 1);
+        assert_eq!(after, dart_hex(&next.nullifier()));
+    }
+
+    #[test]
+    fn counter_counts_pending_affirmations() {
+        let (mut ledger, asset, mut issuer, investor) = setup("issuer", "investor");
+        let minting = mint(&ledger, &mut issuer, 1000);
+        issuer.commit(&mut ledger, &minting);
+        let state = AccountAssetState::new(issuer.state.clone());
+        assert_eq!(state.counter_value().expect("counter"), 0);
+
+        let (leg_ref, leg_enc) = settle(&ledger, &issuer, &investor, &asset, 400);
+        let path = ledger.account_path(issuer.leaf_index);
+        let proof = NativeSenderAffirmationProof::<()>::new(
+            &mut rand::rngs::OsRng,
+            &issuer.keys,
+            &leg_ref,
+            400,
+            &leg_enc,
+            &mut issuer.state,
+            &path,
+        )
+        .expect("sender affirmation proof");
+        issuer.commit(&mut ledger, &proof);
+        let state = AccountAssetState::new(issuer.state.clone());
+        assert_eq!(state.counter_value().expect("counter"), 1);
+    }
+
+    #[test]
+    fn counter_overflow_is_internal() {
+        let (_ledger, _asset, holder, _) = setup("issuer", "investor");
+        let mut state = AccountAssetState::new(holder.state);
+        state.inner.current_state.counter = u64::from(u32::MAX);
+        assert_eq!(state.counter_value().expect("fits"), u32::MAX);
+        state.inner.current_state.counter = u64::from(u32::MAX) + 1;
+        let err = state.counter_value().expect_err("wider than a u32");
+        assert_eq!(err.code, ErrorCode::Internal);
+    }
+
+    #[test]
+    fn json_has_only_public_fields() {
+        let (ledger, _asset, mut holder, _) = setup("issuer", "investor");
+        let state = AccountAssetState::new(holder.state.clone());
+        let json: serde_json::Value =
+            serde_json::from_str(&state.json().expect("json")).expect("valid JSON");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "assetId": 0,
+                "balance": "0",
+                "counter": 0,
+                "leafIndex": null,
+                "commitment": state.commitment_hex().expect("commitment"),
+                "nullifier": state.nullifier_hex().expect("nullifier"),
+                "hasPendingState": false,
+            })
+        );
+
+        mint(&ledger, &mut holder, 1000);
+        let mut state = AccountAssetState::new(holder.state.clone());
+        let pending = state.json().expect("json");
+        assert!(
+            pending.ends_with(r#","hasPendingState":true}"#),
+            "{pending}"
+        );
+        state.commit(u64::MAX).expect("commit");
+        let text = state.json().expect("json");
+        // The fields are in the documented order, and the u64s are decimal strings.
+        let head = r#"{"assetId":0,"balance":"1000","counter":0,"leafIndex":"18446744073709551615","commitment":"0x"#;
+        assert!(text.starts_with(head), "{text}");
+        assert!(text.ends_with(r#","hasPendingState":false}"#), "{text}");
+        for secret in ["rho", "randomness", "current_rho", "identity", "keys"] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+    }
+
+    #[test]
+    fn debug_redacts_state_secrets() {
+        let (_ledger, _asset, holder, _) = setup("issuer", "investor");
+        let state = AccountAssetState::new(holder.state.clone());
+        let debug = format!("{:?}", state);
+        let current = &holder.state.current_state;
+        for secret in [
+            format!("{:?}", current.rho),
+            format!("{:?}", current.current_rho),
+            format!("{:?}", current.randomness),
+            format!("{:?}", current.current_randomness),
+        ] {
+            assert!(!debug.contains(&secret), "{secret} in {debug}");
+        }
+        assert!(debug.contains("<redacted>"), "{debug}");
+    }
+
+    #[test]
+    fn commit_without_pending_throws_and_keeps_leaf() {
+        let (_ledger, _asset, holder, _) = setup("issuer", "investor");
+        let mut state = AccountAssetState::new(holder.state);
+        assert!(!state.has_pending_state());
+
+        let err = state.commit(5).expect_err("no pending state to commit");
+        assert_eq!(err.code, ErrorCode::NoPendingState);
+        assert_eq!(state.leaf_index(), None);
+    }
+
+    #[test]
+    fn commit_then_commit_again_throws() {
+        let (ledger, _asset, mut holder, _) = setup("issuer", "investor");
+        mint(&ledger, &mut holder, 1000);
+        let mut state = AccountAssetState::new(holder.state.clone());
+        assert!(state.has_pending_state());
+
+        state.commit(7).expect("commit the minted state");
+        assert_eq!(state.leaf_index(), Some(7));
+        assert_eq!(state.inner.current_state.balance, 1000);
+        assert!(!state.has_pending_state());
+
+        let err = state
+            .commit(8)
+            .expect_err("the pending state was already committed");
+        assert_eq!(err.code, ErrorCode::NoPendingState);
+        assert_eq!(state.leaf_index(), Some(7));
+        assert_eq!(state.inner.current_state.balance, 1000);
+    }
+
+    #[test]
+    fn discard_returns_whether_pending_existed() {
+        let (ledger, _asset, mut holder, _) = setup("issuer", "investor");
+        mint(&ledger, &mut holder, 1000);
+        let mut state = AccountAssetState::new(holder.state.clone());
+        state.set_leaf_index(3);
+
+        assert!(state.discard(), "a pending state was dropped");
+        assert!(!state.has_pending_state());
+        assert!(!state.discard(), "nothing left to drop");
+        assert_eq!(state.inner.current_state.balance, 0);
+        assert_eq!(state.leaf_index(), Some(3));
+    }
+
+    #[test]
+    fn max_leaf_index_is_an_ordinary_index() {
+        let (ledger, _asset, mut holder, _) = setup("issuer", "investor");
+        mint(&ledger, &mut holder, 1000);
+        let mut state = AccountAssetState::new(holder.state.clone());
+
+        state
+            .commit(u64::MAX)
+            .expect("u64::MAX is just a large index");
+        assert_eq!(state.leaf_index(), Some(u64::MAX));
+        assert_eq!(state.inner.current_state.balance, 1000);
+    }
+
+    #[test]
+    fn state_roundtrip_with_pending() {
+        let (ledger, _asset, mut holder, _) = setup("issuer", "investor");
+        mint(&ledger, &mut holder, 1000);
+        let mut state = AccountAssetState::new(holder.state.clone());
+        state.set_leaf_index(2);
+        let pending = state.pending_commitment_hex().expect("pending");
+        assert!(pending.is_some());
+
+        let mut restored = AccountAssetState::from_bytes(&state.to_bytes()).expect("round-trips");
+        assert!(restored.has_pending_state());
+        assert_eq!(restored.pending_commitment_hex().expect("pending"), pending);
+        assert_eq!(restored.leaf_index(), Some(2));
+        assert_eq!(restored.inner.current_state.balance, 0);
+
+        restored
+            .commit(9)
+            .expect("commit the restored pending state");
+        assert!(!restored.has_pending_state());
+        assert_eq!(restored.inner.current_state.balance, 1000);
+        assert_eq!(restored.leaf_index(), Some(9));
+        assert_eq!(
+            restored.commitment_hex().expect("commitment"),
+            pending.unwrap()
+        );
+    }
+
+    #[test]
+    fn set_leaf_index_keeps_the_pending_state() {
+        let (ledger, _asset, mut holder, _) = setup("issuer", "investor");
+        mint(&ledger, &mut holder, 1000);
+        let mut state = AccountAssetState::new(holder.state.clone());
+
+        state.set_leaf_index(4);
+        assert_eq!(state.leaf_index(), Some(4));
+        assert!(state.has_pending_state());
+        assert_eq!(state.inner.current_state.balance, 0);
+    }
 }

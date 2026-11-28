@@ -189,10 +189,10 @@ async function main() {
     console.log('   Account asset registration proof bytes length:', assetRegistration.getProofBytes().length);
     try {
         const results = await issuer.registerAccountAsset(assetRegistration.getProof());
-        // commit pending state to account state
+        // a registration has no pending state: just record the leaf index
         const leaf = results.leafIndex();
         console.log('  Account leaf index from tx results:', leaf);
-        issuerAccountState.commitPendingState(leaf);
+        issuerAccountState.setLeafIndex(leaf);
         console.log('   ✓ Issuer account registered with asset with tx hash:', results.blockHash());
         console.log('   Account Asset State:', issuerAccountState.toJson());
         console.log('   Issuer Account Leaf Index:', leaf);
@@ -262,10 +262,10 @@ async function main() {
     console.log('   Account asset registration proof bytes length:', investorAssetRegistration.getProofBytes().length);
     try {
         const results = await investor.registerAccountAsset(investorAssetRegistration.getProof());
-        // commit pending state to account state
+        // a registration has no pending state: just record the leaf index
         const leaf = results.leafIndex();
         console.log('  Account leaf index from tx results:', leaf);
-        investorAccountState.commitPendingState(leaf);
+        investorAccountState.setLeafIndex(leaf);
         console.log('   ✓ Investor account registered with asset with tx hash:', results.blockHash());
         console.log('   Account Asset State:', investorAccountState.toJson());
         console.log('');

@@ -35,10 +35,15 @@
 // 3. Coverage. A JS name matches a corpus file if the file has the name itself
 //    (`toSecretKeyHex`) or its snake_case form (`to_secret_key_hex`), since Rust tests use the
 //    Rust names. Then:
-//      - a free function `f()` is covered if any corpus file matches `f`;
+//      - a free function `f()` is covered if any corpus file calls `f` (the name or its
+//        snake_case form followed by `(`, whitespace allowed between: `f(`, `dart.f(`), or, in a
+//        .mjs file, accesses it (`dart.f`, passed or stored without a call). A bare token is not
+//        enough: a loop variable `for version in ...` or an object key `{ version: 1 }` doesn't
+//        cover `version()`;
 //      - a class member `C.m` is covered if one corpus file both accesses `m` (the name or its
 //        snake_case form right after a `.` or `::`, whitespace allowed between: `x.m(`, `x.m`,
-//        `C::m(`, a rustfmt chain's `\n    .m(`) and has the token `C` anywhere (the JS class
+//        `C::m(`, a rustfmt chain's `\n    .m(`; but not after a Rust `..` range or a JS `...`
+//        spread, so `&v[..end]` and `[...end]` access nothing) and has the token `C` anywhere (the JS class
 //        name, which is also the Rust type name: this crate renames no exported type). A local
 //        variable called `sender` therefore doesn't cover `LegBuilder.sender`, and `commitPendingState` in a file that never names `AccountAssetState` does not
 //        cover `AccountAssetState.commitPendingState`. A test that reaches `m` on a value of type
@@ -273,14 +278,17 @@ function walk(dir, ext, skip = () => false) {
 }
 
 /**
- * The corpus unit of stripped `text`: `tokens`, its identifier-shaped words, and `accessed`, the
- * words right after a `.` or `::` (whitespace allowed between), i.e. used as a method, field or
- * associated item.
+ * The corpus unit of stripped `text`: `tokens`, its identifier-shaped words; `accessed`, the
+ * words right after a `.` or `::` (whitespace allowed between, but not after a `..` range or a
+ * `...` spread), i.e. used as a method, field or associated item; `called`, the words followed by
+ * `(`; and `js`, whether it is a .mjs file.
  */
-function unit(label, text) {
+function unit(label, text, js = false) {
   const accessed = new Set();
-  for (const m of text.matchAll(/(?:\.|::)\s*([A-Za-z_$][\w$]*)/g)) accessed.add(m[1]);
-  return { label, tokens: new Set(text.match(IDENT) ?? []), accessed };
+  for (const m of text.matchAll(/(?:(?<!\.)\.|::)\s*([A-Za-z_$][\w$]*)/g)) accessed.add(m[1]);
+  const called = new Set();
+  for (const m of text.matchAll(/([A-Za-z_$][\w$]*)\s*\(/g)) called.add(m[1]);
+  return { label, tokens: new Set(text.match(IDENT) ?? []), accessed, called, js };
 }
 
 /** The corpus under `root`: a list of `unit`s, one per counted file or test item. */
@@ -299,7 +307,7 @@ export function corpus(root) {
   const rust = units.filter(isWasm);
   const skipSelf = (entry) => entry.name.startsWith('check-binding-coverage');
   const mjs = walk(path.join(root, 'scripts'), '.mjs', skipSelf).map((f) =>
-    unit(rel(f), stripJs(readFileSync(f, 'utf8'))),
+    unit(rel(f), stripJs(readFileSync(f, 'utf8')), true),
   );
   return [...rust, ...mjs];
 }
@@ -315,9 +323,10 @@ export function snakeCase(name) {
 /** Whether `binding` is covered by the corpus `units`, by the rules of step 3. */
 export function isCovered(binding, units) {
   const snake = snakeCase(binding.name);
-  if (binding.cls === null) return units.some((u) => u.tokens.has(binding.name) || u.tokens.has(snake));
+  const has = (set) => set.has(binding.name) || set.has(snake);
+  if (binding.cls === null) return units.some((u) => has(u.called) || (u.js && has(u.accessed)));
   return units.some(
-    (u) => (u.accessed.has(binding.name) || u.accessed.has(snake)) && u.tokens.has(binding.cls),
+    (u) => has(u.accessed) && u.tokens.has(binding.cls),
   );
 }
 

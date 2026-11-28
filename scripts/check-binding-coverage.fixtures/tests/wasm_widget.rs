@@ -13,3 +13,16 @@ fn widget_commits() {
     let c = '"';
     let _ = (s, r, c);
 }
+
+#[wasm_bindgen_test]
+fn ranges_and_loop_variables() {
+    let w: Widget = make_widget();
+    let bytes = [1u8, 2, 3];
+    let end = 2;
+    // `..end` and `..=end` are ranges, not accesses of `Widget.end`.
+    let _ = (&bytes[..end], &bytes[1..=end], w);
+    // A loop variable doesn't call `version()`.
+    for version in [1, 2] {
+        let _ = version;
+    }
+}

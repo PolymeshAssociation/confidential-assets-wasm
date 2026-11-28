@@ -1,0 +1,96 @@
+//! TypeScript types for the arguments the bindings parse themselves, and for thrown errors.
+//!
+//! A binding parameter typed [`BalanceLike`], [`BytesLike`], [`DidLike`] or [`TextOrBytes`] is a
+//! `JsValue` that `crate::convert` parses; the type only changes what the `.d.ts` says, so it
+//! stops saying `any`. `AccountPublicKeyLike`, `EncryptionPublicKeyLike` and
+//! `AccountPublicKeysLike` are only declared here: the key parameters are `JsValue`s given those
+//! types with `unchecked_param_type`, and parsed with `crate::convert::parse_account_public_key`
+//! and its siblings.
+
+use wasm_bindgen::prelude::*;
+
+/// The declarations, kept as a separate constant so the native tests can read them. rustc sees no
+/// use of it outside the tests: the `typescript_custom_section` below reads it in the macro output.
+#[allow(dead_code)]
+const TS_TYPES: &str = r#"
+/** A balance: a `bigint`, a non-negative safe-integer `number`, or a decimal or `0x` hex string. */
+export type BalanceLike = bigint | number | string;
+/** Bytes: a `Uint8Array`, or a hex string with an optional `0x`/`0X` prefix. */
+export type BytesLike = Uint8Array | string;
+/** A 32-byte identity (DID), as `BytesLike`. */
+export type DidLike = BytesLike;
+/** Text or bytes: a `Uint8Array`, or a string, which is UTF-8 text. (`PolymeshSigner.createAsset`'s `data` reads a string starting with `0x`/`0X` as hex; see its docs.) */
+export type TextOrBytes = Uint8Array | string;
+/** A Polkadot.js `Codec`, or any object whose `toU8a()` returns the SCALE encoding. */
+export interface ToU8a { toU8a(): Uint8Array; }
+/** An account public key: an `AccountPublicKey`, its 32 bytes (`BytesLike` or an `ArrayBuffer`), or a `Codec` of them. Must be a point on the curve. */
+export type AccountPublicKeyLike = AccountPublicKey | BytesLike | ArrayBuffer | ToU8a;
+/** An encryption public key: an `EncryptionPublicKey`, its 32 bytes (`BytesLike` or an `ArrayBuffer`), or a `Codec` of them. Must be a point on the curve. */
+export type EncryptionPublicKeyLike = EncryptionPublicKey | BytesLike | ArrayBuffer | ToU8a;
+/** An account's two public keys: an `AccountPublicKeys`, their 64-byte SCALE encoding (`BytesLike` or an `ArrayBuffer`), a `Codec` of it, or the `toJs()` object. */
+export type AccountPublicKeysLike = AccountPublicKeys | BytesLike | ArrayBuffer | ToU8a | { accountPublicKey: AccountPublicKeyLike; encryptionPublicKey: EncryptionPublicKeyLike };
+/** The stable `code` of a `DartWasmError`. */
+export type DartErrorCode = 'InvalidInput' | 'DecodeFailed' | 'TrailingBytes' | 'UnsupportedStateVersion' | 'DecryptFailed' | 'AssetMismatch' | 'AmountMismatch' | 'NotMediator' | 'NoPendingState' | 'CommitmentMismatch' | 'ProofFailed' | 'UnknownTransitionKind' | 'Chain' | 'InvalidPassword' | 'UnsupportedFormat' | 'KeyMismatch' | 'Internal';
+/** Every error raised by the library's own code: an `Error` with `name` `"DartWasmError"` and a `code`. Errors raised by the wasm-bindgen glue are plain `Error`s or `TypeError`s without a `code`: argument-type and object-lifetime errors (a `number` for a `bigint` parameter, an object of the wrong class, an object used after `free()` or `clear()`, or reentrant use of an object), and the generated `toString()` of `LegBuilder` and `SettlementLeg`, which cannot serialize their `bigint` amount. Treat them as programming errors. */
+export interface DartWasmError extends Error {
+    name: 'DartWasmError';
+    code: DartErrorCode;
+}
+"#;
+
+#[wasm_bindgen(typescript_custom_section)]
+const TS_SECTION: &str = TS_TYPES;
+
+#[wasm_bindgen]
+extern "C" {
+    /// `bigint | number | string`, parsed with `crate::convert::parse_balance`.
+    #[wasm_bindgen(typescript_type = "BalanceLike")]
+    pub type BalanceLike;
+
+    /// `Uint8Array | string`, a string being hex, parsed with `crate::convert::parse_bytes`.
+    #[wasm_bindgen(typescript_type = "BytesLike")]
+    pub type BytesLike;
+
+    /// `Uint8Array | string`, a string being UTF-8 text, parsed with `crate::convert::parse_memo`
+    /// (or `parse_asset_data`, which reads a `0x`/`0X`-prefixed string as hex).
+    #[wasm_bindgen(typescript_type = "TextOrBytes")]
+    pub type TextOrBytes;
+
+    /// A `BytesLike` 32-byte identity, parsed with `crate::convert::parse_did`.
+    #[wasm_bindgen(typescript_type = "DidLike")]
+    pub type DidLike;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ErrorCode;
+
+    /// The string literals of the `DartErrorCode` union.
+    fn ts_error_codes() -> Vec<String> {
+        let line = TS_TYPES
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("export type DartErrorCode ="))
+            .expect("DartErrorCode is declared");
+        line.trim()
+            .trim_end_matches(';')
+            .split('|')
+            .map(|s| {
+                let s = s.trim();
+                s.strip_prefix('\'')
+                    .and_then(|s| s.strip_suffix('\''))
+                    .unwrap_or_else(|| panic!("not a string literal: {}", s))
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dart_error_code_union_matches_error_code() {
+        let rust: Vec<String> = ErrorCode::ALL
+            .iter()
+            .map(|c| c.as_str().to_string())
+            .collect();
+        assert_eq!(ts_error_codes(), rust);
+    }
+}

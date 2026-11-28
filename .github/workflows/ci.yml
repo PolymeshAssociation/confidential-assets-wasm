@@ -51,8 +51,8 @@ jobs:
           node-version: 22
       - name: Native tests
         run: npm run test:native
-      # Reports coverage only; the line-coverage gate comes with src/core.
-      - name: Coverage
+      # Reports the crate's coverage, then fails if src/core is below 90% line coverage.
+      - name: Coverage (src/core gate at 90% of lines)
         run: npm run coverage
 
   wasm-tests:
@@ -132,7 +132,14 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+      # TypeScript at the version package-lock.json pins.
+      - name: Install TypeScript
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Build the web, Node.js and bundler packages
         run: ./build.sh
       - name: Check every exported binding has a test
         run: npm run check:bindings
+      - name: Type-check the package's .d.ts
+        run: npm run types-check
+      - name: Objects stay usable after a thrown error (Node.js)
+        run: npm run test:js

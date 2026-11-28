@@ -1,4 +1,3 @@
-use codec::{Decode, Encode};
 use polymesh_dart::{
     InstantReceiverAffirmationProof as NativeInstantReceiverAffirmationProof,
     InstantSenderAffirmationProof as NativeInstantSenderAffirmationProof,
@@ -38,87 +37,7 @@ pub struct SenderAffirmationProof {
     pub(crate) inner: NativeSenderAffirmationProof,
 }
 
-#[wasm_bindgen]
-impl SenderAffirmationProof {
-    /// Exports the proof as a SCALE-encoded byte array.
-    ///
-    /// This is useful for storing or transmitting the proof in a compact binary format.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = proof.toBytes();
-    /// // Store or transmit bytes
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Imports a proof from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Returns
-    /// A `SenderAffirmationProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded sender affirmation proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = SenderAffirmationProof.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<SenderAffirmationProof, JsValue> {
-        let inner = NativeSenderAffirmationProof::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!("Failed to decode sender affirmation proof: {}", e))
-        })?;
-        Ok(SenderAffirmationProof { inner })
-    }
-
-    /// Exports the proof as a hex-encoded string.
-    ///
-    /// # Returns
-    /// A hex string (without "0x" prefix) representing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const hexString = proof.toHex();
-    /// console.log(hexString); // "a1b2c3..."
-    /// ```
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Imports a proof from a hex-encoded string.
-    ///
-    /// # Arguments
-    /// * `hex_str` - A hex string representing the SCALE-encoded proof (with or without "0x" prefix).
-    ///
-    /// # Returns
-    /// A `SenderAffirmationProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the string is not valid hex.
-    /// * Throws an error if the decoded bytes are not a valid sender affirmation proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = SenderAffirmationProof.fromHex("a1b2c3...");
-    /// // or with 0x prefix
-    /// const proof2 = SenderAffirmationProof.fromHex("0xa1b2c3...");
-    /// ```
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<SenderAffirmationProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-}
+wasm_codec!(SenderAffirmationProof, inner: NativeSenderAffirmationProof, "sender affirmation proof");
 
 /// Zero-knowledge proof that the receiver affirms a settlement leg.
 ///
@@ -147,84 +66,7 @@ pub struct ReceiverAffirmationProof {
     pub(crate) inner: NativeReceiverAffirmationProof,
 }
 
-#[wasm_bindgen]
-impl ReceiverAffirmationProof {
-    /// Exports the proof as a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = proof.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Imports a proof from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Returns
-    /// A `ReceiverAffirmationProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded receiver affirmation proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = ReceiverAffirmationProof.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<ReceiverAffirmationProof, JsValue> {
-        let inner = NativeReceiverAffirmationProof::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to decode receiver affirmation proof: {}",
-                e
-            ))
-        })?;
-        Ok(ReceiverAffirmationProof { inner })
-    }
-
-    /// Exports the proof as a hex-encoded string.
-    ///
-    /// # Returns
-    /// A hex string (without "0x" prefix) representing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const hexString = proof.toHex();
-    /// ```
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Imports a proof from a hex-encoded string.
-    ///
-    /// # Arguments
-    /// * `hex_str` - A hex string representing the SCALE-encoded proof (with or without "0x" prefix).
-    ///
-    /// # Returns
-    /// A `ReceiverAffirmationProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the string is not valid hex.
-    /// * Throws an error if the decoded bytes are not a valid receiver affirmation proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = ReceiverAffirmationProof.fromHex("a1b2c3...");
-    /// ```
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<ReceiverAffirmationProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-}
+wasm_codec!(ReceiverAffirmationProof, inner: NativeReceiverAffirmationProof, "receiver affirmation proof");
 
 /// Zero-knowledge proof for claiming assets from a settlement leg.
 ///
@@ -253,81 +95,7 @@ pub struct ReceiverClaimProof {
     pub(crate) inner: NativeReceiverClaimProof,
 }
 
-#[wasm_bindgen]
-impl ReceiverClaimProof {
-    /// Exports the proof as a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = proof.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Imports a proof from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Returns
-    /// A `ReceiverClaimProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded receiver claim proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = ReceiverClaimProof.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<ReceiverClaimProof, JsValue> {
-        let inner = NativeReceiverClaimProof::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!("Failed to decode receiver claim proof: {}", e))
-        })?;
-        Ok(ReceiverClaimProof { inner })
-    }
-
-    /// Exports the proof as a hex-encoded string.
-    ///
-    /// # Returns
-    /// A hex string (without "0x" prefix) representing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const hexString = proof.toHex();
-    /// ```
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Imports a proof from a hex-encoded string.
-    ///
-    /// # Arguments
-    /// * `hex_str` - A hex string representing the SCALE-encoded proof (with or without "0x" prefix).
-    ///
-    /// # Returns
-    /// A `ReceiverClaimProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the string is not valid hex.
-    /// * Throws an error if the decoded bytes are not a valid receiver claim proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = ReceiverClaimProof.fromHex("a1b2c3...");
-    /// ```
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<ReceiverClaimProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-}
+wasm_codec!(ReceiverClaimProof, inner: NativeReceiverClaimProof, "receiver claim proof");
 
 /// Zero-knowledge proof for updating the sender's counter after leg affirmation.
 ///
@@ -356,84 +124,7 @@ pub struct SenderCounterUpdateProof {
     pub(crate) inner: NativeSenderCounterUpdateProof,
 }
 
-#[wasm_bindgen]
-impl SenderCounterUpdateProof {
-    /// Exports the proof as a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = proof.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Imports a proof from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Returns
-    /// A `SenderCounterUpdateProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded sender counter update proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = SenderCounterUpdateProof.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<SenderCounterUpdateProof, JsValue> {
-        let inner = NativeSenderCounterUpdateProof::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to decode sender counter update proof: {}",
-                e
-            ))
-        })?;
-        Ok(SenderCounterUpdateProof { inner })
-    }
-
-    /// Exports the proof as a hex-encoded string.
-    ///
-    /// # Returns
-    /// A hex string (without "0x" prefix) representing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const hexString = proof.toHex();
-    /// ```
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Imports a proof from a hex-encoded string.
-    ///
-    /// # Arguments
-    /// * `hex_str` - A hex string representing the SCALE-encoded proof (with or without "0x" prefix).
-    ///
-    /// # Returns
-    /// A `SenderCounterUpdateProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the string is not valid hex.
-    /// * Throws an error if the decoded bytes are not a valid sender counter update proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = SenderCounterUpdateProof.fromHex("a1b2c3...");
-    /// ```
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<SenderCounterUpdateProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-}
+wasm_codec!(SenderCounterUpdateProof, inner: NativeSenderCounterUpdateProof, "sender counter update proof");
 
 /// Zero-knowledge proof for reversing a sender's affirmation of a settlement leg.
 ///
@@ -462,84 +153,7 @@ pub struct SenderRevertAffirmationProof {
     pub(crate) inner: NativeSenderRevertAffirmationProof,
 }
 
-#[wasm_bindgen]
-impl SenderRevertAffirmationProof {
-    /// Exports the proof as a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = proof.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Imports a proof from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Returns
-    /// A `SenderReversalProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded sender reversal proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = SenderReversalProof.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<SenderRevertAffirmationProof, JsValue> {
-        let inner = NativeSenderRevertAffirmationProof::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to decode sender revert affirmation proof: {}",
-                e
-            ))
-        })?;
-        Ok(SenderRevertAffirmationProof { inner })
-    }
-
-    /// Exports the proof as a hex-encoded string.
-    ///
-    /// # Returns
-    /// A hex string (without "0x" prefix) representing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const hexString = proof.toHex();
-    /// ```
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Imports a proof from a hex-encoded string.
-    ///
-    /// # Arguments
-    /// * `hex_str` - A hex string representing the SCALE-encoded proof (with or without "0x" prefix).
-    ///
-    /// # Returns
-    /// A `SenderRevertAffirmationProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the string is not valid hex.
-    /// * Throws an error if the decoded bytes are not a valid sender revert affirmation proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = SenderRevertAffirmationProof.fromHex("a1b2c3...");
-    /// ```
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<SenderRevertAffirmationProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-}
+wasm_codec!(SenderRevertAffirmationProof, inner: NativeSenderRevertAffirmationProof, "sender revert affirmation proof");
 
 /// Zero-knowledge proof for mediator affirmation of a settlement.
 ///
@@ -563,180 +177,26 @@ pub struct MediatorAffirmationProof {
     pub(crate) inner: NativeMediatorAffirmationProof,
 }
 
-#[wasm_bindgen]
-impl MediatorAffirmationProof {
-    /// Exports the proof as a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = proof.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Imports a proof from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Returns
-    /// A `MediatorAffirmationProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded mediator affirmation proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = MediatorAffirmationProof.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<MediatorAffirmationProof, JsValue> {
-        let inner = NativeMediatorAffirmationProof::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to decode mediator affirmation proof: {}",
-                e
-            ))
-        })?;
-        Ok(MediatorAffirmationProof { inner })
-    }
-
-    /// Exports the proof as a hex-encoded string.
-    ///
-    /// # Returns
-    /// A hex string (without "0x" prefix) representing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const hexString = proof.toHex();
-    /// ```
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Imports a proof from a hex-encoded string.
-    ///
-    /// # Arguments
-    /// * `hex_str` - A hex string representing the SCALE-encoded proof (with or without "0x" prefix).
-    ///
-    /// # Returns
-    /// A `MediatorAffirmationProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the string is not valid hex.
-    /// * Throws an error if the decoded bytes are not a valid mediator affirmation proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = MediatorAffirmationProof.fromHex("a1b2c3...");
-    /// ```
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<MediatorAffirmationProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-}
+wasm_codec!(MediatorAffirmationProof, inner: NativeMediatorAffirmationProof, "mediator affirmation proof");
 
 /// Zero-knowledge proof that the sender affirms a leg of an instant settlement.
 ///
-/// Generated by `AccountAssetState.senderInstantAffirmProof()` and bundled into an `InstantSettlementProof`
-/// with `InstantSettlementProofBuilder`.
+/// Generated by `AccountAssetState.senderInstantAffirmProof()` and bundled into an
+/// `InstantSettlementProof` with `InstantSettlementProofBuilder`.
 #[wasm_bindgen]
 pub struct InstantSenderAffirmationProof {
     pub(crate) inner: NativeInstantSenderAffirmationProof,
 }
 
-#[wasm_bindgen]
-impl InstantSenderAffirmationProof {
-    /// Exports the proof as a SCALE-encoded byte array.
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Imports a proof from a SCALE-encoded byte array.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded proof.
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<InstantSenderAffirmationProof, JsValue> {
-        let inner = NativeInstantSenderAffirmationProof::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to decode instant sender affirmation proof: {}",
-                e
-            ))
-        })?;
-        Ok(InstantSenderAffirmationProof { inner })
-    }
-
-    /// Exports the proof as a hex string without a "0x" prefix.
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Imports a proof from a hex string, with or without a "0x"/"0X" prefix.
-    ///
-    /// # Errors
-    /// * Throws an error if the string is not valid hex or not a valid proof.
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<InstantSenderAffirmationProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-}
+wasm_codec!(InstantSenderAffirmationProof, inner: NativeInstantSenderAffirmationProof, "instant sender affirmation proof");
 
 /// Zero-knowledge proof that the receiver affirms a leg of an instant settlement.
 ///
-/// Generated by `AccountAssetState.receiverInstantAffirmProof()` and bundled into an `InstantSettlementProof`
-/// with `InstantSettlementProofBuilder`.
+/// Generated by `AccountAssetState.receiverInstantAffirmProof()` and bundled into an
+/// `InstantSettlementProof` with `InstantSettlementProofBuilder`.
 #[wasm_bindgen]
 pub struct InstantReceiverAffirmationProof {
     pub(crate) inner: NativeInstantReceiverAffirmationProof,
 }
 
-#[wasm_bindgen]
-impl InstantReceiverAffirmationProof {
-    /// Exports the proof as a SCALE-encoded byte array.
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Imports a proof from a SCALE-encoded byte array.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded proof.
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<InstantReceiverAffirmationProof, JsValue> {
-        let inner =
-            NativeInstantReceiverAffirmationProof::decode(&mut &bytes[..]).map_err(|e| {
-                JsValue::from_str(&format!(
-                    "Failed to decode instant receiver affirmation proof: {}",
-                    e
-                ))
-            })?;
-        Ok(InstantReceiverAffirmationProof { inner })
-    }
-
-    /// Exports the proof as a hex string without a "0x" prefix.
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Imports a proof from a hex string, with or without a "0x"/"0X" prefix.
-    ///
-    /// # Errors
-    /// * Throws an error if the string is not valid hex or not a valid proof.
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<InstantReceiverAffirmationProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-}
+wasm_codec!(InstantReceiverAffirmationProof, inner: NativeInstantReceiverAffirmationProof, "instant receiver affirmation proof");

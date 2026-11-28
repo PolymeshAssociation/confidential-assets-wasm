@@ -3,9 +3,11 @@
   "Gadget.sender",
   "Nope.gone",
   "Widget.commitPendingState",
+  "Widget.end",
   "Widget.fromBytes",
   "Widget.leafIndex",
   "Widget.spin",
   "Widget.toBytes",
-  "helperOnlyInComment()"
+  "helperOnlyInComment()",
+  "version()"
 ]

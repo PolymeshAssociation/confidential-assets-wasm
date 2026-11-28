@@ -1,7 +1,8 @@
+use crate::WasmError;
 use futures_util::StreamExt;
 use js_sys::Uint8Array;
 
-use codec::{Decode, Encode};
+use codec::Encode;
 use polymesh_api::{Api, ChainApi};
 use polymesh_api_client::{DefaultSigner, Signer};
 use std::collections::BTreeMap;
@@ -15,11 +16,13 @@ use polymesh_dart::{
 };
 use wasm_bindgen::prelude::*;
 
+use crate::convert::{did_to_js, parse_settlement_ref, submitter_context};
+use crate::core::codec::decode_exact;
 use crate::curve_tree::{AccountLeafPathAndRoot, AssetLeafPathAndRoot, FeeAccountLeafPathAndRoot};
 use crate::keys::AccountPublicKey;
 use crate::{
-    identity_id_to_jsvalue, jsvalue_to_settlement_ref, scale_convert, AssetLeafPath, AssetState,
-    AssetTreeRoot, InstantSettlementProof, SettlementLegsEncrypted,
+    scale_convert, AssetLeafPath, AssetState, AssetTreeRoot, BytesLike, InstantSettlementProof,
+    SettlementLegsEncrypted,
 };
 
 mod curve_tree;
@@ -97,7 +100,7 @@ impl PolymeshClient {
         let url = url.to_string();
         let api = Api::new(&url)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to connect to node: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to connect to node: {}", e)))?;
         Ok(PolymeshClient {
             api,
             finalize: true,
@@ -151,7 +154,7 @@ impl PolymeshClient {
     pub async fn get_asset_curve_tree(&self) -> Result<AssetCurveTree, JsValue> {
         let tree = curve_tree::AssetCurveTree::new(&self.api)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to get asset curve tree: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to get asset curve tree: {}", e)))?;
         Ok(AssetCurveTree { inner: tree })
     }
 
@@ -177,7 +180,7 @@ impl PolymeshClient {
     pub async fn get_account_curve_tree(&self) -> Result<AccountCurveTree, JsValue> {
         let tree = curve_tree::AccountCurveTree::new(&self.api)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to get account curve tree: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to get account curve tree: {}", e)))?;
         Ok(AccountCurveTree { inner: tree })
     }
 
@@ -201,7 +204,7 @@ impl PolymeshClient {
         let tree = curve_tree::FeeAccountCurveTree::new(&self.api)
             .await
             .map_err(|e| {
-                JsValue::from_str(&format!("Failed to get fee account curve tree: {}", e))
+                WasmError::chain(format!("Failed to get fee account curve tree: {}", e))
             })?;
         Ok(FeeAccountCurveTree { inner: tree })
     }
@@ -234,7 +237,7 @@ impl PolymeshClient {
     #[wasm_bindgen(js_name = newSigner)]
     pub fn new_signer(&self, s: &str) -> Result<PolymeshSigner, JsValue> {
         let signer = DefaultSigner::from_string(s, None)
-            .map_err(|e| JsValue::from_str(&format!("Failed to create signer: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to create signer: {}", e)))?;
         Ok(PolymeshSigner::new(signer, &self.api, self.finalize))
     }
 
@@ -252,7 +255,7 @@ impl PolymeshClient {
         alice
             .onboard_signer(account_id)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to onboard signer: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to onboard signer: {}", e)))?;
 
         Ok(())
     }
@@ -288,7 +291,7 @@ impl PolymeshClient {
         roles: Vec<String>,
     ) -> Result<(), JsValue> {
         let did = signer.get_did().await?.ok_or_else(|| {
-            JsValue::from_str("Signer has no identity. Call `onboardSigner` first.")
+            WasmError::invalid_input("Signer has no identity. Call `onboardSigner` first.")
         })?;
         let scopes = signer::role_claim_scopes(&roles)?;
         let _alice_guard = self.alice_lock.lock().await;
@@ -296,7 +299,7 @@ impl PolymeshClient {
         alice
             .add_custom_kyc_claims(did, scopes)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to add role claims: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to add role claims: {}", e)))?;
         Ok(())
     }
 
@@ -336,12 +339,12 @@ impl PolymeshClient {
             .api
             .query()
             .confidential_assets()
-            .account_did(scale_convert(&account.inner))
+            .account_did(scale_convert(&account.inner)?)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to query identity: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to query identity: {}", e)))?;
 
         match identity {
-            Some(did) => Ok(identity_id_to_jsvalue(&did)),
+            Some(did) => Ok(did_to_js(&did)),
             None => Ok(JsValue::NULL),
         }
     }
@@ -387,13 +390,13 @@ impl PolymeshClient {
             .keys(asset_id)
             .await
             .map_err(|e| {
-                JsValue::from_str(&format!(
+                WasmError::chain(format!(
                     "Failed to query DART asset keys for Asset ID {}: {}",
                     asset_id, e
                 ))
             })?
             .ok_or_else(|| {
-                JsValue::from_str(&format!("No DART asset found for Asset ID {}", asset_id))
+                WasmError::chain(format!("No DART asset found for Asset ID {}", asset_id))
             })?;
         let frozen = self
             .api
@@ -402,7 +405,7 @@ impl PolymeshClient {
             .asset_frozen(asset_id)
             .await
             .map_err(|e| {
-                JsValue::from_str(&format!(
+                WasmError::chain(format!(
                     "Failed to query frozen status for Asset ID {}: {}",
                     asset_id, e
                 ))
@@ -412,7 +415,7 @@ impl PolymeshClient {
             inner: NativeAssetState {
                 asset_id,
                 frozen,
-                keys: scale_convert(&keys),
+                keys: scale_convert(&keys)?,
             },
         })
     }
@@ -430,8 +433,8 @@ impl PolymeshClient {
     ///   context.
     ///
     /// # Errors
-    /// * Throws an error if a root or an asset cannot be read from the chain.
-    /// * Throws an error naming the first check the proof fails.
+    /// * Throws a `Chain` error if a root or an asset cannot be read from the chain.
+    /// * Throws a `ProofFailed` error naming the first check the proof fails.
     ///
     /// # Example
     /// ```javascript
@@ -443,9 +446,9 @@ impl PolymeshClient {
     pub async fn verify_instant_settlement(
         &self,
         proof: &InstantSettlementProof,
-        submitter: Option<JsValue>,
+        submitter: Option<BytesLike>,
     ) -> Result<(), JsValue> {
-        let ctx = crate::submitter_context(submitter)?;
+        let ctx = submitter_context(submitter.as_deref())?;
         let proof = &proof.inner;
         let query = self.api.query();
 
@@ -460,9 +463,9 @@ impl PolymeshClient {
             .confidential_assets()
             .asset_curve_tree_roots(block)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to query asset tree root: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to query asset tree root: {}", e)))?;
         if let Some(root) = root {
-            asset_roots.roots.insert(block, scale_convert(&root));
+            asset_roots.roots.insert(block, scale_convert(&root)?);
         }
 
         let mut account_roots = FetchedRoots::default();
@@ -476,10 +479,10 @@ impl PolymeshClient {
                     .account_curve_tree_roots(block)
                     .await
                     .map_err(|e| {
-                        JsValue::from_str(&format!("Failed to query account tree root: {}", e))
+                        WasmError::chain(format!("Failed to query account tree root: {}", e))
                     })?;
                 if let Some(root) = root {
-                    account_roots.roots.insert(block, scale_convert(&root));
+                    account_roots.roots.insert(block, scale_convert(&root)?);
                 }
             }
         }
@@ -492,7 +495,9 @@ impl PolymeshClient {
                 &asset_lookup,
                 &mut rand::rngs::OsRng,
             )
-            .map_err(|e| JsValue::from_str(&format!("Invalid instant settlement proof: {}", e)))
+            .map_err(|e| {
+                WasmError::proof_failed(format!("Invalid instant settlement proof: {}", e)).into()
+            })
     }
 
     /// Get settlement encrypted legs.
@@ -538,27 +543,27 @@ impl PolymeshClient {
     #[wasm_bindgen(js_name = getSettlementLegs)]
     pub async fn get_settlement_legs(
         &self,
-        settlement_ref: JsValue,
+        settlement_ref: BytesLike,
     ) -> Result<SettlementLegsEncrypted, JsValue> {
-        let settlement_ref = jsvalue_to_settlement_ref(&settlement_ref)?;
+        let settlement_ref = parse_settlement_ref(&settlement_ref)?;
         let entries = self
             .api
             .paged_query()
             .confidential_assets()
-            .settlement_legs(scale_convert(&settlement_ref))
+            .settlement_legs(scale_convert(&settlement_ref)?)
             .entries();
         tokio::pin!(entries);
 
         let mut legs = Vec::new();
         while let Some(entry) = entries.next().await {
             let (_key, leg) = entry.map_err(|e| {
-                JsValue::from_str(&format!(
+                WasmError::chain(format!(
                     "Failed to query settlement legs for settlement ID {:?}: {}",
                     settlement_ref, e
                 ))
             })?;
             if let Some(leg) = leg {
-                legs.push(scale_convert(&leg));
+                legs.push(scale_convert(&leg)?);
             } else {
                 break;
             }
@@ -604,13 +609,13 @@ impl PolymeshClient {
             .get_block_hash(block_number)
             .await
             .map_err(|e| {
-                JsValue::from_str(&format!(
+                WasmError::chain(format!(
                     "Failed to get block hash for block number {}: {}",
                     block_number, e
                 ))
             })?
             .ok_or_else(|| {
-                JsValue::from_str(&format!(
+                WasmError::chain(format!(
                     "No block hash found for block number {}",
                     block_number
                 ))
@@ -621,7 +626,7 @@ impl PolymeshClient {
             .confidential_assets()
             .account_leaves(leaf_index)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to query account leaf: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to query account leaf: {}", e)))?;
         if let Some(leaf) = leaf {
             return Ok(Some(leaf.encode().as_slice().into()));
         }
@@ -651,13 +656,9 @@ impl PolymeshClient {
         location: Uint8Array,
         block_number: BlockNumber,
     ) -> Result<Option<Uint8Array>, JsValue> {
-        let location = location.to_vec();
-        let location = Decode::decode(&mut &location[..]).map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to decode account inner node location: {}",
-                e
-            ))
-        })?;
+        // Read from the typed array's contents: `to_vec()` reads its own `length`, which may lie.
+        let location = crate::convert::parse_uint8_array(&location)?;
+        let location = decode_exact(&location, "account inner node location")?;
         log::info!(
             "Getting account inner node at location: {:?} for block number: {:?}",
             location,
@@ -669,13 +670,13 @@ impl PolymeshClient {
             .get_block_hash(block_number)
             .await
             .map_err(|e| {
-                JsValue::from_str(&format!(
+                WasmError::chain(format!(
                     "Failed to get block hash for block number {}: {}",
                     block_number, e
                 ))
             })?
             .ok_or_else(|| {
-                JsValue::from_str(&format!(
+                WasmError::chain(format!(
                     "No block hash found for block number {}",
                     block_number
                 ))
@@ -686,9 +687,7 @@ impl PolymeshClient {
             .confidential_assets()
             .account_inner_nodes(location)
             .await
-            .map_err(|e| {
-                JsValue::from_str(&format!("Failed to query account inner node: {}", e))
-            })?;
+            .map_err(|e| WasmError::chain(format!("Failed to query account inner node: {}", e)))?;
         if let Some(node) = node {
             return Ok(Some(node.encode().as_slice().into()));
         }
@@ -728,14 +727,15 @@ impl PolymeshClient {
             .confidential_assets()
             .account_curve_tree_roots(block_number)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to query account tree root: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to query account tree root: {}", e)))?;
         if let Some(root) = root {
             Ok(root.encode().as_slice().into())
         } else {
-            Err(JsValue::from_str(&format!(
+            Err(WasmError::chain(format!(
                 "No account tree root found for block number {}",
                 block_number
-            )))
+            ))
+            .into())
         }
     }
 
@@ -776,13 +776,13 @@ impl PolymeshClient {
             .get_block_hash(block_number)
             .await
             .map_err(|e| {
-                JsValue::from_str(&format!(
+                WasmError::chain(format!(
                     "Failed to get block hash for block number {}: {}",
                     block_number, e
                 ))
             })?
             .ok_or_else(|| {
-                JsValue::from_str(&format!(
+                WasmError::chain(format!(
                     "No block hash found for block number {}",
                     block_number
                 ))
@@ -793,7 +793,7 @@ impl PolymeshClient {
             .confidential_assets()
             .asset_leaves(leaf_index)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to query asset leaf: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to query asset leaf: {}", e)))?;
         if let Some(leaf) = leaf {
             return Ok(Some(leaf.encode().as_slice().into()));
         }
@@ -823,13 +823,9 @@ impl PolymeshClient {
         location: Uint8Array,
         block_number: BlockNumber,
     ) -> Result<Option<Uint8Array>, JsValue> {
-        let location = location.to_vec();
-        let location = Decode::decode(&mut &location[..]).map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to decode asset inner node location: {}",
-                e
-            ))
-        })?;
+        // Read from the typed array's contents: `to_vec()` reads its own `length`, which may lie.
+        let location = crate::convert::parse_uint8_array(&location)?;
+        let location = decode_exact(&location, "asset inner node location")?;
         log::info!(
             "Getting asset inner node at location: {:?} for block number: {:?}",
             location,
@@ -841,13 +837,13 @@ impl PolymeshClient {
             .get_block_hash(block_number)
             .await
             .map_err(|e| {
-                JsValue::from_str(&format!(
+                WasmError::chain(format!(
                     "Failed to get block hash for block number {}: {}",
                     block_number, e
                 ))
             })?
             .ok_or_else(|| {
-                JsValue::from_str(&format!(
+                WasmError::chain(format!(
                     "No block hash found for block number {}",
                     block_number
                 ))
@@ -858,7 +854,7 @@ impl PolymeshClient {
             .confidential_assets()
             .asset_inner_nodes(location)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to query asset inner node: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to query asset inner node: {}", e)))?;
         if let Some(node) = node {
             return Ok(Some(node.encode().as_slice().into()));
         }
@@ -898,14 +894,15 @@ impl PolymeshClient {
             .confidential_assets()
             .asset_curve_tree_roots(block_number)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to query asset tree root: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to query asset tree root: {}", e)))?;
         if let Some(root) = root {
             Ok(root.encode().as_slice().into())
         } else {
-            Err(JsValue::from_str(&format!(
+            Err(WasmError::chain(format!(
                 "No asset tree root found for block number {}",
                 block_number
-            )))
+            ))
+            .into())
         }
     }
 }
@@ -965,9 +962,7 @@ impl FeeAccountCurveTree {
             .inner
             .get_path_and_root(leaf_index, block_number)
             .await
-            .map_err(|e| {
-                JsValue::from_str(&format!("Failed to get fee account leaf path: {}", e))
-            })?;
+            .map_err(|e| WasmError::chain(format!("Failed to get fee account leaf path: {}", e)))?;
 
         Ok(FeeAccountLeafPathAndRoot { path })
     }
@@ -992,7 +987,7 @@ impl FeeAccountCurveTree {
     #[wasm_bindgen(js_name = getLastBlockNumber)]
     pub async fn get_last_block_number(&self) -> Result<u32, JsValue> {
         let block_number = self.inner.get_block_number().await.map_err(|e| {
-            JsValue::from_str(&format!(
+            WasmError::chain(format!(
                 "Failed to get last block number of fee account curve tree: {}",
                 e
             ))
@@ -1058,7 +1053,7 @@ impl AccountCurveTree {
             .inner
             .get_path_and_root(leaf_index, block_number)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to get account leaf path: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to get account leaf path: {}", e)))?;
 
         Ok(AccountLeafPathAndRoot { path })
     }
@@ -1087,7 +1082,7 @@ impl AccountCurveTree {
     #[wasm_bindgen(js_name = getLastBlockNumber)]
     pub async fn get_last_block_number(&self) -> Result<u32, JsValue> {
         let block_number = self.inner.get_block_number().await.map_err(|e| {
-            JsValue::from_str(&format!(
+            WasmError::chain(format!(
                 "Failed to get last block number of account curve tree: {}",
                 e
             ))
@@ -1159,7 +1154,7 @@ impl AssetCurveTree {
             .inner
             .get_path_and_root(leaf_index, block_number)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to get asset leaf path: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to get asset leaf path: {}", e)))?;
 
         Ok(AssetLeafPathAndRoot { path })
     }
@@ -1190,7 +1185,7 @@ impl AssetCurveTree {
     #[wasm_bindgen(js_name = getLastBlockNumber)]
     pub async fn get_last_block_number(&self) -> Result<u32, JsValue> {
         let block_number = self.inner.get_block_number().await.map_err(|e| {
-            JsValue::from_str(&format!(
+            WasmError::chain(format!(
                 "Failed to get last block number of asset curve tree: {}",
                 e
             ))
@@ -1236,7 +1231,7 @@ impl AssetCurveTree {
             .inner
             .fetch_root(block_number)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to get asset tree root: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to get asset tree root: {}", e)))?;
         Ok(AssetTreeRoot { root })
     }
 
@@ -1278,11 +1273,10 @@ impl AssetCurveTree {
             .inner
             .get_path_to_leaf(leaf_index, 0, block_number)
             .await
-            .map_err(|e| JsValue::from_str(&format!("Failed to get asset leaf path: {}", e)))?;
+            .map_err(|e| WasmError::chain(format!("Failed to get asset leaf path: {}", e)))?;
         Ok(AssetLeafPath {
-            path: WrappedCanonical::wrap(&path).map_err(|e| {
-                JsValue::from_str(&format!("Failed to wrap asset leaf path: {}", e))
-            })?,
+            path: WrappedCanonical::wrap(&path)
+                .map_err(|e| WasmError::chain(format!("Failed to wrap asset leaf path: {}", e)))?,
         })
     }
 }

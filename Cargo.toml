@@ -152,7 +152,7 @@ polymesh-api-client = { version = "3.11.1", default-features = false, features =
 ], optional = true }
 
 [features]
-default = ["decode_checks"]
+default = ["decode_checks", "console_error_panic_hook"]
 #default = ["polymesh-client"]
 
 # Enables extra verification of decoded structures.

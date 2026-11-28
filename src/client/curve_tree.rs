@@ -168,7 +168,7 @@ impl AsyncCurveTreeBackend<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>
                 .await?
         };
         if let Some(root) = root {
-            Ok(scale_convert(&root))
+            Ok(scale_convert(&root)?)
         } else {
             Err(Error::Other(format!(
                 "Root not found for block number {:?}",
@@ -223,7 +223,7 @@ impl AsyncCurveTreeBackend<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>
                 .asset_leaves(leaf_index)
                 .await?
             {
-                return Ok(Some(scale_convert(&leaf)));
+                return Ok(Some(scale_convert(&leaf)?));
             }
         } else {
             if let Some(leaf) = self
@@ -233,7 +233,7 @@ impl AsyncCurveTreeBackend<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>
                 .asset_leaves(leaf_index)
                 .await?
             {
-                return Ok(Some(scale_convert(&leaf)));
+                return Ok(Some(scale_convert(&leaf)?));
             }
         }
         Ok(None)
@@ -261,7 +261,7 @@ impl AsyncCurveTreeBackend<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>
                 .asset_inner_nodes(location)
                 .await?
             {
-                return Ok(Some(scale_convert(&node)));
+                return Ok(Some(scale_convert(&node)?));
             }
         } else {
             if let Some(node) = self
@@ -271,7 +271,7 @@ impl AsyncCurveTreeBackend<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>
                 .asset_inner_nodes(location)
                 .await?
             {
-                return Ok(Some(scale_convert(&node)));
+                return Ok(Some(scale_convert(&node)?));
             }
         }
         Ok(None)
@@ -367,7 +367,7 @@ impl AsyncCurveTreeBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>
                 .await?
         };
         if let Some(root) = root {
-            Ok(scale_convert(&root))
+            Ok(scale_convert(&root)?)
         } else {
             Err(Error::Other(format!(
                 "Root not found for block number {:?}",
@@ -422,7 +422,7 @@ impl AsyncCurveTreeBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>
                 .account_leaves(leaf_index)
                 .await?
             {
-                return Ok(Some(scale_convert(&leaf)));
+                return Ok(Some(scale_convert(&leaf)?));
             }
         } else {
             if let Some(leaf) = self
@@ -432,7 +432,7 @@ impl AsyncCurveTreeBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>
                 .account_leaves(leaf_index)
                 .await?
             {
-                return Ok(Some(scale_convert(&leaf)));
+                return Ok(Some(scale_convert(&leaf)?));
             }
         }
         Ok(None)
@@ -465,7 +465,7 @@ impl AsyncCurveTreeBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>
                 .account_inner_nodes(location)
                 .await?
             {
-                return Ok(Some(scale_convert(&node)));
+                return Ok(Some(scale_convert(&node)?));
             }
         } else {
             if let Some(node) = self
@@ -475,7 +475,7 @@ impl AsyncCurveTreeBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>
                 .account_inner_nodes(location)
                 .await?
             {
-                return Ok(Some(scale_convert(&node)));
+                return Ok(Some(scale_convert(&node)?));
             }
         }
         Ok(None)
@@ -505,7 +505,7 @@ impl AsyncCurveTreeBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>
         for idx in 0..ACCOUNT_TREE_L {
             let location = node_location_to_chain(parent.child(idx as _)?);
             let node = if let Some(node) = query.account_inner_nodes(location).await? {
-                Some(scale_convert(&node))
+                Some(scale_convert(&node)?)
             } else {
                 None
             };
@@ -606,7 +606,7 @@ impl AsyncCurveTreeBackend<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTre
                 .await?
         };
         if let Some(root) = root {
-            Ok(scale_convert(&root))
+            Ok(scale_convert(&root)?)
         } else {
             Err(Error::Other(format!(
                 "Root not found for block number {:?}",
@@ -661,7 +661,7 @@ impl AsyncCurveTreeBackend<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTre
                 .fee_account_leaves(leaf_index)
                 .await?
             {
-                return Ok(Some(scale_convert(&leaf)));
+                return Ok(Some(scale_convert(&leaf)?));
             }
         } else {
             if let Some(leaf) = self
@@ -671,7 +671,7 @@ impl AsyncCurveTreeBackend<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTre
                 .fee_account_leaves(leaf_index)
                 .await?
             {
-                return Ok(Some(scale_convert(&leaf)));
+                return Ok(Some(scale_convert(&leaf)?));
             }
         }
         Ok(None)
@@ -699,7 +699,7 @@ impl AsyncCurveTreeBackend<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTre
                 .fee_account_inner_nodes(location)
                 .await?
             {
-                return Ok(Some(scale_convert(&node)));
+                return Ok(Some(scale_convert(&node)?));
             }
         } else {
             if let Some(node) = self
@@ -709,7 +709,7 @@ impl AsyncCurveTreeBackend<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTre
                 .fee_account_inner_nodes(location)
                 .await?
             {
-                return Ok(Some(scale_convert(&node)));
+                return Ok(Some(scale_convert(&node)?));
             }
         }
         Ok(None)
