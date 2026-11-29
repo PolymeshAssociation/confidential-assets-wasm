@@ -26,9 +26,9 @@ use crate::{
 use crate::{block_hash_to_jsvalue, error::Error};
 use crate::{
     keys::{AccountRegistrationProof, EncryptionPublicKey},
-    AccountAssetRegistrationProof, ReceiverAffirmationProof, ReceiverClaimProof,
-    SenderAffirmationProof, SenderCounterUpdateProof, SenderRevertAffirmationProof,
-    SettlementProof,
+    AccountAssetRegistrationProof, InstantSettlementProof, ReceiverAffirmationProof,
+    ReceiverClaimProof, SenderAffirmationProof, SenderCounterUpdateProof,
+    SenderRevertAffirmationProof, SettlementProof,
 };
 use crate::{scale_convert, AssetMintingProof};
 
@@ -282,6 +282,13 @@ impl PolymeshSigner {
     pub fn account_id(&self) -> JsValue {
         let account_id = self.signer.account();
         JsValue::from_str(&account_id.to_string())
+    }
+
+    /// Get the signer's 32-byte account ID, the `submitter` for proofs bundled into a transaction
+    /// this signer submits.
+    #[wasm_bindgen(js_name = accountIdBytes)]
+    pub fn account_id_bytes(&self) -> Vec<u8> {
+        AsRef::<[u8; 32]>::as_ref(&self.signer.account()).to_vec()
     }
 
     /// Set whether to finalize transactions.
@@ -774,6 +781,56 @@ impl PolymeshSigner {
         CreateSettlementResult::from_tx(res).await.map_err(|e| {
             JsValue::from_str(&format!(
                 "Failed to process create settlement transaction: {}",
+                e
+            ))
+        })
+    }
+
+    /// Creates and settles a settlement in one transaction.
+    ///
+    /// # Arguments
+    /// * `proof` - An `InstantSettlementProof` from `InstantSettlementProofBuilder.build()`.
+    ///
+    /// # Returns
+    /// An `InstantSettlementResult` with the block hash, the settlement reference and the new
+    /// account leaf index of every leg's sender and receiver.
+    ///
+    /// # Errors
+    /// * Throws an error if the settlement or an affirmation proof is invalid, or the settlement
+    ///   doesn't finalize.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const results = await issuer.executeInstantSettlement(builder.build());
+    /// senderState.commitPendingState(results.senderLeafIndex(0));
+    /// receiverState.commitPendingState(results.receiverLeafIndex(0));
+    /// ```
+    #[wasm_bindgen(js_name = executeInstantSettlement)]
+    pub async fn execute_instant_settlement(
+        &mut self,
+        proof: &InstantSettlementProof,
+    ) -> Result<InstantSettlementResult, JsValue> {
+        let res = self
+            .submit_and_watch(
+                self.api
+                    .call()
+                    .confidential_assets()
+                    .execute_instant_settlement(scale_convert(&proof.inner))
+                    .map_err(|e| {
+                        JsValue::from_str(&format!(
+                            "Failed to create instant settlement call: {}",
+                            e
+                        ))
+                    })?,
+            )
+            .await
+            .map_err(|e| {
+                JsValue::from_str(&format!("Failed to submit instant settlement call: {}", e))
+            })?;
+
+        InstantSettlementResult::from_tx(res).await.map_err(|e| {
+            JsValue::from_str(&format!(
+                "Failed to process instant settlement transaction: {}",
                 e
             ))
         })
@@ -1323,6 +1380,103 @@ impl CreateSettlementResult {
             Some(s_ref) => JsValue::from(settlement_ref_to_jsvalue(s_ref)),
             None => JsValue::NULL,
         }
+    }
+}
+
+/// Transaction results for executing an instant settlement.
+///
+/// Every leg inserts the sender's and then the receiver's new account leaf, so the leaf indices
+/// are in that order.
+#[wasm_bindgen]
+#[derive(Clone, Debug)]
+pub struct InstantSettlementResult {
+    pub(crate) block_hash: BlockHash,
+    pub(crate) settlement_ref: Option<SettlementRef>,
+    pub(crate) leaf_indices: Vec<u64>,
+}
+
+impl InstantSettlementResult {
+    pub async fn from_tx(mut res: TransactionResults<Api>) -> Result<Self, Error> {
+        res.ok().await?;
+        let block_hash = res.wait_in_block().await?.ok_or_else(|| {
+            Error::other("Instant settlement transaction finalized without success")
+        })?;
+
+        let mut settlement_ref = None;
+        let mut leaf_indices = Vec::new();
+        if let Some(events) = res.events().await? {
+            for event in &events.0 {
+                match &event.event {
+                    RuntimeEvent::ConfidentialAssets(
+                        ConfidentialAssetsEvent::SettlementCreated {
+                            settlement_ref: s_ref,
+                            ..
+                        },
+                    ) => settlement_ref = Some(scale_convert(s_ref)),
+                    RuntimeEvent::ConfidentialAssets(
+                        ConfidentialAssetsEvent::AccountStateLeafInserted { leaf_index, .. },
+                    ) => leaf_indices.push(*leaf_index),
+                    _ => {}
+                }
+            }
+        }
+
+        Ok(InstantSettlementResult {
+            block_hash,
+            settlement_ref,
+            leaf_indices,
+        })
+    }
+
+    fn leaf_index(&self, position: usize) -> Result<u64, JsValue> {
+        self.leaf_indices.get(position).copied().ok_or_else(|| {
+            JsValue::from_str(&format!(
+                "Instant settlement inserted only {} account leaves",
+                self.leaf_indices.len()
+            ))
+        })
+    }
+}
+
+#[wasm_bindgen]
+impl InstantSettlementResult {
+    /// Gets the block hash where the settlement executed.
+    #[wasm_bindgen(js_name = blockHash)]
+    pub fn block_hash(&self) -> JsValue {
+        block_hash_to_jsvalue(Some(self.block_hash))
+    }
+
+    /// Gets the settlement reference, or `null` if the event was not found.
+    #[wasm_bindgen(js_name = settlementRef)]
+    pub fn settlement_ref(&self) -> JsValue {
+        match &self.settlement_ref {
+            Some(s_ref) => settlement_ref_to_jsvalue(s_ref),
+            None => JsValue::NULL,
+        }
+    }
+
+    /// Gets every new account leaf index, the sender's then the receiver's for each leg.
+    #[wasm_bindgen(js_name = leafIndices)]
+    pub fn leaf_indices(&self) -> Vec<u64> {
+        self.leaf_indices.clone()
+    }
+
+    /// Gets the sender's new account leaf index for leg `leg_id`.
+    ///
+    /// # Errors
+    /// * Throws an error if the transaction has no leaf for that leg.
+    #[wasm_bindgen(js_name = senderLeafIndex)]
+    pub fn sender_leaf_index(&self, leg_id: u32) -> Result<u64, JsValue> {
+        self.leaf_index(2 * leg_id as usize)
+    }
+
+    /// Gets the receiver's new account leaf index for leg `leg_id`.
+    ///
+    /// # Errors
+    /// * Throws an error if the transaction has no leaf for that leg.
+    #[wasm_bindgen(js_name = receiverLeafIndex)]
+    pub fn receiver_leaf_index(&self, leg_id: u32) -> Result<u64, JsValue> {
+        self.leaf_index(2 * leg_id as usize + 1)
     }
 }
 

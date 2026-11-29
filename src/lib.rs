@@ -37,8 +37,8 @@ pub fn scale_convert<T1: codec::Encode, T2: codec::Decode>(t1: &T1) -> T2 {
 /// Conver `JsValue` (String or `N` byte array) to `N` length array
 pub fn jsvalue_to_array<const N: usize>(value: &JsValue) -> Result<[u8; N], JsValue> {
     if let Some(js_str) = value.as_string() {
-        let off = if js_str.starts_with("0x") { 2 } else { 0 };
-        if (js_str.len() - off) != N * 2 {
+        let hex_str = polymesh_dart::strip_hex_prefix(&js_str);
+        if hex_str.len() != N * 2 {
             return Err(JsValue::from_str(&format!(
                 "Byte array must be {} bytes ({} hex characters)",
                 N,
@@ -46,7 +46,7 @@ pub fn jsvalue_to_array<const N: usize>(value: &JsValue) -> Result<[u8; N], JsVa
             )));
         }
         let mut array = [0u8; N];
-        hex::decode_to_slice(&js_str[off..], &mut array).map_err(|e| {
+        hex::decode_to_slice(hex_str, &mut array).map_err(|e| {
             JsValue::from_str(&format!(
                 "Failed to decode byte array from hex string: {}",
                 e
@@ -84,6 +84,17 @@ pub fn jsvalue_to_settlement_ref(value: &JsValue) -> Result<SettlementRef, JsVal
     Ok(SettlementRef(bytes))
 }
 
+/// Proof context for a bundle that `submitter` submits, or the empty context when `submitter` is
+/// `None`, `null` or `undefined`. `submitter` is a 32-byte account ID as a hex string or `Uint8Array`.
+pub fn submitter_context(submitter: Option<JsValue>) -> Result<Vec<u8>, JsValue> {
+    match submitter.filter(|v| !v.is_null_or_undefined()) {
+        Some(submitter) => Ok(polymesh_dart::non_relayer_batch_proof_context(
+            &jsvalue_to_array::<32>(&submitter)?,
+        )),
+        None => Ok(Vec::new()),
+    }
+}
+
 /// Convert `SettlementRef` to `JsValue` (hex string)
 pub fn settlement_ref_to_jsvalue(settlement_ref: &SettlementRef) -> JsValue {
     JsValue::from_str(&format!("0x{}", hex::encode(settlement_ref.0)))
@@ -100,11 +111,8 @@ pub fn block_hash_to_jsvalue(hash: Option<BlockHash>) -> JsValue {
 
 /// Decode a hex string (with optional "0x"/"0X" prefix) into bytes
 pub fn hex_to_bytes(hex_str: &str) -> Result<Vec<u8>, JsValue> {
-    let hex_str = hex_str
-        .strip_prefix("0x")
-        .or_else(|| hex_str.strip_prefix("0X"))
-        .unwrap_or(hex_str);
-    hex::decode(hex_str).map_err(|e| JsValue::from_str(&format!("Invalid hex string: {}", e)))
+    hex::decode(polymesh_dart::strip_hex_prefix(hex_str))
+        .map_err(|e| JsValue::from_str(&format!("Invalid hex string: {}", e)))
 }
 
 /// Convert JS string or byte array to `Vec<u8>`

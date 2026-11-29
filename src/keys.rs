@@ -6,7 +6,7 @@ use polymesh_dart::{
     AccountPublicKeys as NativeAccountPublicKeys,
     AccountRegistrationProof as NativeAccountRegistrationProof, AssetId,
     EncryptionKeyPair as NativeEncryptionKeyPair, EncryptionPublicKey as NativeEncryptionPublicKey,
-    LegId, LegRef, LegRole, LegRoleKind, MasterSeed as NativeMasterSeed,
+    LegId, LegRef, LegRole, MasterSeed as NativeMasterSeed,
     MediatorAffirmationProof as NativeMediatorAffirmationProof,
 };
 use rand::RngCore as _;
@@ -18,7 +18,7 @@ use wasm_bindgen::prelude::*;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::{
-    jsvalue_to_balance, jsvalue_to_identity_id, jsvalue_to_settlement_ref,
+    account::checked_leg_amount, jsvalue_to_identity_id, jsvalue_to_settlement_ref,
     AccountAssetRegistration, AccountAssetState, MediatorAffirmationProof, SettlementLegEncrypted,
 };
 
@@ -33,7 +33,7 @@ impl MasterSeed {
     /// Creates a new MasterSeed from a hexadecimal seed string.
     ///
     /// # Arguments
-    /// * `seed` - A "0x"-prefixed hexadecimal string, or else a string whose raw bytes are used.
+    /// * `seed` - A "0x"- or "0X"-prefixed hexadecimal string, or else a string whose raw bytes are used.
     ///   Must decode to at least 32 bytes.
     ///
     /// # Returns
@@ -104,7 +104,7 @@ impl AccountKeys {
     /// Creates new account keys from a hexadecimal seed string.
     ///
     /// # Arguments
-    /// * `seed_hex` - A 32-byte hexadecimal string (64 hex characters), with or without "0x" prefix.
+    /// * `seed_hex` - A 32-byte hexadecimal string (64 hex characters), with or without a "0x"/"0X" prefix.
     ///
     /// # Returns
     /// A new `AccountKeys` object containing the generated secret keys.
@@ -120,8 +120,7 @@ impl AccountKeys {
     /// ```
     #[wasm_bindgen(constructor)]
     pub fn new(seed_hex: &str) -> Result<AccountKeys, JsValue> {
-        let seed_hex = seed_hex.strip_prefix("0x").unwrap_or(seed_hex);
-        let seed_bytes = hex::decode(seed_hex)
+        let seed_bytes = hex::decode(polymesh_dart::strip_hex_prefix(seed_hex))
             .map_err(|e| JsValue::from_str(&format!("Invalid hex seed: {}", e)))?;
 
         if seed_bytes.len() != 32 {
@@ -317,6 +316,9 @@ impl AccountKeys {
     /// * `accept` - Boolean indicating whether to accept (true) or reject (false) the leg.
     /// * `asset_id` - The asset ID of the settlement leg.
     /// * `amount` - The expected amount (can be null/undefined to skip check).
+    /// * `submitter` - Optional account ID of the signer that submits the proof inside an
+    ///   `InstantSettlementProof`, as 32 bytes (hex string or `Uint8Array`, e.g.
+    ///   `PolymeshSigner.accountIdBytes()`). Omit it for a standalone transaction.
     ///
     /// # Returns
     /// A `MediatorAffirmationProof` that can be submitted to the blockchain.
@@ -334,57 +336,39 @@ impl AccountKeys {
         accept: bool,
         asset_id: AssetId,
         amount: JsValue,
+        submitter: Option<JsValue>,
     ) -> Result<MediatorAffirmationProof, JsValue> {
+        let ctx = crate::submitter_context(submitter)?;
         let settlement_ref = jsvalue_to_settlement_ref(&settlement_ref)?;
         let leg_ref = LegRef::new(settlement_ref, leg_id);
         let mut rng = rand::rngs::OsRng;
-        let leg_enc = &leg_enc.inner;
-
-        // Decrypt leg.
-        let (leg, leg_role) = leg_enc
-            .try_decrypt_with_key(
-                &self.inner.enc,
-                None,
-                Some(&self.inner.acct.public),
-                None,
-                None,
-            )
-            .map_err(|e| JsValue::from_str(&format!("Failed to decrypt settlement leg: {}", e)))?;
-
-        // Verify asset id matches.
-        if leg.asset_id != asset_id {
-            return Err(JsValue::from_str("Settlement leg asset id does not match"));
-        }
-        // Verify amount matches if provided.
-        if !amount.is_null_or_undefined() {
-            let amount = jsvalue_to_balance(&amount)?;
-            if leg.amount != amount {
-                return Err(JsValue::from_str("Settlement leg amount does not match"));
-            }
-        }
-
-        // Only mediators can affirm/reject
-        let key_index = match leg_role {
-            LegRole {
-                kind: LegRoleKind::Mediator,
-                index: Some(idx),
-            } => idx,
-            _ => {
-                return Err(JsValue::from_str(
-                    "Only mediators can affirm or reject settlement legs",
-                ))
-            }
-        };
+        let (mediator_index, _) = leg_enc
+            .inner
+            .find_mediator(&self.inner.enc, &self.inner.acct.public)
+            .map_err(|e| JsValue::from_str(&format!("Failed to find mediator: {}", e)))?
+            .ok_or_else(|| {
+                JsValue::from_str("Only mediators can affirm or reject settlement legs")
+            })?;
+        let mediator_index = mediator_index as u8;
+        checked_leg_amount(
+            leg_enc,
+            LegRole::mediator(mediator_index),
+            self,
+            asset_id,
+            &amount,
+        )?;
 
         let med_enc = leg_enc
-            .mediator_encryption(key_index)
+            .inner
+            .mediator_encryption(mediator_index)
             .map_err(|e| JsValue::from_str(&format!("Failed to get mediator encryption: {}", e)))?;
-        let proof = NativeMediatorAffirmationProof::new(
+        let proof = NativeMediatorAffirmationProof::new_with_context(
             &mut rng,
             &leg_ref,
+            &ctx,
             &med_enc,
             &self.inner,
-            key_index,
+            mediator_index,
             accept,
         )
         .map_err(|e| {
@@ -395,6 +379,22 @@ impl AccountKeys {
         })?;
 
         Ok(MediatorAffirmationProof { inner: proof })
+    }
+
+    /// Checks that both secret keys are non-zero and match their public keys.
+    ///
+    /// # Errors
+    /// * Throws an error naming the inconsistent key pair.
+    ///
+    /// # Example
+    /// ```javascript
+    /// keys.checkConsistency();
+    /// ```
+    #[wasm_bindgen(js_name = checkConsistency)]
+    pub fn check_consistency(&self) -> Result<(), JsValue> {
+        self.inner
+            .check_consistency()
+            .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     /// Clears the secret keys from memory by zeroing them out.

@@ -191,6 +191,10 @@ The Node.js examples in `examples/` run full flows (account and asset registrati
    node examples/node-example-multi-leg.js
    ```
 
+   ```bash
+   node examples/node-example-instant.js
+   ```
+
 The examples onboard their own identities and role claims, using Alice as the trusted claim issuer. `examples/node-example-keys.js` needs no chain.
 
 ## API Documentation
@@ -338,6 +342,7 @@ See the `examples/` directory for complete working examples:
 - `node-example-keys.js` - Key generation, asset state and registration proofs, no chain needed
 - `node-example.js` - Single-leg settlement with PolymeshClient
 - `node-example-multi-leg.js` - Multi-leg settlement with PolymeshClient
+- `node-example-instant.js` - Instant settlement, created and settled in one transaction, with PolymeshClient
 - `node-example-account-leaf-path-and-root.js`, `node-example-asset-leaf-path-and-root.js` - Curve tree leaf paths
 
 ## Using with Polkadot.js (Without PolymeshClient)
