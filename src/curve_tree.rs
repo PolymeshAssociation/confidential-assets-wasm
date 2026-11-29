@@ -1,4 +1,4 @@
-use crate::convert::{parse_bytes, parse_u32, parse_u8};
+use crate::convert::{parse_bytes, parse_u32, parse_u64, parse_u8};
 use crate::core::codec::{decode_exact, decode_exact_with};
 use crate::{WasmError, WasmResult};
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,8 +18,6 @@ use polymesh_dart::{
     BlockNumber, ChildIndex, LeafIndex, NodeLevel, WrappedCanonical, ACCOUNT_TREE_L,
     ACCOUNT_TREE_M, ASSET_TREE_L, ASSET_TREE_M, FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M,
 };
-
-use crate::Error;
 
 pub type NativeAssetLeaf = CompressedLeafValue<AssetTreeConfig>;
 pub type NativeAssetLeafPath = WrappedCanonical<CurveTreePath<ASSET_TREE_L, AssetTreeConfig>>;
@@ -58,6 +56,25 @@ pub struct FeeAccountLeafPathAndRoot {
 
 wasm_codec!(FeeAccountLeafPathAndRoot, path: NativeFeeAccountLeafPathAndRoot, "fee account leaf path and root");
 
+#[wasm_bindgen]
+impl FeeAccountLeafPathAndRoot {
+    /// The block of the fee account tree root this path ends at, read from the path (no request to the
+    /// node). A proof built from it is against this block's root.
+    ///
+    /// # Returns
+    /// The block number, a `number`.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const pathAndRoot = await feeAccountCurveTree.getLeafPathAndRoot(leafIndex);
+    /// console.log(`Root at block ${pathAndRoot.rootBlock()}`);
+    /// ```
+    #[wasm_bindgen(js_name = rootBlock)]
+    pub fn root_block(&self) -> u32 {
+        self.path.block_number
+    }
+}
+
 /// Account leaf path and root.
 ///
 /// Contains both the curve tree path from an account leaf to the root and the root value itself
@@ -72,30 +89,20 @@ wasm_codec!(AccountLeafPathAndRoot, path: NativeAccountLeafPathAndRoot, "account
 
 #[wasm_bindgen]
 impl AccountLeafPathAndRoot {
-    /// Gets the block number at which this root was generated.
-    ///
-    /// The block number indicates at which blockchain state the curve tree root was calculated.
-    /// This is important for ensuring proofs are verified against the correct historical state.
+    /// The block of the account tree root this path ends at, read from the path (no request to the
+    /// node). A proof built from it names the same block as its `rootBlock()`.
     ///
     /// # Returns
-    /// The block number as a `u32`.
-    ///
-    /// # Errors
-    /// * Throws an error if the block number cannot be extracted from the path.
+    /// The block number, a `number`.
     ///
     /// # Example
     /// ```javascript
-    /// const accountCurveTree = await client.getAccountCurveTree();
     /// const pathAndRoot = await accountCurveTree.getLeafPathAndRoot(leafIndex);
-    /// const blockNumber = pathAndRoot.getBlockNumber();
-    /// console.log(`Root calculated at block ${blockNumber}`);
+    /// console.log(`Root at block ${pathAndRoot.rootBlock()}`);
     /// ```
-    #[wasm_bindgen(js_name = getBlockNumber)]
-    pub fn get_block_number(&self) -> Result<u32, JsValue> {
-        self.path
-            .get_block_number()
-            .map_err(|e| WasmError::decode_failed(format!("Failed to get block number: {}", e)))
-            .map_err(JsValue::from)
+    #[wasm_bindgen(js_name = rootBlock)]
+    pub fn root_block(&self) -> u32 {
+        self.path.block_number
     }
 }
 
@@ -127,40 +134,49 @@ impl AssetLeafPathAndRoot {
     /// ```javascript
     /// const assetCurveTree = await client.getAssetCurveTree();
     /// const pathAndRoot = await assetCurveTree.getLeafPathAndRoot(assetState.leafIndex());
-    /// const root = pathAndRoot.getRoot();
+    /// const root = pathAndRoot.root();
     /// ```
-    #[wasm_bindgen(js_name = getRoot)]
-    pub fn get_root(&self) -> Result<AssetTreeRoot, JsValue> {
+    pub fn root(&self) -> Result<AssetTreeRoot, JsValue> {
         let root = self.path.root().map_err(|e| {
             WasmError::decode_failed(format!("Failed to get asset tree root: {}", e))
         })?;
         Ok(AssetTreeRoot { root })
     }
 
-    /// Gets the block number at which this root was generated.
-    ///
-    /// The block number indicates at which blockchain state the curve tree root was calculated.
-    /// This is critical for settlement proofs as they must reference a specific block state.
+    /// The block of the asset tree root this path ends at, read from the path (no request to the
+    /// node). It is the block a `SettlementBuilder` built with this path's `root()` takes, and the
+    /// block the settlement proof names (`SettlementProof.rootBlock()`).
     ///
     /// # Returns
-    /// The block number as a `u32`.
-    ///
-    /// # Errors
-    /// * Throws an error if the block number cannot be extracted from the path.
+    /// The block number, a `number`.
     ///
     /// # Example
     /// ```javascript
-    /// const assetCurveTree = await client.getAssetCurveTree();
-    /// const pathAndRoot = await assetCurveTree.getLeafPathAndRoot(assetState.leafIndex());
-    /// const blockNumber = pathAndRoot.getBlockNumber();
-    /// console.log(`Asset root at block ${blockNumber}`);
+    /// const pathAndRoot = await assetCurveTree.getLeafPathAndRoot(leafIndex);
+    /// console.log(`Root at block ${pathAndRoot.rootBlock()}`);
     /// ```
-    #[wasm_bindgen(js_name = getBlockNumber)]
-    pub fn get_block_number(&self) -> Result<u32, JsValue> {
-        self.path
-            .get_block_number()
-            .map_err(|e| WasmError::decode_failed(format!("Failed to get block number: {}", e)))
-            .map_err(JsValue::from)
+    #[wasm_bindgen(js_name = rootBlock)]
+    pub fn root_block(&self) -> u32 {
+        self.path.block_number
+    }
+
+    /// The asset's curve tree path, without the root: what `SettlementBuilder.addAssetPath`
+    /// takes. With `root()` and `rootBlock()` it builds a settlement from one
+    /// `getLeafPathAndRoot` read, so the path, the root and the block all come from one block.
+    ///
+    /// # Returns
+    /// An `AssetLeafPath`.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const pathAndRoot = await assetCurveTree.getLeafPathAndRoot(assetState.leafIndex());
+    /// const builder = new SettlementBuilder("memo", pathAndRoot.rootBlock(), pathAndRoot.root());
+    /// builder.addAssetPath(assetId, pathAndRoot.path());
+    /// ```
+    pub fn path(&self) -> AssetLeafPath {
+        AssetLeafPath {
+            path: self.path.path.clone(),
+        }
     }
 }
 
@@ -269,7 +285,7 @@ pub struct LeafPathBuilder<const L: usize, const M: usize, C: CurveTreeConfig> {
     pub leaves: BTreeMap<LeafIndex, CompressedLeafValue<C>>,
     pub leaf_range: (LeafIndex, LeafIndex),
     pub leaf_indices: Vec<LeafIndex>,
-    pub root: Option<Vec<u8>>,
+    pub root: Option<CompressedCurveTreeRoot<L, M, C>>,
 }
 
 /// The inner node locations and leaf indices a leaf path needs, and the leaf index range.
@@ -482,8 +498,7 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
     /// builder.set_root(&root_bytes)?;
     /// ```
     pub fn set_root(&mut self, root: &[u8]) -> WasmResult<()> {
-        decode_exact::<CompressedCurveTreeRoot<L, M, C>>(root, "curve tree root")?;
-        self.root = Some(root.to_vec());
+        self.root = Some(decode_exact(root, "curve tree root")?);
         Ok(())
     }
 
@@ -677,11 +692,11 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
 impl<const L: usize, const M: usize, C: CurveTreeConfig> CurveTreeBackend<L, M, C>
     for LeafPathBuilder<L, M, C>
 {
-    type Error = crate::Error;
+    type Error = WasmError;
     type Updater = DefaultCurveTreeUpdater<L, M, C>;
 
-    fn new(_height: NodeLevel) -> Result<Self, Self::Error> {
-        Err(crate::Error::other(
+    fn new(_height: NodeLevel) -> WasmResult<Self> {
+        Err(WasmError::internal(
             "LeafPathBuilder does not support new()",
         ))
     }
@@ -692,27 +707,21 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> CurveTreeBackend<L, M, 
         C::parameters()
     }
 
-    fn get_block_number(&self) -> Result<BlockNumber, Self::Error> {
+    fn get_block_number(&self) -> WasmResult<BlockNumber> {
         Ok(self.block_number)
     }
 
+    /// The root `set_root` decoded.
     fn fetch_root(
         &self,
         _block_number: Option<BlockNumber>,
-    ) -> Result<CompressedCurveTreeRoot<L, M, C>, Self::Error> {
-        if let Some(root) = &self.root {
-            let decoded_root =
-                decode_exact_with(root, |e| format!("Failed to decode curve tree root: {}", e))
-                    .map_err(|e| crate::Error::other(&e.message))?;
-            Ok(decoded_root)
-        } else {
-            Err(crate::Error::other(
-                "Curve tree root not set in LeafPathBuilder",
-            ))
-        }
+    ) -> WasmResult<CompressedCurveTreeRoot<L, M, C>> {
+        self.root
+            .clone()
+            .ok_or_else(|| WasmError::invalid_input("Curve tree root not set in LeafPathBuilder"))
     }
 
-    fn height(&self, _block_number: Option<BlockNumber>) -> Result<NodeLevel, Error> {
+    fn height(&self, _block_number: Option<BlockNumber>) -> WasmResult<NodeLevel> {
         Ok(self.height)
     }
 
@@ -724,7 +733,7 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> CurveTreeBackend<L, M, 
         &self,
         leaf_index: LeafIndex,
         _block_number: Option<BlockNumber>,
-    ) -> Result<Option<CompressedLeafValue<C>>, Error> {
+    ) -> WasmResult<Option<CompressedLeafValue<C>>> {
         Ok(self.leaves.get(&leaf_index).copied())
     }
 
@@ -736,7 +745,7 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> CurveTreeBackend<L, M, 
         &self,
         location: NodeLocation<L>,
         _block_number: Option<BlockNumber>,
-    ) -> Result<Option<CompressedInner<M, C>>, Error> {
+    ) -> WasmResult<Option<CompressedInner<M, C>>> {
         Ok(self.nodes.get(&location).cloned())
     }
 }
@@ -746,7 +755,7 @@ type AssetLeafPathBuilderType = CurveTreeWithBackend<
     ASSET_TREE_M,
     AssetTreeConfig,
     LeafPathBuilder<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>,
-    Error,
+    WasmError,
 >;
 
 /// Asset leaf path builder.
@@ -757,9 +766,9 @@ type AssetLeafPathBuilderType = CurveTreeWithBackend<
 ///
 /// # Workflow
 /// 1. Create a new builder with the target leaf index, tree height, and block number
-/// 2. Get the list of node locations needed from `getNodeLocations()`
+/// 2. Get the list of node locations needed from `nodeLocations()`
 /// 3. Query the blockchain for inner nodes at those locations
-/// 4. Get the range of leaf indices needed from `getMinLeafIndex()` / `getMaxLeafIndex()`
+/// 4. Get the range of leaf indices needed from `minLeafIndex()` / `maxLeafIndex()`
 /// 5. Query the blockchain for those leaves
 /// 6. Query the blockchain for the tree root at the block number
 /// 7. Set all the data using `setLeaf()`, `setNodeAtIndex()`, and `setRoot()`
@@ -776,15 +785,15 @@ type AssetLeafPathBuilderType = CurveTreeWithBackend<
 /// const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
 ///
 /// // Query and set leaves
-/// const minLeaf = builder.getMinLeafIndex();
-/// const maxLeaf = builder.getMaxLeafIndex();
+/// const minLeaf = builder.minLeafIndex();
+/// const maxLeaf = builder.maxLeafIndex();
 /// for (let i = minLeaf; i < maxLeaf; i++) {
 ///   const leaf = await client.getAssetLeaf(i, blockNumber);
 ///   builder.setLeaf(i, leaf);
 /// }
 ///
 /// // Query and set inner nodes
-/// const nodeLocations = builder.getNodeLocations();
+/// const nodeLocations = builder.nodeLocations();
 /// for (let i = 0; i < nodeLocations.length; i++) {
 ///   const node = await client.getAssetInnerNode(nodeLocations[i], blockNumber);
 ///   builder.setNodeAtIndex(i, node);
@@ -805,8 +814,8 @@ pub struct AssetLeafPathBuilder {
 
 impl AssetLeafPathBuilder {
     /// Sets the tree root, as `setRoot` does. For Rust callers.
-    pub fn set_root(&mut self, root: &[u8]) -> Result<(), JsValue> {
-        self.tree.backend.set_root(root).map_err(JsValue::from)
+    pub fn set_root(&mut self, root: &[u8]) -> WasmResult<()> {
+        self.tree.backend.set_root(root)
     }
 }
 
@@ -815,14 +824,19 @@ impl AssetLeafPathBuilder {
     /// Creates a new asset leaf path builder.
     ///
     /// # Arguments
-    /// * `leaf_index` - The index of the target leaf in the tree (typically from `assetState.leafIndex()`)
+    /// * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from `assetState.leafIndex()`)
     /// * `height` - The height of the tree at `block_number`: read it with
     ///   `PolymeshClient.getAssetTreeHeight(blockNumber)`. The chain grows the tree as it fills (a Polymesh
     ///   v8.2.1 chain starts at 1), so don't hard-code it.
-    /// * `block_number` - The block number at which to build the path
+    /// * `blockNumber` - The block number at which to build the path
     ///
     /// # Returns
     /// A new `AssetLeafPathBuilder` instance ready to collect tree data.
+    ///
+    /// # Errors
+    /// * `InvalidInput` if `leaf_index` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+    ///   or wrapped: `-1n`, `0` and `"0"` all throw), or if `height` or `block_number` isn't an
+    ///   integer `number` in range.
     ///
     /// # Example
     /// ```javascript
@@ -833,10 +847,12 @@ impl AssetLeafPathBuilder {
     /// ```
     #[wasm_bindgen(constructor)]
     pub fn new(
-        leaf_index: LeafIndex,
+        #[wasm_bindgen(js_name = leafIndex, unchecked_param_type = "bigint")] leaf_index: JsValue,
         #[wasm_bindgen(unchecked_param_type = "number")] height: JsValue,
-        #[wasm_bindgen(unchecked_param_type = "number")] block_number: JsValue,
+        #[wasm_bindgen(js_name = blockNumber, unchecked_param_type = "number")]
+        block_number: JsValue,
     ) -> Result<Self, JsValue> {
+        let leaf_index = parse_u64(&leaf_index, "leafIndex")?;
         let height = parse_u8(&height, "height")?;
         let block_number = parse_u32(&block_number, "blockNumber")?;
         let backend = LeafPathBuilder::new(leaf_index, height, block_number)?;
@@ -852,15 +868,14 @@ impl AssetLeafPathBuilder {
     /// This represents the branching factor (arity) of the tree - how many children each node has.
     ///
     /// # Returns
-    /// The tree arity as a number (typically 4 for asset trees).
+    /// The tree arity as a number: 64 for the asset tree in DART v1.
     ///
     /// # Example
     /// ```javascript
     /// const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-    /// console.log(`Tree arity: ${builder.getL()}`); // 4
+    /// console.log(`Tree arity: ${builder.l()}`); // 64
     /// ```
-    #[wasm_bindgen(js_name = getL)]
-    pub fn get_l(&self) -> usize {
+    pub fn l(&self) -> usize {
         ASSET_TREE_L
     }
 
@@ -869,15 +884,14 @@ impl AssetLeafPathBuilder {
     /// This represents the maximum number of children stored in each compressed inner node.
     ///
     /// # Returns
-    /// The compression parameter as a number.
+    /// The compression parameter as a number: 1 in DART v1.
     ///
     /// # Example
     /// ```javascript
     /// const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-    /// console.log(`Compression parameter: ${builder.getM()}`);
+    /// console.log(`Compression parameter: ${builder.m()}`);
     /// ```
-    #[wasm_bindgen(js_name = getM)]
-    pub fn get_m(&self) -> usize {
+    pub fn m(&self) -> usize {
         ASSET_TREE_M
     }
 
@@ -892,14 +906,14 @@ impl AssetLeafPathBuilder {
     /// # Example
     /// ```javascript
     /// const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-    /// const nodeLocations = builder.getNodeLocations();
+    /// const nodeLocations = builder.nodeLocations();
     /// for (let i = 0; i < nodeLocations.length; i++) {
     ///   const node = await client.getAssetInnerNode(nodeLocations[i], blockNumber);
     ///   builder.setNodeAtIndex(i, node);
     /// }
     /// ```
-    #[wasm_bindgen(js_name = getNodeLocations)]
-    pub fn get_node_locations(&self) -> Vec<Uint8Array> {
+    #[wasm_bindgen(js_name = nodeLocations)]
+    pub fn node_locations(&self) -> Vec<Uint8Array> {
         self.tree
             .backend
             .node_locations
@@ -918,20 +932,20 @@ impl AssetLeafPathBuilder {
     /// # Example
     /// ```javascript
     /// const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-    /// const leafIndices = builder.getLeafIndices();
+    /// const leafIndices = builder.leafIndices();
     /// for (const index of leafIndices) {
     ///   const leaf = await client.getAssetLeaf(index, blockNumber);
     ///   builder.setLeaf(index, leaf);
     /// }
     /// ```
-    #[wasm_bindgen(js_name = getLeafIndices)]
-    pub fn get_leaf_indices(&self) -> Vec<LeafIndex> {
+    #[wasm_bindgen(js_name = leafIndices)]
+    pub fn leaf_indices(&self) -> Vec<LeafIndex> {
         self.tree.backend.leaf_indices.clone()
     }
 
     /// Gets the minimum leaf index that needs to be queried.
     ///
-    /// Combined with `getMaxLeafIndex()`, this defines a range of leaves to query.
+    /// Combined with `maxLeafIndex()`, this defines a range of leaves to query.
     ///
     /// # Returns
     /// The minimum leaf index as a number.
@@ -939,21 +953,21 @@ impl AssetLeafPathBuilder {
     /// # Example
     /// ```javascript
     /// const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-    /// const minLeaf = builder.getMinLeafIndex();
-    /// const maxLeaf = builder.getMaxLeafIndex();
+    /// const minLeaf = builder.minLeafIndex();
+    /// const maxLeaf = builder.maxLeafIndex();
     /// for (let i = minLeaf; i < maxLeaf; i++) {
     ///   const leaf = await client.getAssetLeaf(i, blockNumber);
     ///   builder.setLeaf(i, leaf);
     /// }
     /// ```
-    #[wasm_bindgen(js_name = getMinLeafIndex)]
-    pub fn get_min_leaf_index(&self) -> LeafIndex {
+    #[wasm_bindgen(js_name = minLeafIndex)]
+    pub fn min_leaf_index(&self) -> LeafIndex {
         self.tree.backend.get_min_leaf_index()
     }
 
     /// Gets the maximum leaf index that needs to be queried.
     ///
-    /// Combined with `getMinLeafIndex()`, this defines a range of leaves to query.
+    /// Combined with `minLeafIndex()`, this defines a range of leaves to query.
     ///
     /// # Returns
     /// The maximum leaf index as a number (exclusive - use `i < maxLeaf` in loops).
@@ -961,15 +975,15 @@ impl AssetLeafPathBuilder {
     /// # Example
     /// ```javascript
     /// const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-    /// const minLeaf = builder.getMinLeafIndex();
-    /// const maxLeaf = builder.getMaxLeafIndex();
+    /// const minLeaf = builder.minLeafIndex();
+    /// const maxLeaf = builder.maxLeafIndex();
     /// for (let i = minLeaf; i < maxLeaf; i++) {
     ///   const leaf = await client.getAssetLeaf(i, blockNumber);
     ///   builder.setLeaf(i, leaf);
     /// }
     /// ```
-    #[wasm_bindgen(js_name = getMaxLeafIndex)]
-    pub fn get_max_leaf_index(&self) -> LeafIndex {
+    #[wasm_bindgen(js_name = maxLeafIndex)]
+    pub fn max_leaf_index(&self) -> LeafIndex {
         self.tree.backend.get_max_leaf_index()
     }
 
@@ -998,17 +1012,19 @@ impl AssetLeafPathBuilder {
     ) -> Result<(), JsValue> {
         // Read from the typed array's contents, never through wasm-bindgen's `&[u8]` glue (see
         // `parse_uint8_array`), or decoded from hex, as `setLeaf` reads a leaf.
-        self.set_root(&parse_bytes(&root)?)
+        Ok(self.set_root(&parse_bytes(&root)?)?)
     }
 
     /// Sets a leaf value at the specified index.
     ///
     /// # Arguments
-    /// * `leaf_index` - The index of the leaf in the tree
+    /// * `leafIndex` - The index of the leaf in the tree, a `bigint` from 0 to 2^64 - 1
     /// * `leaf` - The SCALE-encoded leaf value, as a `Uint8Array` or a hex string (`0x`, `0X` or no
     ///   prefix), or `null`/`undefined` to remove it
     ///
     /// # Errors
+    /// * `InvalidInput` if `leaf_index` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+    ///   or wrapped: `-1n`, `0` and `"0"` all throw).
     /// * `InvalidInput` if the leaf is not a `Uint8Array`, a hex string, `null` or `undefined`
     ///   (a number or an array is not coerced).
     /// * `DecodeFailed` if the leaf data cannot be decoded, or `TrailingBytes` if data follows it.
@@ -1016,20 +1032,21 @@ impl AssetLeafPathBuilder {
     /// # Example
     /// ```javascript
     /// const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-    /// const leaf = await client.getAssetLeaf(0, blockNumber);
-    /// builder.setLeaf(0, leaf);
+    /// const leaf = await client.getAssetLeaf(0n, blockNumber);
+    /// builder.setLeaf(0n, leaf);
     /// ```
     #[wasm_bindgen(js_name = setLeaf)]
     pub fn set_leaf(
         &mut self,
-        leaf_index: LeafIndex,
+        #[wasm_bindgen(js_name = leafIndex, unchecked_param_type = "bigint")] leaf_index: JsValue,
         #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] leaf: Option<JsValue>,
     ) -> Result<(), JsValue> {
+        let leaf_index = parse_u64(&leaf_index, "leafIndex")?;
         let leaf = leaf.as_ref().map(parse_bytes).transpose()?;
         self.tree
             .backend
             .set_leaf(leaf_index, leaf.as_deref())
-            // v0.1's text, from the `Display` of `Error::Other`.
+            // v0.1's text, with the `other error: ` of v0.1's error type.
             .map_err(|e| {
                 WasmError::new(
                     e.code,
@@ -1041,10 +1058,10 @@ impl AssetLeafPathBuilder {
 
     /// Sets an inner node at the specified location index.
     ///
-    /// The location index corresponds to the position in the array returned by `getNodeLocations()`.
+    /// The location index corresponds to the position in the array returned by `nodeLocations()`.
     ///
     /// # Arguments
-    /// * `location_index` - The index in the node locations array
+    /// * `locationIndex` - The index in the node locations array
     /// * `node` - The SCALE-encoded inner node, as a `Uint8Array` or a hex string (`0x`, `0X` or no
     ///   prefix), or `null`/`undefined` to remove it
     ///
@@ -1057,7 +1074,7 @@ impl AssetLeafPathBuilder {
     /// # Example
     /// ```javascript
     /// const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-    /// const nodeLocations = builder.getNodeLocations();
+    /// const nodeLocations = builder.nodeLocations();
     /// for (let i = 0; i < nodeLocations.length; i++) {
     ///   const node = await client.getAssetInnerNode(nodeLocations[i], blockNumber);
     ///   builder.setNodeAtIndex(i, node);
@@ -1066,7 +1083,8 @@ impl AssetLeafPathBuilder {
     #[wasm_bindgen(js_name = setNodeAtIndex)]
     pub fn set_node_at_index(
         &mut self,
-        #[wasm_bindgen(unchecked_param_type = "number")] location_index: JsValue,
+        #[wasm_bindgen(js_name = locationIndex, unchecked_param_type = "number")]
+        location_index: JsValue,
         #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] node: Option<JsValue>,
     ) -> Result<(), JsValue> {
         let location_index = parse_u32(&location_index, "locationIndex")? as usize;
@@ -1074,7 +1092,7 @@ impl AssetLeafPathBuilder {
         self.tree
             .backend
             .set_node_at_index(location_index, node.as_deref())
-            // v0.1's text, from the `Display` of `Error::Other`.
+            // v0.1's text, with the `other error: ` of v0.1's error type.
             .map_err(|e| {
                 WasmError::new(
                     e.code,
@@ -1135,15 +1153,15 @@ impl AssetLeafPathBuilder {
     /// const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
     ///
     /// // Set all leaves
-    /// const minLeaf = builder.getMinLeafIndex();
-    /// const maxLeaf = builder.getMaxLeafIndex();
+    /// const minLeaf = builder.minLeafIndex();
+    /// const maxLeaf = builder.maxLeafIndex();
     /// for (let i = minLeaf; i < maxLeaf; i++) {
     ///   const leaf = await client.getAssetLeaf(i, blockNumber);
     ///   builder.setLeaf(i, leaf);
     /// }
     ///
     /// // Set all inner nodes
-    /// const nodeLocations = builder.getNodeLocations();
+    /// const nodeLocations = builder.nodeLocations();
     /// for (let i = 0; i < nodeLocations.length; i++) {
     ///   const node = await client.getAssetInnerNode(nodeLocations[i], blockNumber);
     ///   builder.setNodeAtIndex(i, node);
@@ -1174,7 +1192,7 @@ type AccountLeafPathBuilderType = CurveTreeWithBackend<
     ACCOUNT_TREE_M,
     AccountTreeConfig,
     LeafPathBuilder<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>,
-    Error,
+    WasmError,
 >;
 
 /// Account leaf path builder.
@@ -1188,9 +1206,9 @@ type AccountLeafPathBuilderType = CurveTreeWithBackend<
 ///
 /// # Workflow
 /// 1. Create a new builder with the target leaf index, tree height, and block number
-/// 2. Get the list of node locations needed from `getNodeLocations()`
+/// 2. Get the list of node locations needed from `nodeLocations()`
 /// 3. Query the blockchain for inner nodes at those locations
-/// 4. Get the range of leaf indices needed from `getMinLeafIndex()` / `getMaxLeafIndex()`
+/// 4. Get the range of leaf indices needed from `minLeafIndex()` / `maxLeafIndex()`
 /// 5. Query the blockchain for those leaves
 /// 6. Query the blockchain for the tree root at the block number
 /// 7. Set all the data using `setLeaf()`, `setNodeAtIndex()`, and `setRoot()`
@@ -1207,15 +1225,15 @@ type AccountLeafPathBuilderType = CurveTreeWithBackend<
 /// const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
 ///
 /// // Query and set leaves
-/// const minLeaf = builder.getMinLeafIndex();
-/// const maxLeaf = builder.getMaxLeafIndex();
+/// const minLeaf = builder.minLeafIndex();
+/// const maxLeaf = builder.maxLeafIndex();
 /// for (let i = minLeaf; i < maxLeaf; i++) {
 ///   const leaf = await client.getAccountLeaf(i, blockNumber);
 ///   builder.setLeaf(i, leaf);
 /// }
 ///
 /// // Query and set inner nodes
-/// const nodeLocations = builder.getNodeLocations();
+/// const nodeLocations = builder.nodeLocations();
 /// for (let i = 0; i < nodeLocations.length; i++) {
 ///   const node = await client.getAccountInnerNode(nodeLocations[i], blockNumber);
 ///   builder.setNodeAtIndex(i, node);
@@ -1236,8 +1254,8 @@ pub struct AccountLeafPathBuilder {
 
 impl AccountLeafPathBuilder {
     /// Sets the tree root, as `setRoot` does. For Rust callers.
-    pub fn set_root(&mut self, root: &[u8]) -> Result<(), JsValue> {
-        self.tree.backend.set_root(root).map_err(JsValue::from)
+    pub fn set_root(&mut self, root: &[u8]) -> WasmResult<()> {
+        self.tree.backend.set_root(root)
     }
 }
 
@@ -1246,14 +1264,19 @@ impl AccountLeafPathBuilder {
     /// Creates a new account leaf path builder.
     ///
     /// # Arguments
-    /// * `leaf_index` - The index of the target leaf in the tree (typically from account state)
+    /// * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from account state)
     /// * `height` - The height of the tree at `block_number`: read it with
     ///   `PolymeshClient.getAccountTreeHeight(blockNumber)`. The chain grows the tree as it fills (a Polymesh
     ///   v8.2.1 chain starts at 1), so don't hard-code it.
-    /// * `block_number` - The block number at which to build the path
+    /// * `blockNumber` - The block number at which to build the path
     ///
     /// # Returns
     /// A new `AccountLeafPathBuilder` instance ready to collect tree data.
+    ///
+    /// # Errors
+    /// * `InvalidInput` if `leaf_index` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+    ///   or wrapped: `-1n`, `0` and `"0"` all throw), or if `height` or `block_number` isn't an
+    ///   integer `number` in range.
     ///
     /// # Example
     /// ```javascript
@@ -1264,10 +1287,12 @@ impl AccountLeafPathBuilder {
     /// ```
     #[wasm_bindgen(constructor)]
     pub fn new(
-        leaf_index: LeafIndex,
+        #[wasm_bindgen(js_name = leafIndex, unchecked_param_type = "bigint")] leaf_index: JsValue,
         #[wasm_bindgen(unchecked_param_type = "number")] height: JsValue,
-        #[wasm_bindgen(unchecked_param_type = "number")] block_number: JsValue,
+        #[wasm_bindgen(js_name = blockNumber, unchecked_param_type = "number")]
+        block_number: JsValue,
     ) -> Result<Self, JsValue> {
+        let leaf_index = parse_u64(&leaf_index, "leafIndex")?;
         let height = parse_u8(&height, "height")?;
         let block_number = parse_u32(&block_number, "blockNumber")?;
         let backend = LeafPathBuilder::new(leaf_index, height, block_number)?;
@@ -1283,15 +1308,14 @@ impl AccountLeafPathBuilder {
     /// This represents the branching factor (arity) of the tree - how many children each node has.
     ///
     /// # Returns
-    /// The tree arity as a number (typically 4 for account trees).
+    /// The tree arity as a number: 64 for the account tree in DART v1.
     ///
     /// # Example
     /// ```javascript
     /// const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
-    /// console.log(`Tree arity: ${builder.getL()}`); // 4
+    /// console.log(`Tree arity: ${builder.l()}`); // 64
     /// ```
-    #[wasm_bindgen(js_name = getL)]
-    pub fn get_l(&self) -> usize {
+    pub fn l(&self) -> usize {
         ACCOUNT_TREE_L
     }
 
@@ -1300,15 +1324,14 @@ impl AccountLeafPathBuilder {
     /// This represents the maximum number of children stored in each compressed inner node.
     ///
     /// # Returns
-    /// The compression parameter as a number.
+    /// The compression parameter as a number: 1 in DART v1.
     ///
     /// # Example
     /// ```javascript
     /// const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
-    /// console.log(`Compression parameter: ${builder.getM()}`);
+    /// console.log(`Compression parameter: ${builder.m()}`);
     /// ```
-    #[wasm_bindgen(js_name = getM)]
-    pub fn get_m(&self) -> usize {
+    pub fn m(&self) -> usize {
         ACCOUNT_TREE_M
     }
 
@@ -1323,14 +1346,14 @@ impl AccountLeafPathBuilder {
     /// # Example
     /// ```javascript
     /// const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
-    /// const nodeLocations = builder.getNodeLocations();
+    /// const nodeLocations = builder.nodeLocations();
     /// for (let i = 0; i < nodeLocations.length; i++) {
     ///   const node = await client.getAccountInnerNode(nodeLocations[i], blockNumber);
     ///   builder.setNodeAtIndex(i, node);
     /// }
     /// ```
-    #[wasm_bindgen(js_name = getNodeLocations)]
-    pub fn get_node_locations(&self) -> Vec<Uint8Array> {
+    #[wasm_bindgen(js_name = nodeLocations)]
+    pub fn node_locations(&self) -> Vec<Uint8Array> {
         self.tree
             .backend
             .node_locations
@@ -1349,20 +1372,20 @@ impl AccountLeafPathBuilder {
     /// # Example
     /// ```javascript
     /// const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
-    /// const leafIndices = builder.getLeafIndices();
+    /// const leafIndices = builder.leafIndices();
     /// for (const index of leafIndices) {
     ///   const leaf = await client.getAccountLeaf(index, blockNumber);
     ///   builder.setLeaf(index, leaf);
     /// }
     /// ```
-    #[wasm_bindgen(js_name = getLeafIndices)]
-    pub fn get_leaf_indices(&self) -> Vec<LeafIndex> {
+    #[wasm_bindgen(js_name = leafIndices)]
+    pub fn leaf_indices(&self) -> Vec<LeafIndex> {
         self.tree.backend.leaf_indices.clone()
     }
 
     /// Gets the minimum leaf index that needs to be queried.
     ///
-    /// Combined with `getMaxLeafIndex()`, this defines a range of leaves to query.
+    /// Combined with `maxLeafIndex()`, this defines a range of leaves to query.
     ///
     /// # Returns
     /// The minimum leaf index as a number.
@@ -1370,21 +1393,21 @@ impl AccountLeafPathBuilder {
     /// # Example
     /// ```javascript
     /// const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
-    /// const minLeaf = builder.getMinLeafIndex();
-    /// const maxLeaf = builder.getMaxLeafIndex();
+    /// const minLeaf = builder.minLeafIndex();
+    /// const maxLeaf = builder.maxLeafIndex();
     /// for (let i = minLeaf; i < maxLeaf; i++) {
     ///   const leaf = await client.getAccountLeaf(i, blockNumber);
     ///   builder.setLeaf(i, leaf);
     /// }
     /// ```
-    #[wasm_bindgen(js_name = getMinLeafIndex)]
-    pub fn get_min_leaf_index(&self) -> LeafIndex {
+    #[wasm_bindgen(js_name = minLeafIndex)]
+    pub fn min_leaf_index(&self) -> LeafIndex {
         self.tree.backend.get_min_leaf_index()
     }
 
     /// Gets the maximum leaf index that needs to be queried.
     ///
-    /// Combined with `getMinLeafIndex()`, this defines a range of leaves to query.
+    /// Combined with `minLeafIndex()`, this defines a range of leaves to query.
     ///
     /// # Returns
     /// The maximum leaf index as a number (exclusive - use `i < maxLeaf` in loops).
@@ -1392,15 +1415,15 @@ impl AccountLeafPathBuilder {
     /// # Example
     /// ```javascript
     /// const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
-    /// const minLeaf = builder.getMinLeafIndex();
-    /// const maxLeaf = builder.getMaxLeafIndex();
+    /// const minLeaf = builder.minLeafIndex();
+    /// const maxLeaf = builder.maxLeafIndex();
     /// for (let i = minLeaf; i < maxLeaf; i++) {
     ///   const leaf = await client.getAccountLeaf(i, blockNumber);
     ///   builder.setLeaf(i, leaf);
     /// }
     /// ```
-    #[wasm_bindgen(js_name = getMaxLeafIndex)]
-    pub fn get_max_leaf_index(&self) -> LeafIndex {
+    #[wasm_bindgen(js_name = maxLeafIndex)]
+    pub fn max_leaf_index(&self) -> LeafIndex {
         self.tree.backend.get_max_leaf_index()
     }
 
@@ -1429,17 +1452,19 @@ impl AccountLeafPathBuilder {
     ) -> Result<(), JsValue> {
         // Read from the typed array's contents, never through wasm-bindgen's `&[u8]` glue (see
         // `parse_uint8_array`), or decoded from hex, as `setLeaf` reads a leaf.
-        self.set_root(&parse_bytes(&root)?)
+        Ok(self.set_root(&parse_bytes(&root)?)?)
     }
 
     /// Sets a leaf value at the specified index.
     ///
     /// # Arguments
-    /// * `leaf_index` - The index of the leaf in the tree
+    /// * `leafIndex` - The index of the leaf in the tree, a `bigint` from 0 to 2^64 - 1
     /// * `leaf` - The SCALE-encoded leaf value, as a `Uint8Array` or a hex string (`0x`, `0X` or no
     ///   prefix), or `null`/`undefined` to remove it
     ///
     /// # Errors
+    /// * `InvalidInput` if `leaf_index` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+    ///   or wrapped: `-1n`, `0` and `"0"` all throw).
     /// * `InvalidInput` if the leaf is not a `Uint8Array`, a hex string, `null` or `undefined`
     ///   (a number or an array is not coerced).
     /// * `DecodeFailed` if the leaf data cannot be decoded, or `TrailingBytes` if data follows it.
@@ -1447,20 +1472,21 @@ impl AccountLeafPathBuilder {
     /// # Example
     /// ```javascript
     /// const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
-    /// const leaf = await client.getAccountLeaf(0, blockNumber);
-    /// builder.setLeaf(0, leaf);
+    /// const leaf = await client.getAccountLeaf(0n, blockNumber);
+    /// builder.setLeaf(0n, leaf);
     /// ```
     #[wasm_bindgen(js_name = setLeaf)]
     pub fn set_leaf(
         &mut self,
-        leaf_index: LeafIndex,
+        #[wasm_bindgen(js_name = leafIndex, unchecked_param_type = "bigint")] leaf_index: JsValue,
         #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] leaf: Option<JsValue>,
     ) -> Result<(), JsValue> {
+        let leaf_index = parse_u64(&leaf_index, "leafIndex")?;
         let leaf = leaf.as_ref().map(parse_bytes).transpose()?;
         self.tree
             .backend
             .set_leaf(leaf_index, leaf.as_deref())
-            // v0.1's text, from the `Display` of `Error::Other`.
+            // v0.1's text, with the `other error: ` of v0.1's error type.
             .map_err(|e| {
                 WasmError::new(
                     e.code,
@@ -1472,10 +1498,10 @@ impl AccountLeafPathBuilder {
 
     /// Sets an inner node at the specified location index.
     ///
-    /// The location index corresponds to the position in the array returned by `getNodeLocations()`.
+    /// The location index corresponds to the position in the array returned by `nodeLocations()`.
     ///
     /// # Arguments
-    /// * `location_index` - The index in the node locations array
+    /// * `locationIndex` - The index in the node locations array
     /// * `node` - The SCALE-encoded inner node, as a `Uint8Array` or a hex string (`0x`, `0X` or no
     ///   prefix), or `null`/`undefined` to remove it
     ///
@@ -1488,7 +1514,7 @@ impl AccountLeafPathBuilder {
     /// # Example
     /// ```javascript
     /// const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
-    /// const nodeLocations = builder.getNodeLocations();
+    /// const nodeLocations = builder.nodeLocations();
     /// for (let i = 0; i < nodeLocations.length; i++) {
     ///   const node = await client.getAccountInnerNode(nodeLocations[i], blockNumber);
     ///   builder.setNodeAtIndex(i, node);
@@ -1497,7 +1523,8 @@ impl AccountLeafPathBuilder {
     #[wasm_bindgen(js_name = setNodeAtIndex)]
     pub fn set_node_at_index(
         &mut self,
-        #[wasm_bindgen(unchecked_param_type = "number")] location_index: JsValue,
+        #[wasm_bindgen(js_name = locationIndex, unchecked_param_type = "number")]
+        location_index: JsValue,
         #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] node: Option<JsValue>,
     ) -> Result<(), JsValue> {
         let location_index = parse_u32(&location_index, "locationIndex")? as usize;
@@ -1505,7 +1532,7 @@ impl AccountLeafPathBuilder {
         self.tree
             .backend
             .set_node_at_index(location_index, node.as_deref())
-            // v0.1's text, from the `Display` of `Error::Other`.
+            // v0.1's text, with the `other error: ` of v0.1's error type.
             .map_err(|e| {
                 WasmError::new(
                     e.code,
@@ -1532,15 +1559,15 @@ impl AccountLeafPathBuilder {
     /// const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
     ///
     /// // Set all leaves
-    /// const minLeaf = builder.getMinLeafIndex();
-    /// const maxLeaf = builder.getMaxLeafIndex();
+    /// const minLeaf = builder.minLeafIndex();
+    /// const maxLeaf = builder.maxLeafIndex();
     /// for (let i = minLeaf; i < maxLeaf; i++) {
     ///   const leaf = await client.getAccountLeaf(i, blockNumber);
     ///   builder.setLeaf(i, leaf);
     /// }
     ///
     /// // Set all inner nodes
-    /// const nodeLocations = builder.getNodeLocations();
+    /// const nodeLocations = builder.nodeLocations();
     /// for (let i = 0; i < nodeLocations.length; i++) {
     ///   const node = await client.getAccountInnerNode(nodeLocations[i], blockNumber);
     ///   builder.setNodeAtIndex(i, node);
@@ -1573,7 +1600,32 @@ impl AccountLeafPathBuilder {
 mod tests {
     use super::*;
 
-    /// `getMaxLeafIndex()` is exclusive, as documented and as every `i < max` loop reads it: the
+    /// `set_root` decodes the root once and the backend hands out that value; without one the
+    /// backend's error is `InvalidInput`.
+    #[test]
+    fn builder_root_is_decoded_when_set() {
+        type Builder = LeafPathBuilder<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>;
+        let mut builder = Builder::new(0, 1, 1).unwrap();
+        assert_eq!(
+            builder.fetch_root(None).unwrap_err(),
+            WasmError::invalid_input("Curve tree root not set in LeafPathBuilder")
+        );
+        let bad = builder.set_root(&[1, 2, 3]).unwrap_err();
+        assert_eq!(bad.code, crate::ErrorCode::DecodeFailed);
+        assert!(
+            builder.root.is_none(),
+            "a failed set_root leaves the builder unchanged"
+        );
+
+        let root = crate::test_support::TestLedger::new()
+            .asset_tree()
+            .fetch_root(None)
+            .unwrap();
+        builder.set_root(&root.encode()).unwrap();
+        assert_eq!(builder.fetch_root(None).unwrap().encode(), root.encode());
+    }
+
+    /// `maxLeafIndex()` is exclusive, as documented and as every `i < max` loop reads it: the
     /// range covers all `L` leaves of the target's group. An inclusive maximum left the group's
     /// last leaf unfetched, so once the chain's tree held more than 63 leaves the built path
     /// differed from the chain's (found live, account tree at height 2).

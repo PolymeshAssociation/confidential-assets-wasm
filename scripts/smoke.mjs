@@ -7,7 +7,7 @@
 // - `version()` is the crate version in Cargo.toml, read when this runs (not a literal), and so is
 //   the version in the package's package.json;
 // - `generateMnemonic()` gives 24 words, and `MasterSeed.fromMnemonic` takes them;
-// - a `registerAccountAssetProof` proof round-trips through `toHex`/`fromHex`;
+// - a `accountAssetRegistration` proof round-trips through `toHex`/`fromHex`;
 // - a bad mnemonic throws an `Error` with `name` `"DartWasmError"` and `code` `"InvalidInput"`
 //   (src/error.rs).
 //
@@ -45,7 +45,7 @@ const keys = seed.deriveAccountKeys(0);
 seed.clear();
 
 const did = '0x' + '07'.repeat(32);
-const proof = keys.registerAccountAssetProof(1, did).getProof();
+const proof = keys.accountAssetRegistration(1, did).proof();
 const hex = proof.toHex();
 assert.match(hex, /^0x[0-9a-f]+$/);
 assert.equal(dart.AccountAssetRegistrationProof.fromHex(hex).toHex(), hex, 'the proof round-trips');

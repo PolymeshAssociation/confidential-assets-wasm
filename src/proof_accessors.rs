@@ -16,15 +16,58 @@ use crate::{WasmError, WasmResult};
 /// - `updatedCommitment(): string`: the commitment of the state the proof creates, as
 ///   `AccountAssetState.pendingCommitment()` gives it after the proof;
 /// - `rootBlock(): number`: the block of the account tree root the proof is against;
-/// - `legRef(): LegRef | undefined`: the leg the proof is for, `undefined` for minting;
+/// - `legRef()`: the leg the proof is for. A leg proof, `proof_accessors!(Type, field, leg)`,
+///   returns a `LegRef`, which the leg proof builders take back as their `legRef`; the minting
+///   proof, `proof_accessors!(Type, field)`, which is for no leg, returns `undefined`;
 /// - `updateKind(): TransitionKind`: the kind of update, as the indexer names it.
 ///
 /// For Rust callers it also adds `leg_ref_value()` and `transition_kind()`, the native values of
 /// `legRef()` and `updateKind()`.
-///
-/// The form is `proof_accessors!(Type, field)`.
 macro_rules! proof_accessors {
+    // A leg proof: `legRef()` is always a `LegRef`.
+    ($ty:ident, $field:ident, leg) => {
+        proof_accessors!(@common $ty, $field);
+
+        #[::wasm_bindgen::prelude::wasm_bindgen]
+        impl $ty {
+            /// Gets the settlement leg this proof is for, `{ settlementRef, legId }`, in the form
+            /// the leg proof builders take as their `legRef`: `settlementRef` is `0x` + the
+            /// lowercase hex of the 32-byte settlement reference, and `legId` the leg's index in
+            /// the settlement. It is never `undefined`: a leg proof is always for a leg.
+            ///
+            /// # Errors
+            /// * `Internal` if the object can't be built, or if the proof's update is for no leg,
+            ///   which no leg proof's is.
+            #[wasm_bindgen(js_name = legRef, unchecked_return_type = "LegRef")]
+            pub fn leg_ref(&self) -> Result<::wasm_bindgen::JsValue, ::wasm_bindgen::JsValue> {
+                Ok($crate::proof_accessors::required_leg_ref_to_js(
+                    self.leg_ref_value(),
+                )?)
+            }
+        }
+    };
+    // The minting proof: `legRef()` is `undefined`.
     ($ty:ident, $field:ident) => {
+        proof_accessors!(@common $ty, $field);
+
+        #[::wasm_bindgen::prelude::wasm_bindgen]
+        impl $ty {
+            /// Gets the settlement leg this proof is for, which is none: `undefined`, since a
+            /// minting proof is for no leg. The leg proofs' `legRef()` returns a `LegRef`
+            /// `{ settlementRef, legId }`.
+            ///
+            /// # Errors
+            /// * `Internal` if the object can't be built.
+            #[wasm_bindgen(js_name = legRef, unchecked_return_type = "LegRef | undefined")]
+            pub fn leg_ref(&self) -> Result<::wasm_bindgen::JsValue, ::wasm_bindgen::JsValue> {
+                match self.leg_ref_value() {
+                    Some(leg_ref) => Ok($crate::proof_accessors::leg_ref_to_js(&leg_ref)?),
+                    None => Ok(::wasm_bindgen::JsValue::UNDEFINED),
+                }
+            }
+        }
+    };
+    (@common $ty:ident, $field:ident) => {
         #[::wasm_bindgen::prelude::wasm_bindgen]
         impl $ty {
             /// Gets the nullifier of the account state this proof spends: `0x` + the lowercase
@@ -54,21 +97,6 @@ macro_rules! proof_accessors {
                 // A `u32`, not `BlockNumber`: were DART's block number to widen to a `u64`, this
                 // fails to compile instead of silently returning a `bigint`.
                 ::polymesh_dart::AccountStateUpdate::root_block(&self.$field)
-            }
-
-            /// Gets the settlement leg this proof is for, `{ settlementRef, legId }`:
-            /// `settlementRef` is `0x` + the lowercase hex of the 32-byte settlement reference,
-            /// and `legId` the leg's index in the settlement. It is `undefined` for a minting
-            /// proof, which is for no leg.
-            ///
-            /// # Errors
-            /// * `Internal` if the object can't be built.
-            #[wasm_bindgen(js_name = legRef, unchecked_return_type = "LegRef | undefined")]
-            pub fn leg_ref(&self) -> Result<::wasm_bindgen::JsValue, ::wasm_bindgen::JsValue> {
-                match self.leg_ref_value() {
-                    Some(leg_ref) => Ok($crate::proof_accessors::leg_ref_to_js(&leg_ref)?),
-                    None => Ok(::wasm_bindgen::JsValue::UNDEFINED),
-                }
             }
 
             /// Gets the kind of account state update this proof makes, as the indexer's
@@ -146,6 +174,14 @@ pub(crate) fn action_leg_ref(action: &AccountStateUpdateAction) -> Option<LegRef
     }
 }
 
+/// A leg proof's leg as the TypeScript `LegRef`, as [`leg_ref_to_js`] builds it; `Internal` if
+/// the proof's update has no leg, which no leg proof's has.
+pub(crate) fn required_leg_ref_to_js(leg_ref: Option<LegRef>) -> WasmResult<JsValue> {
+    let leg_ref =
+        leg_ref.ok_or_else(|| WasmError::internal("The leg proof's update is for no leg"))?;
+    leg_ref_to_js(&leg_ref)
+}
+
 /// A leg reference as the TypeScript `LegRef`, `{ settlementRef, legId }`.
 pub(crate) fn leg_ref_to_js(leg_ref: &LegRef) -> WasmResult<JsValue> {
     let object = js_sys::Object::new();
@@ -165,6 +201,7 @@ pub(crate) fn leg_ref_to_js(leg_ref: &LegRef) -> WasmResult<JsValue> {
 
 #[cfg(test)]
 mod tests {
+    use crate::LegCheck;
     use polymesh_dart::{
         AccountStateUpdate, AccountStateUpdateAction, LegRef,
         ReceiverAffirmationProof as NativeReceiverAffirmationProof,
@@ -401,13 +438,15 @@ mod tests {
         let path = ledger.account_path(issuer.leaf_index);
         let mut state = AccountAssetState::new(issuer.state.clone());
         let inner = state
-            .instant_sender_affirm(
+            .instant_sender_affirmation(
                 &issuer.keys,
                 &path,
                 &leg_ref,
                 &leg_enc,
-                asset.asset_id,
-                None,
+                LegCheck {
+                    asset_id: asset.asset_id,
+                    amount: None,
+                },
                 &[],
             )
             .expect("instant sender affirmation proof");
@@ -425,13 +464,15 @@ mod tests {
         let path = ledger.account_path(investor.leaf_index);
         let mut state = AccountAssetState::new(investor.state.clone());
         let inner = state
-            .instant_receiver_affirm(
+            .instant_receiver_affirmation(
                 &investor.keys,
                 &path,
                 &leg_ref,
                 &leg_enc,
-                asset.asset_id,
-                None,
+                LegCheck {
+                    asset_id: asset.asset_id,
+                    amount: None,
+                },
                 &[],
             )
             .expect("instant receiver affirmation proof");
@@ -496,5 +537,14 @@ mod tests {
         let err = transition_kind(&registration).expect_err("not a transition");
         assert_eq!(err.code, ErrorCode::Internal);
         assert_eq!(action_leg_ref(&registration), None);
+    }
+
+    /// A leg proof whose update had no leg would get an `Internal` error from `legRef()`, not
+    /// `undefined` (which its `.d.ts` type, `LegRef`, doesn't allow) or a panic.
+    #[test]
+    fn required_leg_ref_without_a_leg_is_internal() {
+        let err = required_leg_ref_to_js(None).expect_err("no leg");
+        assert_eq!(err.code, ErrorCode::Internal);
+        assert_eq!(err.message, "The leg proof's update is for no leg");
     }
 }

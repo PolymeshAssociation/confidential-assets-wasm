@@ -32,8 +32,8 @@ function printLeg(leg) {
     } else {
         console.log('   ✓ Decrypted leg:');
         console.log('     Role:', leg.role, leg.roleIndex === undefined ? '' : `(index ${leg.roleIndex})`);
-        console.log('     Sender encryption key:', leg.sender?.toJson() ?? '(hidden)');
-        console.log('     Receiver encryption key:', leg.receiver?.toJson() ?? '(hidden)');
+        console.log('     Sender encryption key:', leg.sender?.toHex() ?? '(hidden)');
+        console.log('     Receiver encryption key:', leg.receiver?.toHex() ?? '(hidden)');
         console.log('     Asset ID:', leg.assetId);
         console.log('     Amount:', leg.amount.toString());
     }
@@ -74,13 +74,15 @@ async function submitAndCommit(state, submit) {
     try {
         results = await submit();
     } catch (e) {
-        // A transaction the chain refused changed nothing on chain: drop the pending update.
-        // This example treats every failure as a refusal. When the outcome is unknown (a
-        // client-side failure after the transaction may have landed), keep the pending update
-        // instead: look up the proof's `nullifier()` on chain, and resync the state with
+        // A transaction the chain refused (`TransactionRefused`, the dispatch error in
+        // `e.dispatchError`) changed nothing on chain: drop the pending update. A `Chain` error
+        // is an unknown outcome (the transaction may have landed): keep the pending update, look
+        // up the proof's `nullifier()` on chain, and resync the state with
         // `applyObservedTransition` if it landed, or call `discardPendingState()` once you know
-        // it didn't.
-        state.discardPendingState();
+        // it didn't. This example only reports it.
+        if (e instanceof Error && 'code' in e && e.code === 'TransactionRefused') {
+            state.discardPendingState();
+        }
         throw e;
     }
     state.commitPendingState(results.leafIndex());
@@ -183,7 +185,7 @@ async function main() {
     const issuerAccountDid = await client.getAccountIdentity(issuerPublicKeys.accountPublicKey());
     if (issuerAccountDid === null) {
         console.log('   No account identity found for issuer keys, registering account keys...');
-        const issuerRegistrationProof = issuerKeys.registerAccountProof(issuer_did);
+        const issuerRegistrationProof = issuerKeys.accountRegistrationProof(issuer_did);
         console.log('   Registration proof bytes length:', issuerRegistrationProof.toBytes().length);
         const txHash = await issuer.registerAccount(issuerRegistrationProof);
         console.log('   ✓ Account keys registered with tx hash:', txHash);
@@ -203,7 +205,7 @@ async function main() {
     const investor1AccountDid = await client.getAccountIdentity(investor1PublicKeys.accountPublicKey());
     if (investor1AccountDid === null) {
         console.log('   No account identity found for investor keys, registering account keys...');
-        const investorRegistrationProof = investor1Keys.registerAccountProof(investor1_did);
+        const investorRegistrationProof = investor1Keys.accountRegistrationProof(investor1_did);
         console.log('   Registration proof bytes length:', investorRegistrationProof.toBytes().length);
         const txHash = await investor1.registerAccount(investorRegistrationProof);
         console.log('   ✓ Account keys registered with tx hash:', txHash);
@@ -223,7 +225,7 @@ async function main() {
     const investor2AccountDid = await client.getAccountIdentity(investor2PublicKeys.accountPublicKey());
     if (investor2AccountDid === null) {
         console.log('   No account identity found for investor keys, registering account keys...');
-        const investorRegistrationProof = investor2Keys.registerAccountProof(investor2_did);
+        const investorRegistrationProof = investor2Keys.accountRegistrationProof(investor2_did);
         console.log('   Registration proof bytes length:', investorRegistrationProof.toBytes().length);
         const txHash = await investor2.registerAccount(investorRegistrationProof);
         console.log('   ✓ Account keys registered with tx hash:', txHash);
@@ -246,7 +248,7 @@ async function main() {
     const mediatorAccountDid = await client.getAccountIdentity(mediatorPublicKeys.accountPublicKey());
     if (mediatorAccountDid === null) {
         console.log('   No account identity found for mediator keys, registering account keys...');
-        const mediatorRegistrationProof = mediatorKeys.registerAccountProof(mediator_did);
+        const mediatorRegistrationProof = mediatorKeys.accountRegistrationProof(mediator_did);
         console.log('   Registration proof bytes length:', mediatorRegistrationProof.toBytes().length);
         const txHash = await mediator.registerAccount(mediatorRegistrationProof);
         console.log('   ✓ Account keys registered with tx hash:', txHash);
@@ -271,7 +273,7 @@ async function main() {
         console.log('   ✓ Asset state created block hash:', results.blockHash());
         console.log('   Asset ID:', assetState.assetId());
         console.log('   Mediators:', assetState.mediatorCount());
-        console.log('   Auditors:', assetState.auditorCount());
+        console.log('   Encryption keys (auditors and mediators):', assetState.encryptionKeyCount());
         console.log('');
     } catch (e) {
         console.error('   ✗ Error creating confidential asset:', e);
@@ -280,11 +282,11 @@ async function main() {
 
     // Register the issuer's account with the new asset.
     console.log('Registering issuer account with the new asset...');
-    const assetRegistration = issuerKeys.registerAccountAssetProof(assetId, issuer_did);
-    var issuerAccountState = assetRegistration.getAccountAssetState();
-    console.log('   Account asset registration proof bytes length:', assetRegistration.getProofBytes().length);
+    const assetRegistration = issuerKeys.accountAssetRegistration(assetId, issuer_did);
+    var issuerAccountState = assetRegistration.accountAssetState();
+    console.log('   Account asset registration proof bytes length:', assetRegistration.proof().toBytes().length);
     try {
-        const results = await issuer.registerAccountAsset(assetRegistration.getProof());
+        const results = await issuer.registerAccountAsset(assetRegistration.proof());
         // a registration has no pending state: just record the leaf index
         const leaf = results.leafIndex();
         console.log('  Account leaf index from tx results:', leaf);
@@ -344,11 +346,11 @@ async function main() {
 
     // Register the investor 1 account with the new asset.
     console.log('Registering investor 1 account with the new asset...');
-    const investorAssetRegistration = investor1Keys.registerAccountAssetProof(assetId, investor1_did);
-    var investorAccountState = investorAssetRegistration.getAccountAssetState();
-    console.log('   Account asset registration proof bytes length:', investorAssetRegistration.getProofBytes().length);
+    const investorAssetRegistration = investor1Keys.accountAssetRegistration(assetId, investor1_did);
+    var investorAccountState = investorAssetRegistration.accountAssetState();
+    console.log('   Account asset registration proof bytes length:', investorAssetRegistration.proof().toBytes().length);
     try {
-        const results = await investor1.registerAccountAsset(investorAssetRegistration.getProof());
+        const results = await investor1.registerAccountAsset(investorAssetRegistration.proof());
         // a registration has no pending state: just record the leaf index
         const leaf = results.leafIndex();
         console.log('  Account leaf index from tx results:', leaf);
@@ -363,11 +365,11 @@ async function main() {
 
     // Register the investor 2 account with the new asset.
     console.log('Registering investor 2 account with the new asset...');
-    const investor2AssetRegistration = investor2Keys.registerAccountAssetProof(assetId, investor2_did);
-    var investor2AccountState = investor2AssetRegistration.getAccountAssetState();
-    console.log('   Account asset registration proof bytes length:', investor2AssetRegistration.getProofBytes().length);
+    const investor2AssetRegistration = investor2Keys.accountAssetRegistration(assetId, investor2_did);
+    var investor2AccountState = investor2AssetRegistration.accountAssetState();
+    console.log('   Account asset registration proof bytes length:', investor2AssetRegistration.proof().toBytes().length);
     try {
-        const results = await investor2.registerAccountAsset(investor2AssetRegistration.getProof());
+        const results = await investor2.registerAccountAsset(investor2AssetRegistration.proof());
         // a registration has no pending state: just record the leaf index
         const leaf = results.leafIndex();
         console.log('  Account leaf index from tx results:', leaf);
@@ -387,27 +389,25 @@ async function main() {
     console.log('   Asset Curve Tree:', assetCurveTree);
     console.log('');
 
-    // Get the last block number and root from the asset curve tree.
-    const blockNumber = await assetCurveTree.getLastBlockNumber();
-    const assetTreeRoot = await assetCurveTree.getRoot(blockNumber);
-
-    // Get the asset state and asset path.
+    // Get the asset state, then the asset path and the tree root, both at one block.
     const assetState = await client.getAssetState(assetId); // Using the Rust client here to create the `AssetState` object from on-chain data.
     // With Polkadot.js, build the `AssetState` from the chain's asset keys and frozen flag instead:
     // const assetKeys = await api.query.confidentialAssets.keys(assetId);
     // const frozen = await api.query.confidentialAssets.assetFrozen(assetId);
     // const assetState = new AssetState(assetId, assetKeys.unwrap().toU8a(), frozen.isSome);
     const assetLeafIndex = assetState.leafIndex();
-    const assetPath = await assetCurveTree.getLeafPath(assetLeafIndex, blockNumber); // the same block as the root
+    // With no block number, the path is read at the tree's last update; a settlement with several
+    // assets passes one `getLastBlockNumber()` to each asset's `getLeafPathAndRoot` instead.
+    const assetPath = await assetCurveTree.getLeafPathAndRoot(assetLeafIndex);
 
     // Build a settlement proof to transfer some asset from issuer to investor.
     console.log('Building settlement proof to transfer asset from issuer to investor...');
 
     // Create a settlement builder
-    const settlementBuilder = new SettlementBuilder("Test memo", blockNumber, assetTreeRoot);
+    const settlementBuilder = new SettlementBuilder("Test memo", assetPath.rootBlock(), assetPath.root());
 
     // Add the asset path to the settlement builder
-    settlementBuilder.addAssetPath(assetId, assetPath); // If the same asset is used in multiple legs, only need to add the asset path once.
+    settlementBuilder.addAssetPath(assetId, assetPath.path()); // If the same asset is used in multiple legs, only need to add the asset path once.
 
     // Add a leg to transfer 250 units from issuer to investor 1
     const transferAmount = 250n;
@@ -431,7 +431,7 @@ async function main() {
     let settlementRef;
     try {
         const results = await issuer.createSettlement(settlementProof);
-        settlementRef = required(results.settlementRef(), 'The settlement reference');
+        settlementRef = results.settlementRef();
         console.log('   ✓ Settlement created with tx hash:', results.blockHash());
         console.log('');
     } catch (e) {
@@ -480,7 +480,7 @@ async function main() {
         for (let legId = 0; legId < settlement_legs.legCount(); legId++) {
             const encryptedLeg = settlement_legs.getLeg(legId);
             if (encryptedLeg === undefined) throw new Error(`The settlement has no leg ${legId}`);
-            const proof = mediatorKeys.mediatorAffirmationProof(settlementRef, legId, encryptedLeg, true, assetId);
+            const proof = mediatorKeys.mediatorAffirmationProof({ settlementRef, legId }, encryptedLeg, true, { assetId });
             await mediator.mediatorAffirmation(proof);
             console.log(`   ✓ Mediator affirmed leg ${legId}`);
         }

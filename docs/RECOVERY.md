@@ -5,7 +5,7 @@ An `AccountAssetState` is the only record of an account's confidential balance f
 ## What the host needs
 
 - The account's `AccountKeys` (from the mnemonic: `MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(account)`, or from an encrypted key file).
-- The asset ID, the identity (DID) the account registered for the asset with, and the registration's nullifier counter (`0` unless the host passed another `counter` to `registerAccountAssetProof`).
+- The asset ID, the identity (DID) the account registered for the asset with, and the registration's nullifier counter (`0` unless the host passed another `counter` to `accountAssetRegistration`).
 - A source of the chain's account state updates, normally an indexer, with for each update: the nullifier it spent, its `ConfidentialAccountStateUpdateKind`, the leaf (commitment) it inserted and that leaf's index, and the amount for a mint or the encrypted leg for a settlement update.
 - A way to read the chain's account leaf at an index and whether a nullifier is spent (an RPC node, or the indexer if it is current).
 
@@ -15,7 +15,7 @@ The functions `indexer.*` and `chain.*` below stand for those sources; they are 
 
 ## Step 1: derive the registration state
 
-`deriveAccountAssetState` returns, from the keys alone, the state the registration created: the same state `registerAccountAssetProof(assetId, did, counter)` returned, with no pending state and no leaf index. Its commitment is the leaf the registration inserted, so the host finds that leaf on chain and sets its index.
+`deriveAccountAssetState` returns, from the keys alone, the state the registration created: the same state `accountAssetRegistration(assetId, did, counter)` returned, with no pending state and no leaf index. Its commitment is the leaf the registration inserted, so the host finds that leaf on chain and sets its index.
 
 ```javascript
 import { nullifierPrefix, SettlementLegEncrypted } from '@polymesh/dart-wasm';
@@ -133,7 +133,7 @@ for (const row of await indexer.openLegs(assetId)) {
 
 ## Resyncing a pending state
 
-The same replay fixes a state whose transaction landed but was never committed, for example after a client-side failure that left the outcome unknown. The proof says what update it makes: `proof.nullifier()` is the nullifier it spends and `proof.updatedCommitment()` the leaf it inserts. Look the nullifier up; if the update is there with that commitment, replay it with `applyObservedTransition` (which drops the pending state), and if the chain never recorded it, call `discardPendingState()`.
+The same replay fixes a state whose transaction landed but was never committed, for example after a client-side failure that left the outcome unknown (a `Chain` error from a `PolymeshSigner` transaction; a `TransactionRefused` one means the chain refused it and changed nothing, so discard the pending state instead). The proof says what update it makes: `proof.nullifier()` is the nullifier it spends and `proof.updatedCommitment()` the leaf it inserts. Look the nullifier up; if the update is there with that commitment, replay it with `applyObservedTransition` (which drops the pending state), and if the chain never recorded it, call `discardPendingState()`.
 
 ```javascript
 const update = await indexer.updateByNullifier(proof.nullifier());

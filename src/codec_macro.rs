@@ -92,7 +92,7 @@ macro_rules! wasm_codec {
             ) -> Result<$ty, ::wasm_bindgen::JsValue> {
                 // Read from the typed array's contents, never through wasm-bindgen's `&[u8]` glue
                 // (see `parse_uint8_array`).
-                Self::from_bytes(&$crate::convert::parse_uint8_array(&bytes)?)
+                Ok(Self::from_bytes(&$crate::convert::parse_uint8_array(&bytes)?)?)
             }
 
             /// Serializes the value to `0x` + the lowercase hex of its SCALE encoding.
@@ -116,22 +116,21 @@ macro_rules! wasm_codec {
                 #[wasm_bindgen(unchecked_param_type = "string")] hex: ::wasm_bindgen::JsValue,
             ) -> Result<$ty, ::wasm_bindgen::JsValue> {
                 // Never through wasm-bindgen's `&str` glue (see `parse_string`).
-                Self::from_hex(&$crate::convert::parse_string(&hex, "hex")?)
+                Ok(Self::from_hex(&$crate::convert::parse_string(&hex, "hex")?)?)
             }
         }
 
         impl $ty {
             /// Decodes a value from the hex of its SCALE encoding, as `fromHex` does. For Rust
             /// callers.
-            pub fn from_hex(hex: &str) -> Result<$ty, ::wasm_bindgen::JsValue> {
+            pub fn from_hex(hex: &str) -> $crate::WasmResult<$ty> {
                 let bytes = $crate::core::codec::hex_decode(hex)?;
                 Self::from_bytes(&bytes)
             }
 
             /// Decodes a value from its SCALE encoding, as `fromBytes` does. For Rust callers.
-            pub fn from_bytes($bytes: &[u8]) -> Result<$ty, ::wasm_bindgen::JsValue> {
-                let decoded: $crate::WasmResult<$ty> = $decode;
-                decoded.map_err(::wasm_bindgen::JsValue::from)
+            pub fn from_bytes($bytes: &[u8]) -> $crate::WasmResult<$ty> {
+                $decode
             }
         }
     };

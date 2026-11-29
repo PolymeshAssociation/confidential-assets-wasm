@@ -135,6 +135,14 @@ ark-serialize = { version = "0.5", default-features = false }
 # The encryption secret key's inverse, for the mediator/auditor leg decryption (src/core/decrypt.rs).
 ark-ff = { version = "0.5", default-features = false }
 
+[build-dependencies]
+# Not used: there is no build script. It holds the codegen that polymesh-api-codegen-macro runs at
+# 3.9.1 or later, the first release whose storage queries keep `Compact` value types
+# (`SettlementLegCount` is a `Compact<u32>`); the macro itself accepts 3.8. A build dependency is a
+# host dependency like the macro, so it adds no target build. Remove it once a
+# polymesh-api-codegen-macro release requires 3.9.1 (requested upstream).
+polymesh-api-codegen = { version = "3.9.1", default-features = false, optional = true }
+
 [dev-dependencies]
 wasm-bindgen-test = "0.3"
 # Recomputing the derivation from the specification's construction (tests/wasm_keys_derivation.rs).
@@ -149,11 +157,11 @@ scale-info = { version = "2.11.6", default-features = false, features = ["derive
 
 # native:
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-polymesh-api-client = { version = "3.12.0", features = ["polymesh_v8"], optional = true }
+polymesh-api-client = { version = "3.15.1", features = ["polymesh_v8"], optional = true }
 
 # web:
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-polymesh-api-client = { version = "3.12.0", default-features = false, features = [
+polymesh-api-client = { version = "3.15.1", default-features = false, features = [
   "polymesh_v8",
   "v14",
   "wasm",
@@ -180,6 +188,7 @@ polymesh-client = [
   "serde",
   "polymesh-api-client",
   "polymesh-api-codegen-macro",
+  "polymesh-api-codegen",
   "polymesh-dart/async_tree",
   "async-trait",
   "futures-util",

@@ -28,7 +28,7 @@ async function main() {
     const leaf = 0n;
     console.log('Get the path to the asset leaf: ', leaf);
     const assetLeafPathAndRoot = await assetCurveTree.getLeafPathAndRoot(leaf);
-    const blockNumber = assetLeafPathAndRoot.getBlockNumber();
+    const blockNumber = assetLeafPathAndRoot.rootBlock();
 
     // Test asset leaf path builder
     // The chain grows the tree as it fills: read its height at the same block.
@@ -38,8 +38,8 @@ async function main() {
     console.log('   ✓ Created asset leaf path builder: ', assetLeafPathBuilder);
 
     // Query the chain for the required leaves.
-    const minLeafIndex = assetLeafPathBuilder.getMinLeafIndex();
-    const maxLeafIndex = assetLeafPathBuilder.getMaxLeafIndex();
+    const minLeafIndex = assetLeafPathBuilder.minLeafIndex();
+    const maxLeafIndex = assetLeafPathBuilder.maxLeafIndex();
     console.log(`   Need leaves in range [${minLeafIndex}, ${maxLeafIndex})`); // the maximum is exclusive
     for (let index = minLeafIndex; index < maxLeafIndex; index++) {
         const leaf = await client.getAssetLeaf(index, blockNumber);
@@ -49,7 +49,7 @@ async function main() {
     }
 
     // Query the chain for the required inner nodes.
-    const nodeLocations = assetLeafPathBuilder.getNodeLocations();
+    const nodeLocations = assetLeafPathBuilder.nodeLocations();
     for (let i = 0; i < nodeLocations.length; i++) {
         const location = nodeLocations[i];
         console.log(`   node ${i} at location ${location}`);

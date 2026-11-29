@@ -30,6 +30,12 @@ fn assert_invalid<T: core::fmt::Debug>(r: WasmResult<T>, what: &str) {
     }
 }
 
+/// The `message` of a thrown error.
+fn thrown_message(err: JsValue) -> String {
+    let err: js_sys::Error = err.dyn_into().expect("errors are Error objects");
+    String::from(err.message())
+}
+
 /// The `code` of a thrown `DartWasmError`.
 fn thrown_code(err: JsValue) -> String {
     let err: js_sys::Error = err.dyn_into().expect("errors are Error objects");
@@ -50,7 +56,7 @@ fn parse_balance_edges() {
         ("1000", 1000),
         ("2**53 - 1", (1 << 53) - 1),
     ] {
-        assert_eq!(parse_balance(&js(expr)), Ok(expected), "{}", expr);
+        assert_eq!(parse_balance(&js(expr), "amount"), Ok(expected), "{}", expr);
     }
     for expr in [
         "2n**64n",
@@ -68,7 +74,46 @@ fn parse_balance_edges() {
         "({})",
         "NaN",
     ] {
-        assert_invalid(parse_balance(&js(expr)), expr);
+        assert_invalid(parse_balance(&js(expr), "amount"), expr);
+    }
+}
+
+/// Every balance error names the argument, whichever form the value has.
+#[wasm_bindgen_test]
+fn parse_balance_errors_name_the_argument() {
+    for (expr, message) in [
+        (
+            "-1n",
+            "Invalid maxAmount: expected a bigint from 0 to 2^64 - 1, not -1n",
+        ),
+        (
+            "2n**64n",
+            "Invalid maxAmount: expected a bigint from 0 to 2^64 - 1, not 18446744073709551616n",
+        ),
+        (
+            "1.5",
+            "Invalid maxAmount: expected a non-negative integer no greater than \
+             Number.MAX_SAFE_INTEGER (use a bigint for larger values), not 1.5",
+        ),
+        (
+            "\"-1\"",
+            "Invalid maxAmount: expected a decimal or 0x-hex string of an integer from 0 to \
+             2^64 - 1, not \"-1\"",
+        ),
+        (
+            "true",
+            "Invalid maxAmount: expected a bigint, a number, or a decimal or 0x-hex string, not \
+             true",
+        ),
+        (
+            "[5]",
+            "Invalid maxAmount: expected a bigint, a number, or a decimal or 0x-hex string, not \
+             an array",
+        ),
+    ] {
+        let e = parse_balance(&js(expr), "maxAmount").unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidInput, "{}", expr);
+        assert_eq!(e.message, message, "{}", expr);
     }
 }
 
@@ -77,7 +122,7 @@ fn balance_to_js_is_always_bigint() {
     for balance in [0, 1000, (1 << 53) - 1, 1 << 53, u64::MAX] {
         let value = balance_to_js(balance);
         assert!(value.is_bigint(), "{}", balance);
-        assert_eq!(parse_balance(&value), Ok(balance));
+        assert_eq!(parse_balance(&value, "amount"), Ok(balance));
     }
 }
 
@@ -214,16 +259,16 @@ fn memo_string_is_utf8_not_hex() {
 #[wasm_bindgen_test]
 fn balance_is_bigint() {
     let registration = keys()
-        .register_account_asset_proof(
+        .account_asset_registration(
             JsValue::from(1),
             JsValue::from_str(VALID_DID).unchecked_into(),
             JsValue::UNDEFINED,
         )
         .unwrap();
-    let state = registration.get_account_asset_state();
+    let state = registration.account_asset_state();
     let balance = state.balance();
     assert_eq!(balance.js_typeof().as_string().as_deref(), Some("bigint"));
-    assert_eq!(parse_balance(&balance), Ok(0));
+    assert_eq!(parse_balance(&balance, "amount"), Ok(0));
 }
 
 /// The bindings reject inputs that wasm-bindgen's `JsValue` coercions used to accept.
@@ -232,7 +277,7 @@ fn bindings_reject_coerced_inputs() {
     let keys = keys();
     // A number used to become 32 zero bytes.
     let err = keys
-        .register_account_asset_proof(
+        .account_asset_registration(
             JsValue::from(1),
             JsValue::from(32).unchecked_into(),
             JsValue::UNDEFINED,
@@ -269,7 +314,12 @@ fn bindings_reject_coerced_inputs() {
         let err = LegBuilder::new(&public, &public, &asset, js(bad).unchecked_into())
             .err()
             .unwrap_or_else(|| panic!("amount {} must be rejected", bad));
-        assert_eq!(thrown_code(err), "InvalidInput", "{}", bad);
+        assert_eq!(thrown_code(err.clone()), "InvalidInput", "{}", bad);
+        assert!(
+            thrown_message(err).starts_with("Invalid amount: "),
+            "{}",
+            bad
+        );
     }
     let leg: LegBuilder =
         LegBuilder::new(&public, &public, &asset, js("5n").unchecked_into()).unwrap();
@@ -506,17 +556,28 @@ fn u32_params_reject_strings_and_negatives() {
             .unwrap();
     let path = AccountLeafPathAndRoot::from_hex(fixture!("receiver/path.hex")).unwrap();
     let leg = SettlementLegEncrypted::from_hex(fixture!("receiver/leg.hex")).unwrap();
-    let settlement_ref = || -> BytesLike {
-        JsValue::from_str(fixture!("receiver/settlement_ref.hex")).unchecked_into()
+    // A `LegRef` of the receiver's leg with the leg ID `leg_id`, and a `LegCheck` of `asset_id`.
+    let leg_ref = |leg_id: JsValue| -> JsValue {
+        let leg_ref = js(&format!(
+            "({{ settlementRef: '{}' }})",
+            fixture!("receiver/settlement_ref.hex")
+        ));
+        js_sys::Reflect::set(&leg_ref, &"legId".into(), &leg_id).unwrap();
+        leg_ref
+    };
+    let check = |asset_id: JsValue| -> JsValue {
+        let check = js("({})");
+        js_sys::Reflect::set(&check, &"assetId".into(), &asset_id).unwrap();
+        check
     };
     let did = || -> DidLike { JsValue::from_str(VALID_DID).unchecked_into() };
     let asset_path =
         AssetLeafPathAndRoot::from_hex(fixture!("codec/AssetLeafPathAndRoot.hex")).unwrap();
-    let root = asset_path.get_root().unwrap();
+    let root = asset_path.root().unwrap();
     let asset_leaf_path = AssetLeafPath::from_hex(fixture!("codec/AssetLeafPath.hex")).unwrap();
     let legs = SettlementProof::from_hex(fixture!("codec/SettlementProof.hex"))
         .unwrap()
-        .get_encrypted_legs();
+        .encrypted_legs();
     let decrypted: SettlementLegs = legs.try_decrypt(&keys).unwrap();
     let keys_object = || js("({ encKeys: [], mediators: [] })");
     let ok = JsValue::from(0);
@@ -527,7 +588,7 @@ fn u32_params_reject_strings_and_negatives() {
         (
             "assetId",
             Box::new(|bad| {
-                keys.register_account_asset_proof(bad, did(), JsValue::UNDEFINED)
+                keys.account_asset_registration(bad, did(), JsValue::UNDEFINED)
                     .map(drop)
             }),
         ),
@@ -546,12 +607,10 @@ fn u32_params_reject_strings_and_negatives() {
             "legId",
             Box::new(|bad| {
                 keys.mediator_affirmation_proof(
-                    settlement_ref(),
-                    bad,
+                    leg_ref(bad),
                     &leg,
                     JsValue::TRUE,
-                    ok.clone(),
-                    None,
+                    check(ok.clone()),
                     None,
                 )
                 .map(drop)
@@ -561,12 +620,10 @@ fn u32_params_reject_strings_and_negatives() {
             "assetId",
             Box::new(|bad| {
                 keys.mediator_affirmation_proof(
-                    settlement_ref(),
-                    ok.clone(),
+                    leg_ref(ok.clone()),
                     &leg,
                     JsValue::TRUE,
-                    bad,
-                    None,
+                    check(bad),
                     None,
                 )
                 .map(drop)
@@ -595,24 +652,32 @@ fn u32_params_reject_strings_and_negatives() {
         ("index", Box::new(|bad| decrypted.get_leg(bad).map(drop))),
         (
             "height",
-            Box::new(|bad| AssetLeafPathBuilder::new(0, bad, ok.clone()).map(drop)),
+            Box::new(|bad| {
+                AssetLeafPathBuilder::new(JsValue::from(0u64), bad, ok.clone()).map(drop)
+            }),
         ),
         (
             "blockNumber",
-            Box::new(|bad| AssetLeafPathBuilder::new(0, ok.clone(), bad).map(drop)),
+            Box::new(|bad| {
+                AssetLeafPathBuilder::new(JsValue::from(0u64), ok.clone(), bad).map(drop)
+            }),
         ),
         (
             "height",
-            Box::new(|bad| AccountLeafPathBuilder::new(0, bad, ok.clone()).map(drop)),
+            Box::new(|bad| {
+                AccountLeafPathBuilder::new(JsValue::from(0u64), bad, ok.clone()).map(drop)
+            }),
         ),
         (
             "blockNumber",
-            Box::new(|bad| AccountLeafPathBuilder::new(0, ok.clone(), bad).map(drop)),
+            Box::new(|bad| {
+                AccountLeafPathBuilder::new(JsValue::from(0u64), ok.clone(), bad).map(drop)
+            }),
         ),
         (
             "locationIndex",
             Box::new(|bad| {
-                AssetLeafPathBuilder::new(0, JsValue::from(2), ok.clone())
+                AssetLeafPathBuilder::new(JsValue::from(0u64), JsValue::from(2), ok.clone())
                     .unwrap()
                     .set_node_at_index(bad, None)
             }),
@@ -620,7 +685,7 @@ fn u32_params_reject_strings_and_negatives() {
         (
             "locationIndex",
             Box::new(|bad| {
-                AccountLeafPathBuilder::new(0, JsValue::from(2), ok.clone())
+                AccountLeafPathBuilder::new(JsValue::from(0u64), JsValue::from(2), ok.clone())
                     .unwrap()
                     .set_node_at_index(bad, None)
             }),
@@ -631,33 +696,30 @@ fn u32_params_reject_strings_and_negatives() {
         &mut AccountAssetState,
         &AccountKeys,
         &AccountLeafPathAndRoot,
-        BytesLike,
         JsValue,
         &SettlementLegEncrypted,
         JsValue,
     ) -> Result<(), JsValue>;
     let proofs: [Proof; 8] = [
-        |s, k, p, r, l, e, a| s.sender_affirm_proof(k, p, r, l, e, a, None).map(drop),
-        |s, k, p, r, l, e, a| {
-            s.sender_counter_update_proof(k, p, r, l, e, a, None)
+        |s, k, p, r, e, c| s.sender_affirmation_proof(k, p, r, e, c).map(drop),
+        |s, k, p, r, e, c| s.sender_counter_update_proof(k, p, r, e, c).map(drop),
+        |s, k, p, r, e, c| s.sender_revert_affirmation_proof(k, p, r, e, c).map(drop),
+        |s, k, p, r, e, c| s.receiver_affirmation_proof(k, p, r, e, c).map(drop),
+        |s, k, p, r, e, c| s.receiver_claim_proof(k, p, r, e, c).map(drop),
+        |s, k, p, r, e, c| s.receiver_revert_affirmation_proof(k, p, r, e, c).map(drop),
+        |s, k, p, r, e, c| {
+            s.instant_sender_affirmation_proof(k, p, r, e, c, None)
                 .map(drop)
         },
-        |s, k, p, r, l, e, a| s.sender_revert_proof(k, p, r, l, e, a, None).map(drop),
-        |s, k, p, r, l, e, a| s.receiver_affirm_proof(k, p, r, l, e, a, None).map(drop),
-        |s, k, p, r, l, e, a| s.receiver_claim_proof(k, p, r, l, e, a, None).map(drop),
-        |s, k, p, r, l, e, a| s.receiver_revert_proof(k, p, r, l, e, a, None).map(drop),
-        |s, k, p, r, l, e, a| {
-            s.instant_sender_affirm_proof(k, p, r, l, e, a, None, None)
-                .map(drop)
-        },
-        |s, k, p, r, l, e, a| {
-            s.instant_receiver_affirm_proof(k, p, r, l, e, a, None, None)
+        |s, k, p, r, e, c| {
+            s.instant_receiver_affirmation_proof(k, p, r, e, c, None)
                 .map(drop)
         },
     ];
     let mut calls = calls;
     for proof in proofs {
         let (state, keys, path, leg) = (&state, &keys, &path, &leg);
+        let (leg_ref, check) = (&leg_ref, &check);
         calls.push((
             "legId",
             Box::new(move |bad| {
@@ -665,10 +727,9 @@ fn u32_params_reject_strings_and_negatives() {
                     &mut state.clone(),
                     keys,
                     path,
-                    settlement_ref(),
-                    bad,
+                    leg_ref(bad),
                     leg,
-                    JsValue::from(0),
+                    check(JsValue::from(0)),
                 )
             }),
         ));
@@ -679,10 +740,9 @@ fn u32_params_reject_strings_and_negatives() {
                     &mut state.clone(),
                     keys,
                     path,
-                    settlement_ref(),
-                    JsValue::from(0),
+                    leg_ref(JsValue::from(0)),
                     leg,
-                    bad,
+                    check(bad),
                 )
             }),
         ));
@@ -727,10 +787,176 @@ fn u32_params_reject_strings_and_negatives() {
     assert_eq!(asset.asset_id(), u32::MAX);
     assert_eq!(asset.leaf_index(), u64::from(u32::MAX));
     // A u8 parameter (a leg ID, a tree height) stops at 255.
-    let err = AssetLeafPathBuilder::new(0, JsValue::from(256), ok.clone())
+    let err = AssetLeafPathBuilder::new(JsValue::from(0u64), JsValue::from(256), ok.clone())
         .err()
         .unwrap();
     assert_eq!(thrown_code(err), "InvalidInput");
+}
+
+/// `parse_u64` takes a `bigint` from 0 to 2^64 - 1, and coerces or wraps nothing.
+#[wasm_bindgen_test]
+fn parse_u64_takes_only_bigints_in_range() {
+    for (expr, expected) in [
+        ("0n", 0),
+        ("-0n", 0),
+        ("7n", 7),
+        ("2n ** 53n + 1n", (1 << 53) + 1),
+        ("2n ** 64n - 1n", u64::MAX),
+    ] {
+        assert_eq!(parse_u64(&js(expr), "leafIndex"), Ok(expected), "{}", expr);
+    }
+    for (expr, shown) in [
+        ("-1n", "-1n"),
+        ("2n ** 64n", "18446744073709551616n"),
+        ("-(2n ** 63n)", "-9223372036854775808n"),
+        ("\"7\"", "\"7\""),
+        ("7", "7"),
+        ("1.5", "1.5"),
+        ("true", "true"),
+        ("null", "null"),
+        ("undefined", "undefined"),
+        ("[7n]", "an array"),
+        ("({ toString: () => '7' })", "an object"),
+    ] {
+        let err = parse_u64(&js(expr), "leafIndex").unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput, "{}", expr);
+        assert_eq!(
+            err.message,
+            format!(
+                "Invalid leafIndex: expected a bigint from 0 to 2^64 - 1, not {}",
+                shown
+            )
+        );
+    }
+}
+
+/// The leaf path builders' `leafIndex` (the constructor's and `setLeaf`'s) is read with
+/// `parse_u64`: a value wasm-bindgen's `u64` glue wrapped or coerced is `InvalidInput` naming
+/// `leafIndex`, before the other arguments are read.
+#[wasm_bindgen_test]
+fn leaf_path_builder_leaf_index_is_a_strict_bigint() {
+    let ok = || JsValue::from(1);
+    type Call = Box<dyn Fn(JsValue) -> Result<(), JsValue>>;
+    let calls: Vec<(&str, Call)> = vec![
+        (
+            "new AssetLeafPathBuilder",
+            Box::new(move |bad| AssetLeafPathBuilder::new(bad, js("256"), ok()).map(drop)),
+        ),
+        (
+            "new AccountLeafPathBuilder",
+            Box::new(move |bad| AccountLeafPathBuilder::new(bad, js("256"), ok()).map(drop)),
+        ),
+        (
+            "AssetLeafPathBuilder.setLeaf",
+            Box::new(move |bad| {
+                AssetLeafPathBuilder::new(JsValue::from(0u64), js("2"), ok())
+                    .unwrap()
+                    .set_leaf(bad, Some(js("5")))
+            }),
+        ),
+        (
+            "AccountLeafPathBuilder.setLeaf",
+            Box::new(move |bad| {
+                AccountLeafPathBuilder::new(JsValue::from(0u64), js("2"), ok())
+                    .unwrap()
+                    .set_leaf(bad, Some(js("5")))
+            }),
+        ),
+    ];
+    for (name, call) in &calls {
+        for (expr, shown) in [
+            ("-1n", "-1n"),
+            ("2n ** 64n", "18446744073709551616n"),
+            ("\"7\"", "\"7\""),
+            ("0", "0"),
+            ("true", "true"),
+        ] {
+            let err: js_sys::Error = call(js(expr)).unwrap_err().dyn_into().unwrap();
+            assert_eq!(
+                js_sys::Reflect::get(&err, &"code".into()).unwrap(),
+                "InvalidInput",
+                "{}({})",
+                name,
+                expr
+            );
+            // Named `leafIndex`, so it was read before the bad height (or leaf) that follows.
+            assert_eq!(
+                String::from(err.message()),
+                format!(
+                    "Invalid leafIndex: expected a bigint from 0 to 2^64 - 1, not {}",
+                    shown
+                ),
+                "{}({})",
+                name,
+                expr
+            );
+        }
+    }
+    // A `bigint` leaf index is read as is (the builder checks its range against the tree).
+    let mut builder = AssetLeafPathBuilder::new(js("3n"), js("2"), JsValue::from(1)).unwrap();
+    assert!(builder.leaf_indices().contains(&3));
+    builder.set_leaf(js("3n"), None).expect("removing leaf 3");
+    let builder = AccountLeafPathBuilder::new(js("3n"), js("2"), JsValue::from(1)).unwrap();
+    assert!(builder.leaf_indices().contains(&3));
+}
+
+/// `leg.amount = v` reads `v` as the constructor reads its amount, a `BalanceLike`: a `bigint`,
+/// a safe-integer `number` or a decimal or hex string. wasm-bindgen's generated `u64` field
+/// setter wrapped `-1n` to 2^64 - 1 and `2n ** 64n` to 0, and read `true` as 1. A rejected value
+/// throws `InvalidInput` from the assignment and leaves the amount unchanged.
+#[wasm_bindgen_test]
+fn leg_builder_amount_setter_is_a_strict_balance() {
+    let public = keys().public_keys();
+    let asset = asset_with_mediator(&public);
+    let leg: JsValue = LegBuilder::new(&public, &public, &asset, js("5n").unchecked_into())
+        .unwrap()
+        .into();
+    let amount = || js_sys::Reflect::get(&leg, &"amount".into()).unwrap();
+    assert_eq!(amount(), js("5n"));
+
+    for bad in [
+        "-1n",
+        "2n ** 64n",
+        "true",
+        "1.5",
+        "-1",
+        "2**53",
+        "\"\"",
+        "null",
+        "[5]",
+    ] {
+        // `Reflect.set` runs the generated setter, which throws what the Rust setter returns.
+        let err = js_sys::Reflect::set(&leg, &"amount".into(), &js(bad))
+            .expect_err(&format!("leg.amount = {} must throw", bad));
+        assert_eq!(
+            thrown_code(err.clone()),
+            "InvalidInput",
+            "leg.amount = {}",
+            bad
+        );
+        assert!(
+            thrown_message(err).starts_with("Invalid amount: "),
+            "leg.amount = {}",
+            bad
+        );
+        assert_eq!(
+            amount(),
+            js("5n"),
+            "leg.amount = {} changed the amount",
+            bad
+        );
+    }
+    for (good, expected) in [
+        ("7n", "7n"),
+        ("1000", "1000n"),
+        ("\"250\"", "250n"),
+        ("\"0x3e8\"", "1000n"),
+        ("2n ** 64n - 1n", "2n ** 64n - 1n"),
+    ] {
+        js_sys::Reflect::set(&leg, &"amount".into(), &js(good)).unwrap();
+        assert_eq!(amount(), js(expected), "leg.amount = {}", good);
+        assert!(amount().is_bigint(), "leg.amount reads back a bigint");
+    }
 }
 
 /// The exported boolean parameters (`frozen` of `new AssetState`, `accept` of
@@ -744,22 +970,17 @@ fn bool_params_reject_non_booleans() {
         .derive_account_keys(JsValue::from(1))
         .unwrap();
     let leg = SettlementLegEncrypted::from_hex(fixture!("receiver/leg.hex")).unwrap();
-    let settlement_ref = || -> BytesLike {
-        JsValue::from_str(fixture!("receiver/settlement_ref.hex")).unchecked_into()
+    let leg_ref = || {
+        js(&format!(
+            "({{ settlementRef: '{}', legId: 0 }})",
+            fixture!("receiver/settlement_ref.hex")
+        ))
     };
     let keys_object = || js("({ encKeys: [], mediators: [] })");
     let frozen = |v: Option<JsValue>| AssetState::new(JsValue::from(7), keys_object(), v);
     let accept = |v: JsValue| {
-        keys.mediator_affirmation_proof(
-            settlement_ref(),
-            JsValue::from(0),
-            &leg,
-            v,
-            JsValue::from(7),
-            None,
-            None,
-        )
-        .map(drop)
+        keys.mediator_affirmation_proof(leg_ref(), &leg, v, js("({ assetId: 7 })"), None)
+            .map(drop)
     };
     for bad in [
         "\"true\"",
@@ -825,117 +1046,123 @@ fn bool_params_reject_non_booleans() {
     }
 }
 
-/// A getter or `Proxy` trap of the `AssetState` keys object that throws, on the object, a field or
-/// an element of a field, is an `InvalidInput` `DartWasmError` (it was the value thrown, escaping
-/// as a plain `Error`), and the instance stays usable.
+/// The `AssetState` keys object is read through `Reflect`, so nothing it throws escapes as a plain
+/// `Error`, and the instance stays usable. A `Proxy` whose every read throws, or a revoked one, is
+/// the `InvalidInput` of a value that isn't `AssetKeysLike`. An error inside a field, including a
+/// throwing getter or element or a revoked `Proxy`, names the field, and keeps the code the key
+/// would have on its own; a missing or duplicated field is `DecodeFailed`, with serde's (v0.1's)
+/// wording.
 #[wasm_bindgen_test]
-fn asset_state_throwing_getter_is_coded_error() {
-    for source in [
-        "({ encKeys: [], get mediators() { throw new Error('boom'); } })",
-        "({ get enc_keys() { throw 1; }, mediators: [] })",
-        "({ encKeys: Object.defineProperty([], 0, { get() { throw 1; } }), mediators: [] })",
-        "({ encKeys: [], mediators: new Proxy([], { get() { throw 1; } }) })",
-        "({ encKeys: (() => { const r = Proxy.revocable([], {}); r.revoke(); return r.proxy; })(), mediators: [] })",
-        "new Proxy({}, { get() { throw 1; } })",
-        "new Proxy({}, { get() { return undefined; }, has() { throw 1; } })",
-    ] {
-        let err = AssetState::new(JsValue::from(1), js(source), None)
-            .err()
-            .unwrap_or_else(|| panic!("{} must be rejected", source));
-        let err: js_sys::Error = err.dyn_into().expect("errors are Error objects");
-        assert_eq!(String::from(err.name()), "DartWasmError", "{}", source);
-        assert_eq!(thrown_code(err.clone().into()), "InvalidInput", "{}", source);
-        assert_eq!(String::from(err.message()), "Asset keys could not be read");
-    }
-    // Still usable, and the shape errors keep their serde messages.
-    let empty = js("({ encKeys: [], mediators: [] })");
-    assert!(AssetState::new(JsValue::from(1), empty, None).is_ok());
-    assert!(AssetState::new(
-        JsValue::from(1),
-        js("({ encKeys: new Set(), mediators: [] })"),
-        None
-    )
-    .is_ok());
-    for (source, cause) in [
-        ("({ mediators: [] })", "Error: missing field `enc_keys`"),
-        ("({ encKeys: [] })", "Error: missing field `mediators`"),
+fn asset_state_object_form_errors() {
+    let invalid = "Invalid AssetKeys input. Expected hex string, Uint8Array, ArrayBuffer, \
+                   Polkadot.js Codec with toU8a() method, or an object with encKeys (or enc_keys) \
+                   and mediators";
+    let not_a_key = "Invalid EncryptionPublicKey input. Expected hex string, Uint8Array, \
+                     Polkadot.js Codec with toU8a() method, or existing EncryptionPublicKey object";
+    // (source, code, message): a message without `Invalid AssetKeys` is the object form's, after
+    // its `Failed to decode asset keys from object: ` prefix.
+    let cases: Vec<(&str, &str, String)> = vec![
         (
-            "({ enc_keys: [], encKeys: [], mediators: [] })",
-            "Error: duplicate field `enc_keys`",
+            "({ encKeys: [], get mediators() { throw new Error('boom'); } })",
+            "InvalidInput",
+            "mediators: could not be read".into(),
         ),
         (
+            "({ get enc_keys() { throw 1; }, mediators: [] })",
+            "InvalidInput",
+            "enc_keys: could not be read".into(),
+        ),
+        ("new Proxy({}, { get() { throw 1; } })", "InvalidInput", invalid.into()),
+        (
+            "(() => { const r = Proxy.revocable({}, {}); r.revoke(); return r.proxy; })()",
+            "InvalidInput",
+            invalid.into(),
+        ),
+        ("[0, 0]", "InvalidInput", invalid.into()),
+        ("null", "InvalidInput", invalid.into()),
+        ("5", "InvalidInput", invalid.into()),
+        (
+            "({ encKeys: Object.defineProperty([], 0, { get() { throw 1; } }), mediators: [] })",
+            "InvalidInput",
+            "encKeys: could not be read".into(),
+        ),
+        (
+            "({ encKeys: [], mediators: new Proxy([], { get() { throw 1; } }) })",
+            "InvalidInput",
+            "mediators: could not be read".into(),
+        ),
+        (
+            "({ encKeys: (() => { const r = Proxy.revocable([], {}); r.revoke(); return r.proxy; })(), mediators: [] })",
+            "InvalidInput",
+            "encKeys: could not be read".into(),
+        ),
+        ("({ mediators: [] })", "DecodeFailed", "missing field `enc_keys`".into()),
+        ("({ encKeys: [] })", "DecodeFailed", "missing field `mediators`".into()),
+        (
             "({ enc_keys: undefined, mediators: [] })",
-            "TypeError: Reflect.get called on non-object",
+            "DecodeFailed",
+            "missing field `enc_keys`".into(),
+        ),
+        (
+            "({ enc_keys: [], encKeys: [], mediators: [] })",
+            "DecodeFailed",
+            "duplicate field `enc_keys`".into(),
         ),
         (
             "({ encKeys: [5], mediators: [] })",
-            "Error: invalid type: floating point `5.0`, expected a string",
+            "InvalidInput",
+            format!("encKeys[0]: {}", not_a_key),
         ),
         (
-            "({ encKeys: [,], mediators: [] })",
-            "Error: invalid type: unit value, expected a string",
+            "({ enc_keys: [,], mediators: [] })",
+            "InvalidInput",
+            format!("enc_keys[0]: {}", not_a_key),
         ),
         (
             "({ encKeys: {}, mediators: [] })",
-            "Error: invalid type: JsValue(Object({})), expected a sequence",
+            "InvalidInput",
+            "encKeys: expected an array, not an object".into(),
         ),
-    ] {
+        (
+            "({ encKeys: new Set(), mediators: [] })",
+            "InvalidInput",
+            "encKeys: expected an array, not an object".into(),
+        ),
+        (
+            "({ encKeys: [], mediators: '0x00' })",
+            "InvalidInput",
+            "mediators: expected an array, not \"0x00\"".into(),
+        ),
+    ];
+    for (source, code, message) in cases {
         let err: js_sys::Error = AssetState::new(JsValue::from(1), js(source), None)
             .err()
             .unwrap_or_else(|| panic!("{} must be rejected", source))
             .dyn_into()
-            .unwrap();
-        assert_eq!(
-            thrown_code(err.clone().into()),
-            "DecodeFailed",
-            "{}",
-            source
-        );
-        assert_eq!(
-            String::from(err.message()),
-            format!("Failed to decode asset keys from object: {}", cause)
-        );
+            .expect("errors are Error objects");
+        assert_eq!(String::from(err.name()), "DartWasmError", "{}", source);
+        assert_eq!(thrown_code(err.clone().into()), code, "{}", source);
+        let expected = if message == invalid {
+            message
+        } else {
+            format!("Failed to decode asset keys from object: {}", message)
+        };
+        assert_eq!(String::from(err.message()), expected, "{}", source);
     }
+    // Still usable.
+    let empty = js("({ encKeys: [], mediators: [] })");
+    assert!(AssetState::new(JsValue::from(1), empty, None).is_ok());
 }
 
-/// `parse_roles`: the client's `roles` argument, an array of strings.
+/// `parse_list` reads a caller's array through `Reflect`: a throwing `length` or element trap and
+/// a revoked `Proxy` are its `InvalidInput`, never an exception through the wasm frames.
 #[wasm_bindgen_test]
-fn parse_roles_reads_an_array_of_strings() {
+fn parse_list_catches_a_throwing_or_revoked_proxy() {
+    let strings = |v: &JsValue| parse_list(v, "roles", "strings", |r| parse_string(r, "role"));
     assert_eq!(
-        parse_roles(&js(r#"["AssetCreator", "Mediator"]"#)).unwrap(),
-        vec![String::from("AssetCreator"), String::from("Mediator")]
+        strings(&js("['a', 'b']")).unwrap(),
+        vec![String::from("a"), String::from("b")]
     );
-    // Empty is read as is; the role-claim mapping rejects it.
-    assert_eq!(parse_roles(&js("[]")).unwrap(), Vec::<String>::new());
-}
-
-#[wasm_bindgen_test]
-fn parse_roles_rejects_a_non_array() {
-    for (expr, what) in [
-        (r#""AssetCreator""#, "a string"),
-        ("({ length: 1, 0: 'Auditor' })", "an array-like object"),
-        ("undefined", "undefined"),
-        ("5", "a number"),
-    ] {
-        let e = parse_roles(&js(expr)).unwrap_err();
-        assert_eq!(e.code, ErrorCode::InvalidInput, "{}", what);
-        assert_eq!(
-            e.message, "Invalid roles: expected an array of strings",
-            "{}",
-            what
-        );
-    }
-}
-
-#[wasm_bindgen_test]
-fn parse_roles_rejects_a_non_string_element() {
-    let e = parse_roles(&js(r#"["AssetCreator", 5]"#)).unwrap_err();
-    assert_eq!(e.code, ErrorCode::InvalidInput);
-    assert_eq!(e.message, "Invalid role: expected a string");
-}
-
-#[wasm_bindgen_test]
-fn parse_roles_catches_a_throwing_proxy() {
     for (expr, what) in [
         (
             "new Proxy([], { get(t, k) { if (k === 'length') throw new Error('boom'); return Reflect.get(t, k); } })",
@@ -945,8 +1172,13 @@ fn parse_roles_catches_a_throwing_proxy() {
             "new Proxy(['Auditor'], { get(t, k) { if (k === '0') throw new Error('boom'); return Reflect.get(t, k); } })",
             "a throwing element",
         ),
+        (
+            "(() => { const r = Proxy.revocable([], {}); r.revoke(); return r.proxy; })()",
+            "a revoked Proxy",
+        ),
+        ("({ length: 1, 0: 'Auditor' })", "an array-like object"),
     ] {
-        let e = parse_roles(&js(expr)).unwrap_err();
+        let e = strings(&js(expr)).unwrap_err();
         assert_eq!(e.code, ErrorCode::InvalidInput, "{}", what);
         assert_eq!(
             e.message, "Invalid roles: expected an array of strings",
@@ -954,4 +1186,6 @@ fn parse_roles_catches_a_throwing_proxy() {
             what
         );
     }
+    assert_eq!(read_array(&js("[1, , 3]")).map(|v| v.len()), Some(3));
+    assert_eq!(read_array(&js("({ length: 0 })")), None);
 }

@@ -37,8 +37,8 @@ console.log('');
 console.log('4. Getting individual key components...');
 const accountPubKey = publicKeys.accountPublicKey();
 const encryptionPubKey = publicKeys.encryptionPublicKey();
-console.log('   Account public key:', accountPubKey.toJson());
-console.log('   Encryption public key:', encryptionPubKey.toJson());
+console.log('   Account public key:', accountPubKey.toHex());
+console.log('   Encryption public key:', encryptionPubKey.toHex());
 console.log('');
 
 // 5. Export and import keys
@@ -83,10 +83,10 @@ const mediatorPublicKeys = masterSeed.deriveAccountKeys(2).publicKeys();
 // Same shape as the chain's `confidentialAssets.keys(assetId)` value.
 const assetKeys = {
     encKeys: [
-        auditorPublicKeys.encryptionPublicKey().toJs(),
-        mediatorPublicKeys.encryptionPublicKey().toJs(),
+        auditorPublicKeys.encryptionPublicKey().toHex(),
+        mediatorPublicKeys.encryptionPublicKey().toHex(),
     ],
-    mediators: [mediatorPublicKeys.accountPublicKey().toJs()],
+    mediators: [mediatorPublicKeys.accountPublicKey().toHex()],
 };
 
 try {
@@ -94,7 +94,7 @@ try {
     console.log('   ✓ Asset state created');
     console.log('   Asset ID:', assetState.assetId());
     console.log('   Mediators:', assetState.mediatorCount());
-    console.log('   Encryption keys:', assetState.auditorCount());
+    console.log('   Encryption keys:', assetState.encryptionKeyCount());
     console.log('   Frozen:', assetState.isFrozen());
 
     const assetBytes = assetState.toBytes();
@@ -107,15 +107,15 @@ console.log('');
 // Generate account registration proof.
 console.log('8. Generating account registration proof...');
 const did = new Uint8Array(32);
-const registrationProof = accountKeys.registerAccountProof(did);
+const registrationProof = accountKeys.accountRegistrationProof(did);
 
 console.log('   Registration proof bytes length:', registrationProof.toBytes().length);
 
 // Generate account asset registration.
 console.log('9. Generating account asset registration...');
-const assetRegistration = accountKeys.registerAccountAssetProof(assetId, did);
+const assetRegistration = accountKeys.accountAssetRegistration(assetId, did);
 
-console.log('   Account asset registration proof bytes length:', assetRegistration.getProofBytes().length);
+console.log('   Account asset registration proof bytes length:', assetRegistration.proof().toBytes().length);
 
 // Zero the seed once no more accounts are derived from it.
 masterSeed.clear();

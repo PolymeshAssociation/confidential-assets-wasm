@@ -20,8 +20,8 @@ function main(): void {
     const pubKeys: AccountPublicKeys = keys.publicKeys();
 
     console.log('Mnemonic:', mnemonic);
-    console.log('Account key:', pubKeys.accountPublicKey().toJson());
-    console.log('Encryption key:', pubKeys.encryptionPublicKey().toJson());
+    console.log('Account key:', pubKeys.accountPublicKey().toHex());
+    console.log('Encryption key:', pubKeys.encryptionPublicKey().toHex());
 }
 
 main();

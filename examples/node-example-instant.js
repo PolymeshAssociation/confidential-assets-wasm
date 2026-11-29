@@ -20,6 +20,13 @@ const expectReject = async (f, re, m) => {
     throw new Error('ASSERT: expected throw: ' + m);
 };
 
+/** The leaf index of a registered or committed account state. */
+const leafOf = (state) => {
+    const leaf = state.leafIndex();
+    if (leaf === undefined) { throw new Error('the account state has no leaf index'); }
+    return leaf;
+};
+
 async function signerWithDid(client, uri, roles) {
     const s = client.newSigner(uri);
     if ((await s.identity()) === null) { await client.onboardSigner(s); }
@@ -27,50 +34,73 @@ async function signerWithDid(client, uri, roles) {
     return [s, await s.identity()];
 }
 
+/**
+ * @param {import('../pkg-node-client/polymesh_dart_wasm.js').PolymeshClient} client
+ * @param {import('../pkg-node-client/polymesh_dart_wasm.js').PolymeshSigner} signer
+ * @param {string} did
+ * @param {import('../pkg-node-client/polymesh_dart_wasm.js').AccountKeys} keys
+ */
 async function registerKeys(client, signer, did, keys) {
     if ((await client.getAccountIdentity(keys.publicKeys().accountPublicKey())) === null) {
-        await signer.registerAccount(keys.registerAccountProof(did));
+        await signer.registerAccount(keys.accountRegistrationProof(did));
     }
 }
 
+/**
+ * @param {import('../pkg-node-client/polymesh_dart_wasm.js').PolymeshSigner} signer
+ * @param {string} did
+ * @param {import('../pkg-node-client/polymesh_dart_wasm.js').AccountKeys} keys
+ * @param {number} assetId
+ */
 async function registerAsset(signer, did, keys, assetId) {
-    const reg = keys.registerAccountAssetProof(assetId, did);
-    const state = reg.getAccountAssetState();
-    const res = await signer.registerAccountAsset(reg.getProof());
+    const reg = keys.accountAssetRegistration(assetId, did);
+    const state = reg.accountAssetState();
+    const res = await signer.registerAccountAsset(reg.proof());
     // A registration has no pending state: set the new leaf's index.
     state.setLeafIndex(res.leafIndex());
     return state;
 }
 
+/**
+ * @typedef {{ signer: import('../pkg-node-client/polymesh_dart_wasm.js').PolymeshSigner, keys: import('../pkg-node-client/polymesh_dart_wasm.js').AccountKeys,
+ *     state: import('../pkg-node-client/polymesh_dart_wasm.js').AccountAssetState }} Party
+ * @param {import('../pkg-node-client/polymesh_dart_wasm.js').PolymeshClient} client
+ * @param {{ assetId: number, mediatorKeys: import('../pkg-node-client/polymesh_dart_wasm.js').AccountKeys }} ctx
+ * @param {Party} from
+ * @param {Party} to
+ * @param {bigint} amount
+ */
 async function instantSettle(client, ctx, from, to, amount) {
     const assetTree = await client.getAssetCurveTree();
-    const block = await assetTree.getLastBlockNumber();
-    const root = await assetTree.getRoot(block);
     const assetState = await client.getAssetState(ctx.assetId);
-    const assetPath = await assetTree.getLeafPath(assetState.leafIndex());
+    // The asset's path and the tree root, read at the tree's last update.
+    const assetPath = await assetTree.getLeafPathAndRoot(assetState.leafIndex());
 
-    const sb = new w.SettlementBuilder(`instant ${Date.now()}`, block, root);
-    sb.addAssetPath(ctx.assetId, assetPath);
+    const sb = new w.SettlementBuilder(`instant ${Date.now()}`, assetPath.rootBlock(), assetPath.root());
+    sb.addAssetPath(ctx.assetId, assetPath.path());
     sb.addLeg(new w.LegBuilder(from.keys.publicKeys(), to.keys.publicKeys(), assetState, amount));
     const submitter = from.signer.accountIdBytes();
     const settlement = sb.build(submitter);
     const sref = settlement.settlementRef();
-    const leg = settlement.getEncryptedLegs().getLeg(0);
+    const leg = settlement.encryptedLegs().getLeg(0);
     if (leg === undefined) { throw new Error('the settlement has no leg 0'); }
 
     const accountTree = await client.getAccountCurveTree();
-    const fromPath = await accountTree.getLeafPathAndRoot(from.state.leafIndex());
-    const toPath = await accountTree.getLeafPathAndRoot(to.state.leafIndex());
-    const sender = from.state.instantSenderAffirmProof(from.keys, fromPath, sref, 0, leg, ctx.assetId, amount, submitter);
-    const receiver = to.state.instantReceiverAffirmProof(to.keys, toPath, '0X' + sref.slice(2).toUpperCase(), 0, leg, ctx.assetId, amount, submitter);
-    const mediator = ctx.mediatorKeys.mediatorAffirmationProof(sref, 0, leg, true, ctx.assetId, amount, submitter);
+    const fromPath = await accountTree.getLeafPathAndRoot(leafOf(from.state));
+    const toPath = await accountTree.getLeafPathAndRoot(leafOf(to.state));
+    const legRef = { settlementRef: sref, legId: 0 };
+    const check = { assetId: ctx.assetId, amount };
+    const sender = from.state.instantSenderAffirmationProof(from.keys, fromPath, legRef, leg, check, submitter);
+    const receiver = to.state.instantReceiverAffirmationProof(to.keys, toPath,
+        { settlementRef: '0X' + sref.slice(2).toUpperCase(), legId: 0 }, leg, check, submitter);
+    const mediator = ctx.mediatorKeys.mediatorAffirmationProof(legRef, leg, true, check, submitter);
 
     const builder = new w.InstantSettlementProofBuilder(settlement);
     expectThrow(() => builder.addMediatorAffirmation(0, mediator), /not added yet/, 'mediator before leg rejected');
     builder.addLeg(sender, receiver);
     expectThrow(() => builder.addLeg(sender, receiver), /1 legs but 2/, 'extra leg rejected');
     expectThrow(() => builder.build(), /1 mediators but 0/, 'missing mediator rejected');
-    const rejecting = ctx.mediatorKeys.mediatorAffirmationProof(sref, 0, leg, false, ctx.assetId, amount, submitter);
+    const rejecting = ctx.mediatorKeys.mediatorAffirmationProof(legRef, leg, false, check, submitter);
     expectThrow(() => builder.addMediatorAffirmation(0, rejecting), /rejects leg 0/, 'rejecting mediator refused');
     builder.addMediatorAffirmation(0, mediator);
     expectThrow(() => builder.addMediatorAffirmation(0, mediator), /already has an affirmation/, 'duplicate mediator refused');
@@ -120,7 +150,7 @@ async function main() {
 
     const issuerState = await registerAsset(issuer, issuerDid, issuerKeys, assetId);
     const mintTree = await client.getAccountCurveTree();
-    const mintPath = await mintTree.getLeafPathAndRoot(issuerState.leafIndex());
+    const mintPath = await mintTree.getLeafPathAndRoot(leafOf(issuerState));
     const minted = await issuer.mintAsset(issuerState.assetMintingProof(issuerKeys, mintPath, issuerDid, 1000n));
     issuerState.commitPendingState(minted.leafIndex());
     const investorState = await registerAsset(investor, investorDid, investorKeys, assetId);

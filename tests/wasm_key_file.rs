@@ -6,7 +6,7 @@
 use base64::Engine as _;
 use polymesh_dart_wasm::*;
 use serde_json::{json, Value};
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::JsValue;
 use wasm_bindgen_test::*;
 
 /// A key file written by polkadot.js 13.5.9 `jsonEncrypt`, from
@@ -48,9 +48,7 @@ fn decrypt_err(json: &str, password: &str) -> String {
     decrypt_key_file(json.to_string(), password.to_string())
         .err()
         .expect("the key file must be rejected")
-        .dyn_into::<js_sys::Error>()
-        .map(|e| String::from(e.message()))
-        .expect("errors are Error objects")
+        .message
 }
 
 fn b64() -> base64::engine::GeneralPurpose {
@@ -455,9 +453,7 @@ fn writer_validates_its_inputs() {
             path.map(str::to_string),
         )
         .expect_err("must be refused")
-        .dyn_into::<js_sys::Error>()
-        .map(|e| String::from(e.message()))
-        .expect("errors are Error objects")
+        .message
     };
     assert!(err("", None).contains("password"));
     for bad in [

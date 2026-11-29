@@ -39,17 +39,19 @@ pub fn strip_hex_prefix(s: &str) -> &str {
         .unwrap_or(s)
 }
 
-/// `s` with its optional `0x` or `0X` prefix replaced by `0x`, for polymesh-dart's hex parsers
-/// (`from_str` and the serde `human_hex` visitor), which strip only a lowercase `0x`. Only one
-/// prefix is normalised, so `"0X0xab"` stays invalid there.
-pub fn lower_hex_prefix(s: &str) -> String {
-    format!("0x{}", strip_hex_prefix(s))
+/// Decodes a hex string, with an optional `0x` or `0X` prefix and digits in either case. Invalid
+/// hex is `InvalidInput` `Invalid hex string: {cause}`.
+pub fn hex_decode(s: &str) -> WasmResult<Vec<u8>> {
+    hex_decode_with(s, |cause| format!("Invalid hex string: {}", cause))
 }
 
-/// Decodes a hex string, with an optional `0x` or `0X` prefix and digits in either case.
-pub fn hex_decode(s: &str) -> WasmResult<Vec<u8>> {
-    hex::decode(strip_hex_prefix(s))
-        .map_err(|e| WasmError::invalid_input(format!("Invalid hex string: {}", e)))
+/// [`hex_decode`] with the `InvalidInput` message built by `message` from the decoder's text.
+///
+/// NOTE: this is the one hex decoder for caller input. A typed value given as hex is decoded by
+/// this and then by [`decode_exact_with`], never by a library's own hex parser (polymesh-dart's
+/// `from_str` strips only a lowercase `0x`, and gives one error for bad hex and wrong length).
+pub fn hex_decode_with(s: &str, message: impl FnOnce(&str) -> String) -> WasmResult<Vec<u8>> {
+    hex::decode(strip_hex_prefix(s)).map_err(|e| WasmError::invalid_input(message(&e.to_string())))
 }
 
 /// `0x` + the lowercase hex of `bytes`.
@@ -124,11 +126,11 @@ mod tests {
     }
 
     #[test]
-    fn lower_hex_prefix_normalises_one_prefix() {
-        assert_eq!(lower_hex_prefix("0xab"), "0xab");
-        assert_eq!(lower_hex_prefix("0Xab"), "0xab");
-        assert_eq!(lower_hex_prefix("ab"), "0xab");
-        assert_eq!(lower_hex_prefix("0X0xab"), "0x0xab");
+    fn hex_decode_with_builds_the_message() {
+        let e = hex_decode_with("0xzz", |cause| format!("Bad key: {}", cause)).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidInput);
+        assert_eq!(e.message, "Bad key: Invalid character 'z' at position 0");
+        assert_eq!(hex_decode_with("0XAB", |_| unreachable!()), Ok(vec![0xab]));
     }
 
     #[test]

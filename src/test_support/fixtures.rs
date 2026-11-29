@@ -87,6 +87,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::LegCheck;
 use codec::Encode;
 use polymesh_dart::{
     curve_tree::{
@@ -420,13 +421,15 @@ fn dump_receiver_fixtures() {
     // The fixtures are what the wasm test needs: a receiver revert built from them verifies.
     let mut state = AccountAssetState::from_bytes(&state.to_bytes()).unwrap();
     let revert = state
-        .receiver_revert(
+        .receiver_revert_affirmation(
             &receiver,
             &path,
             &leg_ref,
             &leg_enc,
-            asset.asset_id,
-            Some(Ok(LEG_AMOUNT)),
+            LegCheck {
+                asset_id: asset.asset_id,
+                amount: Some(LEG_AMOUNT),
+            },
         )
         .expect("receiver revert proof");
     ledger
@@ -521,13 +524,15 @@ fn dump_sender_fixtures() {
     // the chain would accept only one of them.
     let mut restored = AccountAssetState::from_bytes(&state.to_bytes()).unwrap();
     let instant = restored
-        .instant_sender_affirm(
+        .instant_sender_affirmation(
             &sender,
             &path,
             &leg_ref,
             &leg_enc,
-            asset.asset_id,
-            Some(Ok(LEG_AMOUNT)),
+            LegCheck {
+                asset_id: asset.asset_id,
+                amount: Some(LEG_AMOUNT),
+            },
             &[],
         )
         .expect("instant sender affirmation proof");
@@ -687,7 +692,7 @@ fn leaf_path_fixture<const L: usize, const M: usize, C: CurveTreeConfig>(
     leaf_index: u64,
     height: u8,
     extra: impl Fn(
-        &CurveTreeWithBackend<L, M, C, LeafPathBuilder<L, M, C>, crate::Error>,
+        &CurveTreeWithBackend<L, M, C, LeafPathBuilder<L, M, C>, crate::WasmError>,
     ) -> Vec<String>,
 ) -> String {
     let block_number = tree.get_block_number().expect("the tree's block");
@@ -729,7 +734,7 @@ fn leaf_path_fixture<const L: usize, const M: usize, C: CurveTreeConfig>(
     builder.set_root(&root).expect("set the root");
     let indices = builder.get_leaf_indices();
     let built =
-        CurveTreeWithBackend::<L, M, C, LeafPathBuilder<L, M, C>, crate::Error>::new_with_backend(
+        CurveTreeWithBackend::<L, M, C, LeafPathBuilder<L, M, C>, crate::WasmError>::new_with_backend(
             builder,
         )
         .expect("a builder tree");

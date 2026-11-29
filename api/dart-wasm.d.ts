@@ -21,8 +21,8 @@ export type AccountPublicKeyLike = AccountPublicKey | BytesLike | ArrayBuffer | 
 export type EncryptionPublicKeyLike = EncryptionPublicKey | BytesLike | ArrayBuffer | ToU8a;
 /** An account's two public keys: an `AccountPublicKeys`, their 64-byte SCALE encoding (`BytesLike` or an `ArrayBuffer`), a `Codec` of it, or the `toJs()` object. */
 export type AccountPublicKeysLike = AccountPublicKeys | BytesLike | ArrayBuffer | ToU8a | { accountPublicKey: AccountPublicKeyLike; encryptionPublicKey: EncryptionPublicKeyLike };
-/** An asset's keys, as `new AssetState` takes them: the SCALE encoding of the chain's `confidentialAssets.keys(assetId)` value (`BytesLike`, an `ArrayBuffer`, or a number array of bytes from 0 to 255), or an object of hex-string keys (`0x`, `0X` or no prefix): `encKeys` (or the chain's name, `enc_keys`), the auditor and mediator encryption public keys, and `mediators`, the mediator account public keys. */
-export type AssetKeysLike = BytesLike | ArrayBuffer | readonly number[] | { encKeys: readonly string[]; mediators: readonly string[] } | { enc_keys: readonly string[]; mediators: readonly string[] };
+/** An asset's keys, as `new AssetState` takes them: the SCALE encoding of the chain's `confidentialAssets.keys(assetId)` value (`BytesLike`, an `ArrayBuffer`, or a `Codec` such as the `Keys` value itself), or an object of keys: `encKeys` (or the chain's name, `enc_keys`), the auditor and mediator encryption public keys, and `mediators`, the mediator account public keys, each in any form its key class takes. */
+export type AssetKeysLike = BytesLike | ArrayBuffer | ToU8a | { encKeys: readonly EncryptionPublicKeyLike[]; mediators: readonly AccountPublicKeyLike[] } | { enc_keys: readonly EncryptionPublicKeyLike[]; mediators: readonly AccountPublicKeyLike[] };
 /** A type-only brand: without it the key classes are structurally alike, so TypeScript would accept one for another (an `AccountPublicKeys` or an `EncryptionPublicKey` as an `AccountPublicKeyLike`), which throws `InvalidInput` at runtime. The symbol isn't exported and the property doesn't exist at runtime. */
 declare const keyClass: unique symbol;
 export interface AccountPublicKey { readonly [keyClass]: 'AccountPublicKey'; }
@@ -30,21 +30,33 @@ export interface EncryptionPublicKey { readonly [keyClass]: 'EncryptionPublicKey
 export interface AccountPublicKeys { readonly [keyClass]: 'AccountPublicKeys'; }
 /** Keeps `keyClass` private: a `.d.ts` module with an `export {}` exports only what is marked `export`. */
 export {};
-/** The stable `code` of a `DartWasmError`. */
-export type DartErrorCode = 'InvalidInput' | 'DecodeFailed' | 'TrailingBytes' | 'UnsupportedStateVersion' | 'DecryptFailed' | 'AssetMismatch' | 'AmountMismatch' | 'NotMediator' | 'NoPendingState' | 'CommitmentMismatch' | 'ProofFailed' | 'UnknownTransitionKind' | 'Chain' | 'InvalidPassword' | 'UnsupportedFormat' | 'KeyMismatch' | 'Internal';
-/** Every error raised by the library's own code: an `Error` with `name` `"DartWasmError"` and a `code`. Errors raised by the wasm-bindgen glue are plain `Error`s or `TypeError`s without a `code`: argument-type and object-lifetime errors (a `number` for a `bigint` parameter, an object of the wrong class, an object used after `free()` or `clear()`, or reentrant use of an object), and the generated `toString()` of `LegBuilder` and `SettlementLeg`, which cannot serialize their `bigint` amount. Treat them as programming errors. */
+/** Every error raised by the library's own code: an `Error` with `name` `"DartWasmError"` and a `code`. Errors raised by the wasm-bindgen glue are plain `Error`s or `TypeError`s without a `code`: argument-type and object-lifetime errors (an object of the wrong class, an object used after `free()` or `clear()`, or reentrant use of an object), and the generated `toString()` of `LegBuilder` and `SettlementLeg`, which cannot serialize their `bigint` amount. Treat them as programming errors. */
 export interface DartWasmError extends Error {
     name: 'DartWasmError';
     code: DartErrorCode;
+    /** Set on a `TransactionRefused` only: the chain's name for its dispatch error, `<Pallet>.<Error>` for a pallet's error (such as `'ConfidentialAssets.SettlementAlreadyExecuted'`), or a `DispatchError` variant such as `'BadOrigin'`. */
+    dispatchError?: string;
 }
-/** The kind of an observed account state update, as the indexer's `ConfidentialAccountStateUpdateKind` names it (case-sensitive). `AccountAssetRegistration` isn't one: use `AccountKeys.deriveAccountAssetState`. */
-export type TransitionKind = 'AssetMinting' | 'SenderAffirmation' | 'ReceiverAffirmation' | 'SenderUpdateCounter' | 'ReceiverClaim' | 'SenderRevertAffirmation' | 'ReceiverRevertAffirmation' | 'InstantSenderAffirmation' | 'InstantReceiverAffirmation';
-/** A settlement leg, as an account state proof's `legRef()` returns it. */
+/** A settlement leg, as a leg proof's `legRef()` returns it (an account state proof or a `MediatorAffirmationProof`). */
 export interface LegRef {
     /** The settlement reference: hex of its 32 bytes, `0x`-prefixed and lowercase. */
     settlementRef: string;
     /** The leg's index in the settlement. */
     legId: number;
+}
+/** A settlement leg, as the leg proof builders take it: a `LegRef` as a proof's `legRef()` returns it, or the same object with `settlementRef` as any `BytesLike`. It must be a plain object; other properties are ignored. */
+export interface LegRefLike {
+    /** The 32-byte settlement reference, as a `Uint8Array` or a hex string with an optional `0x`/`0X` prefix. */
+    settlementRef: BytesLike;
+    /** The leg's index in the settlement, an integer from 0 to 255. */
+    legId: number;
+}
+/** What a leg proof builder checks the decrypted leg against. It must be a plain object; other properties are ignored. */
+export interface LegCheck {
+    /** The leg's asset, an integer from 0 to 2^32 - 1: a leg of another asset throws `AssetMismatch`. */
+    assetId: number;
+    /** The leg's amount: a leg with another amount throws `AmountMismatch`. `null`, `undefined` or absent skips the check. */
+    amount?: BalanceLike | null;
 }
 /** The options of `tryDecryptAsMediatorOrAuditor`, on `SettlementLegEncrypted` and `SettlementLegsEncrypted`. It must be a plain object. `null` and `undefined`, for the object or any field, mean the option is absent; other properties are ignored. */
 export interface DecryptOptions {
@@ -55,7 +67,7 @@ export interface DecryptOptions {
     /** The largest amount to accept. It bounds the amount search, whose time grows with it: pass the asset's total supply. A leg the key decrypts with a larger amount throws `AmountMismatch`. On `SettlementLegsEncrypted` it applies to every leg, whatever its asset: for legs of several assets pass the largest total supply among them, or leave it out. */
     maxAmount?: BalanceLike | null;
 }
-/** One account state update observed on chain, for `AccountAssetState.applyObservedTransition`. */
+/** One account state update observed on chain, for `AccountAssetState.applyObservedTransition`. It must be a plain object; other properties are ignored. */
 export interface ObservedTransition {
     /** The update's kind. */
     kind: TransitionKind;
@@ -68,24 +80,76 @@ export interface ObservedTransition {
 }
 
 
+/**
+ * A party's role in a settlement leg, as `SettlementLeg.role` names it.
+ *
+ * - `Sender`: The leg's sender.
+ * - `Receiver`: The leg's receiver.
+ * - `Mediator`: One of the leg's mediators, which affirms or rejects it.
+ * - `Auditor`: An auditor, or a mediator that decrypted without its affirmation key.
+ */
+export type LegRole = 'Sender' | 'Receiver' | 'Mediator' | 'Auditor';
+
+
+/**
+ * The kind of an observed account state update, as the indexer's `ConfidentialAccountStateUpdateKind` names it (case-sensitive). `AccountAssetRegistration` isn't one: use `AccountKeys.deriveAccountAssetState`.
+ *
+ * - `AssetMinting`: A mint to the issuer's account: the balance grows by the amount.
+ * - `SenderAffirmation`: A sender affirms a leg: the balance falls by the amount, one more leg pending.
+ * - `ReceiverAffirmation`: A receiver affirms a leg: one more leg pending.
+ * - `SenderUpdateCounter`: A sender clears a finished leg: one less leg pending.
+ * - `ReceiverClaim`: A receiver claims a leg: the balance grows by the amount, one less leg pending.
+ * - `SenderRevertAffirmation`: A sender reverts its affirmation: the balance grows by the amount, one less leg pending.
+ * - `ReceiverRevertAffirmation`: A receiver reverts its affirmation: one less leg pending.
+ * - `InstantSenderAffirmation`: A sender affirms a leg of an instant settlement: the balance falls by the amount.
+ * - `InstantReceiverAffirmation`: A receiver affirms a leg of an instant settlement: the balance grows by the amount.
+ */
+export type TransitionKind = 'AssetMinting' | 'SenderAffirmation' | 'ReceiverAffirmation' | 'SenderUpdateCounter' | 'ReceiverClaim' | 'SenderRevertAffirmation' | 'ReceiverRevertAffirmation' | 'InstantSenderAffirmation' | 'InstantReceiverAffirmation';
+
+
+/**
+ * The stable `code` of a `DartWasmError`.
+ *
+ * - `InvalidInput`: An argument is malformed or out of range.
+ * - `DecodeFailed`: Bytes don't decode as the expected type.
+ * - `TrailingBytes`: Bytes decode, but data follows the value.
+ * - `UnsupportedStateVersion`: A persisted state has a version this library doesn't read.
+ * - `DecryptFailed`: An encrypted value couldn't be decrypted with the given key.
+ * - `AssetMismatch`: A settlement leg is for a different asset than the state.
+ * - `AmountMismatch`: A settlement leg has a different amount than expected.
+ * - `NotMediator`: The key isn't a mediator of the leg.
+ * - `NoPendingState`: The state has no pending update to commit or roll back.
+ * - `CommitmentMismatch`: A commitment doesn't match the state.
+ * - `ProofFailed`: Generating or verifying a DART proof failed.
+ * - `UnknownTransitionKind`: A state transition kind this library doesn't know.
+ * - `Chain`: A chain query failed, or a submitted transaction's outcome is unknown.
+ * - `TransactionRefused`: The chain refused a submitted transaction: it changed nothing but the fee.
+ * - `InvalidPassword`: The wrong key file password, or a key file whose encrypted data was modified.
+ * - `UnsupportedFormat`: A key file version, encoding or scrypt parameter set this library doesn't support.
+ * - `KeyMismatch`: Public keys that don't match their secret keys.
+ * - `Internal`: A bug or an unavailable platform facility, such as the random number generator.
+ */
+export type DartErrorCode = 'InvalidInput' | 'DecodeFailed' | 'TrailingBytes' | 'UnsupportedStateVersion' | 'DecryptFailed' | 'AssetMismatch' | 'AmountMismatch' | 'NotMediator' | 'NoPendingState' | 'CommitmentMismatch' | 'ProofFailed' | 'UnknownTransitionKind' | 'Chain' | 'TransactionRefused' | 'InvalidPassword' | 'UnsupportedFormat' | 'KeyMismatch' | 'Internal';
+
+
 
 /**
  * Contains both the registration proof and the resulting account asset state when
  * registering an account for a specific confidential asset.
  *
- * This is returned by `AccountKeys.registerAccountAssetProof()` and provides everything
+ * This is returned by `AccountKeys.accountAssetRegistration()` and provides everything
  * needed to register the account on-chain and track the resulting state locally.
  *
  * # Example
  * ```javascript
- * const registration = accountKeys.registerAccountAssetProof(assetId, did);
+ * const registration = accountKeys.accountAssetRegistration(assetId, did);
  *
  * // Get the proof to submit on-chain
- * const proof = registration.getProof();
+ * const proof = registration.proof();
  * const results = await signer.registerAccountAsset(proof);
  *
  * // Get the state to track locally
- * const accountState = registration.getAccountAssetState();
+ * const accountState = registration.accountAssetState();
  * accountState.setLeafIndex(results.leafIndex());
  * ```
  */
@@ -105,17 +169,17 @@ export class AccountAssetRegistration {
      *
      * # Example
      * ```javascript
-     * const accountState = registration.getAccountAssetState();
+     * const accountState = registration.accountAssetState();
      *
      * // After submitting the proof
-     * const results = await signer.registerAccountAsset(registration.getProof());
+     * const results = await signer.registerAccountAsset(registration.proof());
      * accountState.setLeafIndex(results.leafIndex());
      *
      * // Now you can use the state for future operations
      * console.log('Balance:', accountState.balance());
      * ```
      */
-    getAccountAssetState(): AccountAssetState;
+    accountAssetState(): AccountAssetState;
     /**
      * Gets the registration proof as a batched proof (containing a single proof).
      *
@@ -127,22 +191,10 @@ export class AccountAssetRegistration {
      *
      * # Example
      * ```javascript
-     * const batchedProof = registration.getBatchedProof();
+     * const batchedProof = registration.batchedProof();
      * ```
      */
-    getBatchedProof(): BatchedAccountAssetRegistrationProof;
-    /**
-     * Gets the batched registration proof as SCALE-encoded bytes.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded batched proof.
-     *
-     * # Example
-     * ```javascript
-     * const bytes = registration.getBatchedProofBytes();
-     * ```
-     */
-    getBatchedProofBytes(): Uint8Array;
+    batchedProof(): BatchedAccountAssetRegistrationProof;
     /**
      * Gets the registration proof that can be submitted to the blockchain.
      *
@@ -151,24 +203,11 @@ export class AccountAssetRegistration {
      *
      * # Example
      * ```javascript
-     * const proof = registration.getProof();
+     * const proof = registration.proof();
      * const results = await signer.registerAccountAsset(proof);
      * ```
      */
-    getProof(): AccountAssetRegistrationProof;
-    /**
-     * Gets the registration proof as SCALE-encoded bytes.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded proof.
-     *
-     * # Example
-     * ```javascript
-     * const bytes = registration.getProofBytes();
-     * console.log('Proof bytes length:', bytes.length);
-     * ```
-     */
-    getProofBytes(): Uint8Array;
+    proof(): AccountAssetRegistrationProof;
 }
 
 /**
@@ -181,8 +220,8 @@ export class AccountAssetRegistration {
  * # Example
  * ```javascript
  * // Generated from AccountKeys
- * const registration = accountKeys.registerAccountAssetProof(assetId, did);
- * const proof = registration.getProof();
+ * const registration = accountKeys.accountAssetRegistration(assetId, did);
+ * const proof = registration.proof();
  *
  * // Submit to blockchain
  * const results = await signer.registerAccountAsset(proof);
@@ -233,11 +272,11 @@ export class AccountAssetRegistrationProof {
  * # Example
  * ```javascript
  * // Get account asset state from registration
- * const registration = issuerKeys.registerAccountAssetProof(assetId, issuerDid);
- * const accountState = registration.getAccountAssetState();
+ * const registration = issuerKeys.accountAssetRegistration(assetId, issuerDid);
+ * const accountState = registration.accountAssetState();
  *
  * // After registering, record the account's leaf index
- * const results = await issuer.registerAccountAsset(registration.getProof());
+ * const results = await issuer.registerAccountAsset(registration.proof());
  * accountState.setLeafIndex(results.leafIndex());
  *
  * // After each later transaction, commit the proof's pending state
@@ -276,7 +315,7 @@ export class AccountAssetState {
      * never called (say, the tab closed): replay the update, and the pending state is cleared.
      *
      * # Arguments
-     * * `transition` - An `ObservedTransition` object, as the indexer's
+     * * `transition` - An `ObservedTransition`, a plain object, as the indexer's
      *   `ConfidentialAccountStateUpdate` gives it. Other properties are ignored.
      *   * `kind` - The update's `ConfidentialAccountStateUpdateKind` name, case-sensitive:
      *     `"AssetMinting"`, `"SenderAffirmation"`, `"ReceiverAffirmation"`,
@@ -294,7 +333,8 @@ export class AccountAssetState {
      *     wrap them with `BigInt(...)`, since a string or a `number` is rejected.
      *
      * # Errors
-     * * Throws an `InvalidInput` error if `transition` isn't an object, if a field has the wrong
+     * * Throws an `InvalidInput` error if `transition` isn't a plain object (an array or a class
+     *   instance isn't), if reading a field throws, if a field has the wrong
      *   type (nothing is coerced: a `number` isn't a leaf index), if
      *   `newCommitment` isn't hex, if `amount` is missing or present against the rules above or
      *   is more than the maximum balance, or if `kind` is `"AccountAssetRegistration"` (that is
@@ -398,13 +438,17 @@ export class AccountAssetState {
      * transaction results. This updates the local state to match the on-chain state.
      *
      * # Arguments
-     * * `leaf_index` - The new leaf index from the transaction results. Every value,
+     * * `leafIndex` - The new leaf index from the transaction results. Every value,
      *   including `2n ** 64n - 1n`, is an ordinary leaf index.
      *
      * # Errors
+     * * Throws `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is
+     *   coerced or wrapped: `-1n`, `2n ** 64n`, `7` and `"7"` all throw).
      * * Throws `NoPendingState` if there is no pending state (no proof was built since the
      *   last commit or discard, or the state was just registered: use `setLeafIndex()` for
-     *   that). The state and the leaf index are left unchanged.
+     *   that).
+     *
+     * On either error the state, the pending state and the leaf index are left unchanged.
      *
      * # Example
      * ```javascript
@@ -416,7 +460,7 @@ export class AccountAssetState {
      * accountState.commitPendingState(results.leafIndex());
      * ```
      */
-    commitPendingState(leaf_index: bigint): void;
+    commitPendingState(leafIndex: bigint): void;
     /**
      * Gets the commitment of the current state: the leaf the chain stores in the account curve
      * tree for it.
@@ -531,7 +575,7 @@ export class AccountAssetState {
      * its amount at once.
      *
      * The balance goes up by the leg amount when the proof's pending state is committed, and
-     * `counter()` is unchanged: unlike `receiverAffirmProof()`, no `receiverClaimProof()`
+     * `counter()` is unchanged: unlike `receiverAffirmationProof()`, no `receiverClaimProof()`
      * follows.
      *
      * The chain (`confidentialAssets.instantReceiverAffirmation`) accepts it only as the
@@ -572,32 +616,31 @@ export class AccountAssetState {
      * `confidentialAssets.instantReceiverAffirmation` extrinsic with Polkadot.js
      * (`proof.toHex()`).
      *
-     * It takes the same arguments as `receiverAffirmProof()`, and checks them in the same order,
+     * It takes the same arguments as `receiverAffirmationProof()`, and checks them in the same order,
      * with the same errors.
      *
      * # Arguments
      * * `keys` - The account keys proving ownership of this account.
      * * `path` - The curve tree path from the account leaf to the tree root.
-     * * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex
-     *   string with an optional `0x`/`0X` prefix.
-     * * `leg_id` - The leg ID within the settlement.
-     * * `leg_enc` - The encrypted settlement leg.
-     * * `asset_id` - The asset ID being received (must match the leg's asset).
-     * * `amount` - Optional amount for validation. Pass `null` or `undefined` to skip.
-     * * `submitter` - Optional account ID of the signer that submits the proof inside an
-     *   `InstantSettlementProof`, as 32 bytes (hex string or `Uint8Array`, e.g.
-     *   `PolymeshSigner.accountIdBytes()`). Omit it for the standalone affirmation.
+     * * `legRef` - The leg, `{ settlementRef, legId }`: a `LegRef` as a proof's `legRef()` returns
+     *   it. `settlementRef` is the 32-byte settlement reference, as a `Uint8Array` or a hex string
+     *   with an optional `0x`/`0X` prefix, and `legId` the leg's index in the settlement, an
+     *   integer from 0 to 255.
+     * * `legEnc` - The encrypted settlement leg.
+     * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
+     *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
+     *   `null` or `undefined`), the leg's amount.
      *
      * # Returns
      * An `InstantReceiverAffirmationProof` that can be submitted via
      * `PolymeshSigner.instantReceiverAffirmation()`.
      *
      * # Errors
-     * * Throws `InvalidInput` if the settlement reference is invalid.
-     * * Throws `DecryptFailed` if the encrypted leg cannot be decrypted with the provided keys.
-     * * Throws `AssetMismatch` if the asset ID doesn't match the leg's asset ID.
-     * * Throws `InvalidInput` if the amount is invalid, or `AmountMismatch` if it doesn't match
-     *   the leg amount.
+     * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
+     *   is invalid. The arguments are checked before the leg is decrypted.
+     * * Throws `DecryptFailed` if the keys can't decrypt the leg as its receiver.
+     * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
+     * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
      * * Throws `ProofFailed` if proof generation fails.
      *
      * # Example
@@ -611,47 +654,45 @@ export class AccountAssetState {
      * );
      * if (pending.toNumber() !== 1 || status.isNone || !status.unwrap().isPending) {
      *   // The settlement isn't pending, other parties have yet to affirm (affirm with
-     *   // `receiverAffirmProof()` instead), or this account has already affirmed the leg.
+     *   // `receiverAffirmationProof()` instead), or this account has already affirmed the leg.
      *   throw new Error(
      *     "An instant affirmation would be refused: not the settlement's last pending " +
      *     'affirmation for this receiver'
      *   );
      * }
      *
-     * const proof = receiverAccountState.instantReceiverAffirmProof(
+     * const proof = receiverAccountState.instantReceiverAffirmationProof(
      *   receiverKeys,
      *   path,
-     *   settlementRef,
-     *   0,
+     *   { settlementRef, legId: 0 },
      *   encryptedLeg,
-     *   assetId,
-     *   null
+     *   { assetId }, // no amount: take the leg's
      * );
      *
      * try {
      *   const results = await receiver.instantReceiverAffirmation(proof);
      *   receiverAccountState.commitPendingState(results.leafIndex());
      * } catch (err) {
-     *   // Refused by the chain (a dispatch error such as `NotLastPendingAffirmation`): nothing
-     *   // changed on chain, so drop the pending state. If the outcome is unknown (a client-side
-     *   // failure after the transaction may have landed), keep it: look up `proof.nullifier()`
-     *   // and resync with `applyObservedTransition` if it landed, or call
-     *   // `discardPendingState()` once you know it didn't. `isChainRefusal` stands for that
-     *   // test.
-     *   if (isChainRefusal(err)) {
+     *   // Refused by the chain (`TransactionRefused`, `err.dispatchError` such as
+     *   // `'ConfidentialAssets.NotLastPendingAffirmation'`): nothing changed on chain, so
+     *   // drop the pending state. A `Chain` error is an unknown outcome (the transaction may
+     *   // have landed): keep it, look up `proof.nullifier()` and resync with
+     *   // `applyObservedTransition` if it landed, or call `discardPendingState()` once you
+     *   // know it didn't.
+     *   if (err.code === 'TransactionRefused') {
      *     receiverAccountState.discardPendingState();
      *   }
      *   throw err;
      * }
      * ```
      */
-    instantReceiverAffirmProof(keys: AccountKeys, path: AccountLeafPathAndRoot, settlement_ref: BytesLike, leg_id: number, leg_enc: SettlementLegEncrypted, asset_id: number, amount?: BalanceLike | null, submitter?: BytesLike | null): InstantReceiverAffirmationProof;
+    instantReceiverAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck, submitter?: BytesLike | null): InstantReceiverAffirmationProof;
     /**
      * Generates a zero-knowledge proof for the sender to affirm a settlement leg and send its
      * amount at once.
      *
      * The balance goes down by the leg amount when the proof's pending state is committed, and
-     * `counter()` is unchanged: unlike `senderAffirmProof()`, no `senderCounterUpdateProof()`
+     * `counter()` is unchanged: unlike `senderAffirmationProof()`, no `senderCounterUpdateProof()`
      * follows.
      *
      * The chain (`confidentialAssets.instantSenderAffirmation`) accepts it only as the
@@ -691,32 +732,31 @@ export class AccountAssetState {
      * Submit the proof with `PolymeshSigner.instantSenderAffirmation()`, or as the
      * `confidentialAssets.instantSenderAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
      *
-     * It takes the same arguments as `senderAffirmProof()`, and checks them in the same order,
+     * It takes the same arguments as `senderAffirmationProof()`, and checks them in the same order,
      * with the same errors.
      *
      * # Arguments
      * * `keys` - The account keys proving ownership of this account.
      * * `path` - The curve tree path from the account leaf to the tree root.
-     * * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex
-     *   string with an optional `0x`/`0X` prefix.
-     * * `leg_id` - The leg ID within the settlement.
-     * * `leg_enc` - The encrypted settlement leg.
-     * * `asset_id` - The asset ID being sent (must match the leg's asset).
-     * * `amount` - Optional amount for validation. Pass `null` or `undefined` to skip.
-     * * `submitter` - Optional account ID of the signer that submits the proof inside an
-     *   `InstantSettlementProof`, as 32 bytes (hex string or `Uint8Array`, e.g.
-     *   `PolymeshSigner.accountIdBytes()`). Omit it for the standalone affirmation.
+     * * `legRef` - The leg, `{ settlementRef, legId }`: a `LegRef` as a proof's `legRef()` returns
+     *   it. `settlementRef` is the 32-byte settlement reference, as a `Uint8Array` or a hex string
+     *   with an optional `0x`/`0X` prefix, and `legId` the leg's index in the settlement, an
+     *   integer from 0 to 255.
+     * * `legEnc` - The encrypted settlement leg.
+     * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
+     *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
+     *   `null` or `undefined`), the leg's amount.
      *
      * # Returns
      * An `InstantSenderAffirmationProof` that can be submitted via
      * `PolymeshSigner.instantSenderAffirmation()`.
      *
      * # Errors
-     * * Throws `InvalidInput` if the settlement reference is invalid.
-     * * Throws `DecryptFailed` if the encrypted leg cannot be decrypted with the provided keys.
-     * * Throws `AssetMismatch` if the asset ID doesn't match the leg's asset ID.
-     * * Throws `InvalidInput` if the amount is invalid, or `AmountMismatch` if it doesn't match
-     *   the leg amount.
+     * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
+     *   is invalid. The arguments are checked before the leg is decrypted.
+     * * Throws `DecryptFailed` if the keys can't decrypt the leg as its sender.
+     * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
+     * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
      * * Throws `ProofFailed` if proof generation fails, for example when the balance is below
      *   the leg amount.
      *
@@ -731,41 +771,39 @@ export class AccountAssetState {
      * );
      * if (pending.toNumber() !== 1 || status.isNone || !status.unwrap().isPending) {
      *   // The settlement isn't pending, other parties have yet to affirm (affirm with
-     *   // `senderAffirmProof()` instead), or this account has already affirmed the leg.
+     *   // `senderAffirmationProof()` instead), or this account has already affirmed the leg.
      *   throw new Error(
      *     "An instant affirmation would be refused: not the settlement's last pending " +
      *     'affirmation for this sender'
      *   );
      * }
      *
-     * const proof = senderAccountState.instantSenderAffirmProof(
+     * const proof = senderAccountState.instantSenderAffirmationProof(
      *   senderKeys,
      *   path,
-     *   settlementRef,
-     *   0,
+     *   { settlementRef, legId: 0 },
      *   encryptedLeg,
-     *   assetId,
-     *   null
+     *   { assetId }, // no amount: take the leg's
      * );
      *
      * try {
      *   const results = await sender.instantSenderAffirmation(proof);
      *   senderAccountState.commitPendingState(results.leafIndex());
      * } catch (err) {
-     *   // Refused by the chain (a dispatch error such as `NotLastPendingAffirmation`): nothing
-     *   // changed on chain, so drop the pending state. If the outcome is unknown (a client-side
-     *   // failure after the transaction may have landed), keep it: look up `proof.nullifier()`
-     *   // and resync with `applyObservedTransition` if it landed, or call
-     *   // `discardPendingState()` once you know it didn't. `isChainRefusal` stands for that
-     *   // test.
-     *   if (isChainRefusal(err)) {
+     *   // Refused by the chain (`TransactionRefused`, `err.dispatchError` such as
+     *   // `'ConfidentialAssets.NotLastPendingAffirmation'`): nothing changed on chain, so
+     *   // drop the pending state. A `Chain` error is an unknown outcome (the transaction may
+     *   // have landed): keep it, look up `proof.nullifier()` and resync with
+     *   // `applyObservedTransition` if it landed, or call `discardPendingState()` once you
+     *   // know it didn't.
+     *   if (err.code === 'TransactionRefused') {
      *     senderAccountState.discardPendingState();
      *   }
      *   throw err;
      * }
      * ```
      */
-    instantSenderAffirmProof(keys: AccountKeys, path: AccountLeafPathAndRoot, settlement_ref: BytesLike, leg_id: number, leg_enc: SettlementLegEncrypted, asset_id: number, amount?: BalanceLike | null, submitter?: BytesLike | null): InstantSenderAffirmationProof;
+    instantSenderAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck, submitter?: BytesLike | null): InstantSenderAffirmationProof;
     /**
      * Gets the leaf index of this account in the account curve tree.
      *
@@ -836,21 +874,24 @@ export class AccountAssetState {
      * # Arguments
      * * `keys` - The account keys proving ownership of this account.
      * * `path` - The curve tree path from the account leaf to the tree root.
-     * * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex string
-     *   with an optional `0x`/`0X` prefix.
-     * * `leg_id` - The leg ID within the settlement.
-     * * `leg_enc` - The encrypted settlement leg containing transfer details.
-     * * `asset_id` - The asset ID being received (must match the leg's asset).
-     * * `amount` - Optional amount for validation. Pass `null` or `undefined` to skip.
+     * * `legRef` - The leg, `{ settlementRef, legId }`: a `LegRef` as a proof's `legRef()` returns
+     *   it. `settlementRef` is the 32-byte settlement reference, as a `Uint8Array` or a hex string
+     *   with an optional `0x`/`0X` prefix, and `legId` the leg's index in the settlement, an
+     *   integer from 0 to 255.
+     * * `legEnc` - The encrypted settlement leg.
+     * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
+     *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
+     *   `null` or `undefined`), the leg's amount.
      *
      * # Returns
      * A `ReceiverAffirmationProof` that can be submitted via `PolymeshSigner.receiverAffirmation()`.
      *
      * # Errors
-     * * Throws `InvalidInput` if the settlement reference, `legId`, `assetId` or `amount` is invalid.
-     * * Throws `DecryptFailed` if the encrypted leg cannot be decrypted with the provided keys.
-     * * Throws `AssetMismatch` if the asset ID doesn't match the leg's asset ID.
-     * * Throws `AmountMismatch` if the amount is provided and doesn't match the leg amount.
+     * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
+     *   is invalid. The arguments are checked before the leg is decrypted.
+     * * Throws `DecryptFailed` if the keys can't decrypt the leg as its receiver.
+     * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
+     * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
      * * Throws `ProofFailed` if proof generation fails.
      *
      * # Example
@@ -860,21 +901,19 @@ export class AccountAssetState {
      * const leafIndex = receiverAccountState.leafIndex();
      * const path = await accountCurveTree.getLeafPathAndRoot(leafIndex);
      *
-     * const receiverProof = receiverAccountState.receiverAffirmProof(
+     * const receiverProof = receiverAccountState.receiverAffirmationProof(
      *   receiverKeys,
      *   path,
-     *   settlementRef,
-     *   0,
+     *   { settlementRef, legId: 0 },
      *   encryptedLeg,
-     *   assetId,
-     *   null
+     *   { assetId }, // no amount: take the leg's
      * );
      *
      * const results = await receiver.receiverAffirmation(receiverProof);
      * receiverAccountState.commitPendingState(results.leafIndex());
      * ```
      */
-    receiverAffirmProof(keys: AccountKeys, path: AccountLeafPathAndRoot, settlement_ref: BytesLike, leg_id: number, leg_enc: SettlementLegEncrypted, asset_id: number, amount?: BalanceLike | null): ReceiverAffirmationProof;
+    receiverAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck): ReceiverAffirmationProof;
     /**
      * Generates a zero-knowledge proof for the receiver to claim assets from an affirmed
      * settlement leg.
@@ -886,21 +925,24 @@ export class AccountAssetState {
      * # Arguments
      * * `keys` - The account keys proving ownership of this account.
      * * `path` - The curve tree path from the account leaf to the tree root.
-     * * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex string
-     *   with an optional `0x`/`0X` prefix.
-     * * `leg_id` - The leg ID within the settlement.
-     * * `leg_enc` - The encrypted settlement leg containing transfer details.
-     * * `asset_id` - The asset ID being claimed (must match the leg's asset).
-     * * `amount` - Optional amount for validation. Pass `null` or `undefined` to skip.
+     * * `legRef` - The leg, `{ settlementRef, legId }`: a `LegRef` as a proof's `legRef()` returns
+     *   it. `settlementRef` is the 32-byte settlement reference, as a `Uint8Array` or a hex string
+     *   with an optional `0x`/`0X` prefix, and `legId` the leg's index in the settlement, an
+     *   integer from 0 to 255.
+     * * `legEnc` - The encrypted settlement leg.
+     * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
+     *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
+     *   `null` or `undefined`), the leg's amount.
      *
      * # Returns
      * A `ReceiverClaimProof` that can be submitted via `PolymeshSigner.receiverClaim()`.
      *
      * # Errors
-     * * Throws `InvalidInput` if the settlement reference, `legId`, `assetId` or `amount` is invalid.
-     * * Throws `DecryptFailed` if the encrypted leg cannot be decrypted with the provided keys.
-     * * Throws `AssetMismatch` if the asset ID doesn't match the leg's asset ID.
-     * * Throws `AmountMismatch` if the amount is provided and doesn't match the leg amount.
+     * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
+     *   is invalid. The arguments are checked before the leg is decrypted.
+     * * Throws `DecryptFailed` if the keys can't decrypt the leg as its receiver.
+     * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
+     * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
      * * Throws `ProofFailed` if proof generation fails.
      *
      * # Example
@@ -914,11 +956,9 @@ export class AccountAssetState {
      * const claimProof = receiverAccountState.receiverClaimProof(
      *   receiverKeys,
      *   path,
-     *   settlementRef,
-     *   0,
+     *   { settlementRef, legId: 0 },
      *   encryptedLeg,
-     *   assetId,
-     *   null
+     *   { assetId }, // no amount: take the leg's
      * );
      *
      * const results = await receiver.receiverClaim(claimProof);
@@ -928,7 +968,7 @@ export class AccountAssetState {
      * console.log('New balance:', receiverAccountState.balance());
      * ```
      */
-    receiverClaimProof(keys: AccountKeys, path: AccountLeafPathAndRoot, settlement_ref: BytesLike, leg_id: number, leg_enc: SettlementLegEncrypted, asset_id: number, amount?: BalanceLike | null): ReceiverClaimProof;
+    receiverClaimProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck): ReceiverClaimProof;
     /**
      * Generates a zero-knowledge proof for the receiver to revert their affirmation of a
      * settlement leg.
@@ -954,7 +994,7 @@ export class AccountAssetState {
      * `confidentialAssets.receiverRevertAffirmation` extrinsic with Polkadot.js
      * (`proof.toHex()`).
      *
-     * It takes the same arguments as `receiverAffirmProof()`, and checks them in the same order.
+     * It takes the same arguments as `receiverAffirmationProof()`, and checks them in the same order.
      *
      * The chain's refusals (dispatch errors, Polymesh v8.2.1), for the receiver:
      * * `SettlementAlreadyExecuted` - the settlement is neither pending nor rejected: it has
@@ -973,56 +1013,56 @@ export class AccountAssetState {
      * # Arguments
      * * `keys` - The account keys proving ownership of this account.
      * * `path` - The curve tree path from the account leaf to the tree root.
-     * * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex
-     *   string with an optional `0x`/`0X` prefix.
-     * * `leg_id` - The leg ID within the settlement.
-     * * `leg_enc` - The encrypted settlement leg.
-     * * `asset_id` - The asset ID being reverted (must match the leg's asset).
-     * * `amount` - Optional amount for validation. Pass `null` or `undefined` to skip.
+     * * `legRef` - The leg, `{ settlementRef, legId }`: a `LegRef` as a proof's `legRef()` returns
+     *   it. `settlementRef` is the 32-byte settlement reference, as a `Uint8Array` or a hex string
+     *   with an optional `0x`/`0X` prefix, and `legId` the leg's index in the settlement, an
+     *   integer from 0 to 255.
+     * * `legEnc` - The encrypted settlement leg.
+     * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
+     *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
+     *   `null` or `undefined`), the leg's amount.
      *
      * # Returns
      * A `ReceiverRevertAffirmationProof` that can be submitted via
      * `PolymeshSigner.receiverRevert()`.
      *
      * # Errors
-     * * Throws `InvalidInput` if the settlement reference is invalid.
-     * * Throws `DecryptFailed` if the encrypted leg cannot be decrypted with the provided keys.
-     * * Throws `AssetMismatch` if the asset ID doesn't match the leg's asset ID.
-     * * Throws `InvalidInput` if the amount is invalid, or `AmountMismatch` if it doesn't match
-     *   the leg amount.
+     * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
+     *   is invalid. The arguments are checked before the leg is decrypted.
+     * * Throws `DecryptFailed` if the keys can't decrypt the leg as its receiver.
+     * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
+     * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
      * * Throws `ProofFailed` if proof generation fails, for example when `counter()` is 0, so
      *   there is no affirmation to revert.
      *
      * # Example
      * ```javascript
-     * const revertProof = receiverAccountState.receiverRevertProof(
+     * const revertProof = receiverAccountState.receiverRevertAffirmationProof(
      *   receiverKeys,
      *   path,
-     *   settlementRef,
-     *   0,
+     *   { settlementRef, legId: 0 },
      *   encryptedLeg,
-     *   assetId,
-     *   null
+     *   { assetId }, // no amount: take the leg's
      * );
      *
      * try {
      *   const results = await receiver.receiverRevert(revertProof);
      *   receiverAccountState.commitPendingState(results.leafIndex());
      * } catch (err) {
-     *   // Refused by the chain (a dispatch error such as `SettlementAlreadyExecuted`): nothing
-     *   // changed on chain, so drop the pending state. If the outcome is unknown (a client-side
-     *   // failure after the transaction may have landed), keep it: look up
-     *   // `revertProof.nullifier()` and resync with `applyObservedTransition` if it landed, or
-     *   // call `discardPendingState()` once you know it didn't. `isChainRefusal` stands for
-     *   // that test.
-     *   if (isChainRefusal(err)) {
+     *   // Refused by the chain (`TransactionRefused`, `err.dispatchError` such as
+     *   // `'ConfidentialAssets.SettlementAlreadyExecuted'`): nothing changed on chain, so
+     *   // drop the pending state. A `Chain` error is an unknown outcome (the transaction may
+     *   // have landed): keep it, look up `revertProof.nullifier()` and resync with
+     *   // `applyObservedTransition` if it landed, or call `discardPendingState()` once you
+     *   // know it didn't.
+     *   if (err.code === 'TransactionRefused') {
      *     receiverAccountState.discardPendingState();
      *   }
      *   throw err;
      * }
      * ```
      */
-    receiverRevertProof(keys: AccountKeys, path: AccountLeafPathAndRoot, settlement_ref: BytesLike, leg_id: number, leg_enc: SettlementLegEncrypted, asset_id: number, amount?: BalanceLike | null): ReceiverRevertAffirmationProof;
+    receiverRevertAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck): ReceiverRevertAffirmationProof;
     /**
      * Generates a zero-knowledge proof for the sender to affirm their participation in a settlement leg.
      *
@@ -1033,27 +1073,24 @@ export class AccountAssetState {
      * # Arguments
      * * `keys` - The account keys proving ownership of this account.
      * * `path` - The curve tree path from the account leaf to the tree root.
-     * * `settlement_ref` - The settlement reference ID. Accepts:
-     *   - Hex string with or without "0x" prefix (e.g., "0x1234...")
-     *   - 32-byte `Uint8Array`
-     * * `leg_id` - The leg ID within the settlement (typically `0` for the first leg).
-     * * `leg_enc` - The encrypted settlement leg containing transfer details.
-     * * `asset_id` - The asset ID being transferred (must match the leg's asset).
-     * * `amount` - Optional amount for validation. If provided, verifies it matches the
-     *   encrypted leg amount. Pass `null` or `undefined` to skip validation. Accepts:
-     *   - JavaScript number (e.g., `1000`)
-     *   - JavaScript BigInt (e.g., `1000n`)
-     *   - Decimal string (e.g., `"1000"`)
-     *   - Hex string with 0x prefix (e.g., `"0x3e8"`)
+     * * `legRef` - The leg, `{ settlementRef, legId }`: a `LegRef` as a proof's `legRef()` returns
+     *   it. `settlementRef` is the 32-byte settlement reference, as a `Uint8Array` or a hex string
+     *   with an optional `0x`/`0X` prefix, and `legId` the leg's index in the settlement, an
+     *   integer from 0 to 255.
+     * * `legEnc` - The encrypted settlement leg.
+     * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
+     *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
+     *   `null` or `undefined`), the leg's amount.
      *
      * # Returns
      * A `SenderAffirmationProof` that can be submitted via `PolymeshSigner.senderAffirmation()`.
      *
      * # Errors
-     * * Throws `InvalidInput` if the settlement reference, `legId`, `assetId` or `amount` is invalid.
-     * * Throws `DecryptFailed` if the encrypted leg cannot be decrypted with the provided keys.
-     * * Throws `AssetMismatch` if the asset ID doesn't match the leg's asset ID.
-     * * Throws `AmountMismatch` if the amount is provided and doesn't match the leg amount.
+     * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
+     *   is invalid. The arguments are checked before the leg is decrypted.
+     * * Throws `DecryptFailed` if the keys can't decrypt the leg as its sender.
+     * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
+     * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
      * * Throws `ProofFailed` if proof generation fails.
      *
      * # Example
@@ -1063,21 +1100,19 @@ export class AccountAssetState {
      * const leafIndex = senderAccountState.leafIndex();
      * const path = await accountCurveTree.getLeafPathAndRoot(leafIndex);
      *
-     * const senderProof = senderAccountState.senderAffirmProof(
+     * const senderProof = senderAccountState.senderAffirmationProof(
      *   senderKeys,
      *   path,
-     *   settlementRef,
-     *   0,  // leg_id
+     *   { settlementRef, legId: 0 },
      *   encryptedLeg,
-     *   assetId,
-     *   null  // Let it use the amount from the encrypted leg
+     *   { assetId }, // no amount: take the leg's
      * );
      *
      * const results = await sender.senderAffirmation(senderProof);
      * senderAccountState.commitPendingState(results.leafIndex());
      * ```
      */
-    senderAffirmProof(keys: AccountKeys, path: AccountLeafPathAndRoot, settlement_ref: BytesLike, leg_id: number, leg_enc: SettlementLegEncrypted, asset_id: number, amount?: BalanceLike | null): SenderAffirmationProof;
+    senderAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck): SenderAffirmationProof;
     /**
      * Generates a zero-knowledge proof for the sender to update their transaction counter
      * without transferring assets.
@@ -1089,21 +1124,24 @@ export class AccountAssetState {
      * # Arguments
      * * `keys` - The account keys proving ownership of this account.
      * * `path` - The curve tree path from the account leaf to the tree root.
-     * * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex string
-     *   with an optional `0x`/`0X` prefix.
-     * * `leg_id` - The leg ID within the settlement.
-     * * `leg_enc` - The encrypted settlement leg.
-     * * `asset_id` - The asset ID (must match the leg's asset).
-     * * `amount` - Optional amount for validation. Pass `null` or `undefined` to skip.
+     * * `legRef` - The leg, `{ settlementRef, legId }`: a `LegRef` as a proof's `legRef()` returns
+     *   it. `settlementRef` is the 32-byte settlement reference, as a `Uint8Array` or a hex string
+     *   with an optional `0x`/`0X` prefix, and `legId` the leg's index in the settlement, an
+     *   integer from 0 to 255.
+     * * `legEnc` - The encrypted settlement leg.
+     * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
+     *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
+     *   `null` or `undefined`), the leg's amount.
      *
      * # Returns
      * A `SenderCounterUpdateProof` that can be submitted to the blockchain.
      *
      * # Errors
-     * * Throws `InvalidInput` if the settlement reference, `legId`, `assetId` or `amount` is invalid.
-     * * Throws `DecryptFailed` if the encrypted leg cannot be decrypted.
-     * * Throws `AssetMismatch` if the asset ID doesn't match.
-     * * Throws `AmountMismatch` if the amount is provided and doesn't match.
+     * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
+     *   is invalid. The arguments are checked before the leg is decrypted.
+     * * Throws `DecryptFailed` if the keys can't decrypt the leg as its sender.
+     * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
+     * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
      * * Throws `ProofFailed` if proof generation fails.
      *
      * # Example
@@ -1111,15 +1149,13 @@ export class AccountAssetState {
      * const proof = accountState.senderCounterUpdateProof(
      *   keys,
      *   path,
-     *   settlementRef,
-     *   0,
+     *   { settlementRef, legId: 0 },
      *   encryptedLeg,
-     *   assetId,
-     *   null
+     *   { assetId }, // no amount: take the leg's
      * );
      * ```
      */
-    senderCounterUpdateProof(keys: AccountKeys, path: AccountLeafPathAndRoot, settlement_ref: BytesLike, leg_id: number, leg_enc: SettlementLegEncrypted, asset_id: number, amount?: BalanceLike | null): SenderCounterUpdateProof;
+    senderCounterUpdateProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck): SenderCounterUpdateProof;
     /**
      * Generates a zero-knowledge proof for the sender to revert their affirmation of a
      * settlement leg.
@@ -1160,53 +1196,54 @@ export class AccountAssetState {
      * # Arguments
      * * `keys` - The account keys proving ownership of this account.
      * * `path` - The curve tree path from the account leaf to the tree root.
-     * * `settlement_ref` - The settlement reference ID: 32 bytes, as a `Uint8Array` or a hex string
-     *   with an optional `0x`/`0X` prefix.
-     * * `leg_id` - The leg ID within the settlement.
-     * * `leg_enc` - The encrypted settlement leg.
-     * * `asset_id` - The asset ID being reverted (must match the leg's asset).
-     * * `amount` - Optional amount for validation. Pass `null` or `undefined` to skip.
+     * * `legRef` - The leg, `{ settlementRef, legId }`: a `LegRef` as a proof's `legRef()` returns
+     *   it. `settlementRef` is the 32-byte settlement reference, as a `Uint8Array` or a hex string
+     *   with an optional `0x`/`0X` prefix, and `legId` the leg's index in the settlement, an
+     *   integer from 0 to 255.
+     * * `legEnc` - The encrypted settlement leg.
+     * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
+     *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
+     *   `null` or `undefined`), the leg's amount.
      *
      * # Returns
      * A `SenderRevertAffirmationProof` that can be submitted to the blockchain.
      *
      * # Errors
-     * * Throws `InvalidInput` if the settlement reference, `legId`, `assetId` or `amount` is invalid.
-     * * Throws `DecryptFailed` if the encrypted leg cannot be decrypted.
-     * * Throws `AssetMismatch` if the asset ID doesn't match.
-     * * Throws `AmountMismatch` if the amount is provided and doesn't match.
+     * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
+     *   is invalid. The arguments are checked before the leg is decrypted.
+     * * Throws `DecryptFailed` if the keys can't decrypt the leg as its sender.
+     * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
+     * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
      * * Throws `ProofFailed` if proof generation fails.
      *
      * # Example
      * ```javascript
-     * const revertProof = senderAccountState.senderRevertProof(
+     * const revertProof = senderAccountState.senderRevertAffirmationProof(
      *   senderKeys,
      *   path,
-     *   settlementRef,
-     *   0,
+     *   { settlementRef, legId: 0 },
      *   encryptedLeg,
-     *   assetId,
-     *   null
+     *   { assetId }, // no amount: take the leg's
      * );
      *
      * try {
      *   const results = await sender.senderRevert(revertProof);
      *   senderAccountState.commitPendingState(results.leafIndex());
      * } catch (err) {
-     *   // Refused by the chain (a dispatch error such as `SettlementAlreadyExecuted`): nothing
-     *   // changed on chain, so drop the pending state. If the outcome is unknown (a client-side
-     *   // failure after the transaction may have landed), keep it: look up
-     *   // `revertProof.nullifier()` and resync with `applyObservedTransition` if it landed, or
-     *   // call `discardPendingState()` once you know it didn't. `isChainRefusal` stands for
-     *   // that test.
-     *   if (isChainRefusal(err)) {
+     *   // Refused by the chain (`TransactionRefused`, `err.dispatchError` such as
+     *   // `'ConfidentialAssets.SettlementAlreadyExecuted'`): nothing changed on chain, so
+     *   // drop the pending state. A `Chain` error is an unknown outcome (the transaction may
+     *   // have landed): keep it, look up `revertProof.nullifier()` and resync with
+     *   // `applyObservedTransition` if it landed, or call `discardPendingState()` once you
+     *   // know it didn't.
+     *   if (err.code === 'TransactionRefused') {
      *     senderAccountState.discardPendingState();
      *   }
      *   throw err;
      * }
      * ```
      */
-    senderRevertProof(keys: AccountKeys, path: AccountLeafPathAndRoot, settlement_ref: BytesLike, leg_id: number, leg_enc: SettlementLegEncrypted, asset_id: number, amount?: BalanceLike | null): SenderRevertAffirmationProof;
+    senderRevertAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck): SenderRevertAffirmationProof;
     /**
      * Sets the leaf index without touching the pending state.
      *
@@ -1214,17 +1251,23 @@ export class AccountAssetState {
      * state to commit, so `commitPendingState()` would throw.
      *
      * # Arguments
-     * * `leaf_index` - The leaf index from the transaction results.
+     * * `leafIndex` - The leaf index from the transaction results, a `bigint` from 0 to
+     *   2^64 - 1.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is
+     *   coerced or wrapped: `-1n`, `2n ** 64n`, `7` and `"7"` all throw). The leaf index is
+     *   left unchanged.
      *
      * # Example
      * ```javascript
-     * const registration = accountKeys.registerAccountAssetProof(assetId, myDid);
-     * const results = await signer.registerAccountAsset(registration.getProof());
-     * const accountState = registration.getAccountAssetState();
+     * const registration = accountKeys.accountAssetRegistration(assetId, myDid);
+     * const results = await signer.registerAccountAsset(registration.proof());
+     * const accountState = registration.accountAssetState();
      * accountState.setLeafIndex(results.leafIndex());
      * ```
      */
-    setLeafIndex(leaf_index: bigint): void;
+    setLeafIndex(leafIndex: bigint): void;
     /**
      * Serializes the account asset state, so it can be stored off-chain and restored later with
      * `fromBytes()`.
@@ -1333,6 +1376,69 @@ export class AccountKeys {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * Generates a zero-knowledge proof for registering this account for a specific asset.
+     *
+     * This proof allows the account to participate in confidential transactions for the
+     * specified asset. After registration, the account can mint, transfer, and receive
+     * the asset while maintaining confidentiality.
+     *
+     * # Arguments
+     * * `assetId` - The numeric identifier of the confidential asset.
+     * * `did` - The identity ID (DID) of the account holder. Accepts:
+     *   - Hex string with or without "0x" prefix (e.g., "0x1234...")
+     *   - 32-byte `Uint8Array`
+     * * `counter` - The nullifier counter, an integer from 0 to 65535. Defaults to 0 when
+     *   omitted. `deriveAccountAssetState(assetId, did, counter)` re-derives the same initial
+     *   state from the keys, so a host that registers with a counter other than 0 must keep it
+     *   to recover the state.
+     *
+     * # Returns
+     * An `AccountAssetRegistration` containing both the proof and the initial account state.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if the DID isn't 32 bytes as a `Uint8Array` or hex.
+     * * Throws an `InvalidInput` error if `counter` isn't `undefined` or a number that is an
+     *   integer from 0 to 65535. Nothing is coerced.
+     * * Throws `ProofFailed` if proof generation fails.
+     *
+     * # Example
+     * ```javascript
+     * const registration = keys.accountAssetRegistration(assetId, myDid);
+     * const proof = registration.proof();
+     * const result = await signer.registerAccountAsset(proof);
+     *
+     * // Track the account state
+     * const accountState = registration.accountAssetState();
+     * accountState.setLeafIndex(result.leafIndex());
+     * ```
+     */
+    accountAssetRegistration(assetId: number, did: DidLike, counter?: number): AccountAssetRegistration;
+    /**
+     * Generates a zero-knowledge proof for registering this account on-chain.
+     *
+     * This proof demonstrates that the account holder possesses the secret keys
+     * corresponding to the public keys being registered, without revealing the secret keys.
+     *
+     * # Arguments
+     * * `did` - The identity ID (DID) to link this account to. Accepts:
+     *   - Hex string with or without "0x" prefix (e.g., "0x1234...")
+     *   - 32-byte `Uint8Array`
+     *
+     * # Returns
+     * An `AccountRegistrationProof` that can be submitted to the blockchain.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if the DID isn't 32 bytes as a `Uint8Array` or hex.
+     * * Throws `ProofFailed` if proof generation fails.
+     *
+     * # Example
+     * ```javascript
+     * const proof = keys.accountRegistrationProof(myDid);
+     * const result = await signer.registerAccount(proof);
+     * ```
+     */
+    accountRegistrationProof(did: DidLike): AccountRegistrationProof;
+    /**
      * Checks that both secret keys are non-zero and match their public keys.
      *
      * # Errors
@@ -1354,16 +1460,16 @@ export class AccountKeys {
      * Derives the account asset state that registering this account for an asset created,
      * from the keys alone: the first step of recovering a lost state.
      *
-     * The result is the state `registerAccountAssetProof(assetId, did, counter)` returns, without
+     * The result is the state `accountAssetRegistration(assetId, did, counter)` returns, without
      * generating a proof. It has no pending state and no leaf index: find the registration on
      * chain (its account tree leaf is `commitment()`), then call `setLeafIndex`.
      *
      * # Arguments
-     * * `asset_id` - The numeric identifier of the confidential asset.
+     * * `assetId` - The numeric identifier of the confidential asset.
      * * `did` - The identity ID (DID) the account was registered with: a `0x` hex string or a
      *   32-byte `Uint8Array`.
      * * `counter` - The nullifier counter the registration used, an integer from 0 to 65535.
-     *   Defaults to 0 (the counter `registerAccountAssetProof` uses by default) when omitted.
+     *   Defaults to 0 (the counter `accountAssetRegistration` uses by default) when omitted.
      *
      * # Errors
      * * Throws an `InvalidInput` error if the DID is invalid, or if `counter` isn't `undefined`
@@ -1376,7 +1482,7 @@ export class AccountKeys {
      * state.setLeafIndex(leafIndex);
      * ```
      */
-    deriveAccountAssetState(asset_id: number, did: DidLike, counter?: number): AccountAssetState;
+    deriveAccountAssetState(assetId: number, did: DidLike, counter?: number): AccountAssetState;
     /**
      * Extracts the encryption key pair from these account keys.
      *
@@ -1408,16 +1514,19 @@ export class AccountKeys {
      */
     static fromSecretKeyHex(hex: string): AccountKeys;
     /**
-     * Generate mediator affirmation for a settlement leg.
+     * Generates a mediator's affirmation, or rejection, of a settlement leg.
      *
      * # Arguments
-     * * `settlement_ref` - The settlement reference (can be hex string or Uint8Array).
-     * * `leg_id` - The identifier of the settlement leg.
-     * * `leg_enc` - The encrypted settlement leg.
+     * * `legRef` - The leg, `{ settlementRef, legId }`: a `LegRef` as a proof's `legRef()`
+     *   returns it. `settlementRef` is the 32-byte settlement reference, as a `Uint8Array` or a
+     *   hex string with an optional `0x`/`0X` prefix, and `legId` the leg's index in the
+     *   settlement, an integer from 0 to 255.
+     * * `legEnc` - The encrypted settlement leg.
      * * `accept` - `true` to accept the leg, `false` to reject it. Only a boolean: `"true"`,
      *   `1` or a Codec throws `InvalidInput`.
-     * * `asset_id` - The asset ID of the settlement leg.
-     * * `amount` - The expected amount (can be null/undefined to skip check).
+     * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
+     *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
+     *   `null` or `undefined`), the leg's amount.
      * * `submitter` - Optional account ID of the signer that submits the proof inside an
      *   `InstantSettlementProof`, as 32 bytes (hex string or `Uint8Array`, e.g.
      *   `PolymeshSigner.accountIdBytes()`). Omit it for a standalone transaction.
@@ -1426,12 +1535,24 @@ export class AccountKeys {
      * A `MediatorAffirmationProof` that can be submitted to the blockchain.
      *
      * # Errors
-     * * `InvalidInput` if `accept` is not a boolean, or `legId` or `assetId` is not an integer.
+     * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, if one of their fields
+     *   is invalid, or if `accept` is not a boolean. The arguments are checked in order, before
+     *   the leg is decrypted.
      * * Throws `DecryptFailed` if decryption fails.
      * * Throws `AssetMismatch` or `AmountMismatch` if the asset ID or amount does not match.
      * * Throws `NotMediator` if the account is not a mediator for the leg.
+     *
+     * # Example
+     * ```javascript
+     * const proof = mediatorKeys.mediatorAffirmationProof(
+     *   { settlementRef, legId: 0 },
+     *   encryptedLeg,
+     *   true, // accept
+     *   { assetId },
+     * );
+     * ```
      */
-    mediatorAffirmationProof(settlement_ref: BytesLike, leg_id: number, leg_enc: SettlementLegEncrypted, accept: boolean, asset_id: number, amount?: BalanceLike | null, submitter?: BytesLike | null): MediatorAffirmationProof;
+    mediatorAffirmationProof(legRef: LegRefLike, legEnc: SettlementLegEncrypted, accept: boolean, check: LegCheck, submitter?: BytesLike | null): MediatorAffirmationProof;
     /**
      * Extracts the public keys from these account keys.
      *
@@ -1444,74 +1565,11 @@ export class AccountKeys {
      * # Example
      * ```javascript
      * const publicKeys = keys.publicKeys();
-     * console.log('Account key:', publicKeys.accountPublicKey().toJson());
-     * console.log('Encryption key:', publicKeys.encryptionPublicKey().toJson());
+     * console.log('Account key:', publicKeys.accountPublicKey().toHex());
+     * console.log('Encryption key:', publicKeys.encryptionPublicKey().toHex());
      * ```
      */
     publicKeys(): AccountPublicKeys;
-    /**
-     * Generates a zero-knowledge proof for registering this account for a specific asset.
-     *
-     * This proof allows the account to participate in confidential transactions for the
-     * specified asset. After registration, the account can mint, transfer, and receive
-     * the asset while maintaining confidentiality.
-     *
-     * # Arguments
-     * * `asset_id` - The numeric identifier of the confidential asset.
-     * * `did` - The identity ID (DID) of the account holder. Accepts:
-     *   - Hex string with or without "0x" prefix (e.g., "0x1234...")
-     *   - 32-byte `Uint8Array`
-     * * `counter` - The nullifier counter, an integer from 0 to 65535. Defaults to 0 when
-     *   omitted. `deriveAccountAssetState(assetId, did, counter)` re-derives the same initial
-     *   state from the keys, so a host that registers with a counter other than 0 must keep it
-     *   to recover the state.
-     *
-     * # Returns
-     * An `AccountAssetRegistration` containing both the proof and the initial account state.
-     *
-     * # Errors
-     * * Throws `InvalidInput` if the DID isn't 32 bytes as a `Uint8Array` or hex.
-     * * Throws an `InvalidInput` error if `counter` isn't `undefined` or a number that is an
-     *   integer from 0 to 65535. Nothing is coerced.
-     * * Throws `ProofFailed` if proof generation fails.
-     *
-     * # Example
-     * ```javascript
-     * const registration = keys.registerAccountAssetProof(assetId, myDid);
-     * const proof = registration.getProof();
-     * const result = await signer.registerAccountAsset(proof);
-     *
-     * // Track the account state
-     * const accountState = registration.getAccountAssetState();
-     * accountState.setLeafIndex(result.leafIndex());
-     * ```
-     */
-    registerAccountAssetProof(asset_id: number, did: DidLike, counter?: number): AccountAssetRegistration;
-    /**
-     * Generates a zero-knowledge proof for registering this account on-chain.
-     *
-     * This proof demonstrates that the account holder possesses the secret keys
-     * corresponding to the public keys being registered, without revealing the secret keys.
-     *
-     * # Arguments
-     * * `did` - The identity ID (DID) to link this account to. Accepts:
-     *   - Hex string with or without "0x" prefix (e.g., "0x1234...")
-     *   - 32-byte `Uint8Array`
-     *
-     * # Returns
-     * An `AccountRegistrationProof` that can be submitted to the blockchain.
-     *
-     * # Errors
-     * * Throws `InvalidInput` if the DID isn't 32 bytes as a `Uint8Array` or hex.
-     * * Throws `ProofFailed` if proof generation fails.
-     *
-     * # Example
-     * ```javascript
-     * const proof = keys.registerAccountProof(myDid);
-     * const result = await signer.registerAccount(proof);
-     * ```
-     */
-    registerAccountProof(did: DidLike): AccountRegistrationProof;
     /**
      * Returns the private key: `0x` + the SCALE encoding of these `AccountKeys`.
      *
@@ -1555,26 +1613,19 @@ export class AccountLeafPathAndRoot {
      */
     static fromHex(hex: string): AccountLeafPathAndRoot;
     /**
-     * Gets the block number at which this root was generated.
-     *
-     * The block number indicates at which blockchain state the curve tree root was calculated.
-     * This is important for ensuring proofs are verified against the correct historical state.
+     * The block of the account tree root this path ends at, read from the path (no request to the
+     * node). A proof built from it names the same block as its `rootBlock()`.
      *
      * # Returns
-     * The block number as a `u32`.
-     *
-     * # Errors
-     * * Throws an error if the block number cannot be extracted from the path.
+     * The block number, a `number`.
      *
      * # Example
      * ```javascript
-     * const accountCurveTree = await client.getAccountCurveTree();
      * const pathAndRoot = await accountCurveTree.getLeafPathAndRoot(leafIndex);
-     * const blockNumber = pathAndRoot.getBlockNumber();
-     * console.log(`Root calculated at block ${blockNumber}`);
+     * console.log(`Root at block ${pathAndRoot.rootBlock()}`);
      * ```
      */
-    getBlockNumber(): number;
+    rootBlock(): number;
     /**
      * Serializes the value to its SCALE encoding.
      *
@@ -1600,9 +1651,9 @@ export class AccountLeafPathAndRoot {
  *
  * # Workflow
  * 1. Create a new builder with the target leaf index, tree height, and block number
- * 2. Get the list of node locations needed from `getNodeLocations()`
+ * 2. Get the list of node locations needed from `nodeLocations()`
  * 3. Query the blockchain for inner nodes at those locations
- * 4. Get the range of leaf indices needed from `getMinLeafIndex()` / `getMaxLeafIndex()`
+ * 4. Get the range of leaf indices needed from `minLeafIndex()` / `maxLeafIndex()`
  * 5. Query the blockchain for those leaves
  * 6. Query the blockchain for the tree root at the block number
  * 7. Set all the data using `setLeaf()`, `setNodeAtIndex()`, and `setRoot()`
@@ -1619,15 +1670,15 @@ export class AccountLeafPathAndRoot {
  * const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
  *
  * // Query and set leaves
- * const minLeaf = builder.getMinLeafIndex();
- * const maxLeaf = builder.getMaxLeafIndex();
+ * const minLeaf = builder.minLeafIndex();
+ * const maxLeaf = builder.maxLeafIndex();
  * for (let i = minLeaf; i < maxLeaf; i++) {
  *   const leaf = await client.getAccountLeaf(i, blockNumber);
  *   builder.setLeaf(i, leaf);
  * }
  *
  * // Query and set inner nodes
- * const nodeLocations = builder.getNodeLocations();
+ * const nodeLocations = builder.nodeLocations();
  * for (let i = 0; i < nodeLocations.length; i++) {
  *   const node = await client.getAccountInnerNode(nodeLocations[i], blockNumber);
  *   builder.setNodeAtIndex(i, node);
@@ -1662,15 +1713,15 @@ export class AccountLeafPathBuilder {
      * const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
      *
      * // Set all leaves
-     * const minLeaf = builder.getMinLeafIndex();
-     * const maxLeaf = builder.getMaxLeafIndex();
+     * const minLeaf = builder.minLeafIndex();
+     * const maxLeaf = builder.maxLeafIndex();
      * for (let i = minLeaf; i < maxLeaf; i++) {
      *   const leaf = await client.getAccountLeaf(i, blockNumber);
      *   builder.setLeaf(i, leaf);
      * }
      *
      * // Set all inner nodes
-     * const nodeLocations = builder.getNodeLocations();
+     * const nodeLocations = builder.nodeLocations();
      * for (let i = 0; i < nodeLocations.length; i++) {
      *   const node = await client.getAccountInnerNode(nodeLocations[i], blockNumber);
      *   builder.setNodeAtIndex(i, node);
@@ -1691,15 +1742,15 @@ export class AccountLeafPathBuilder {
      * This represents the branching factor (arity) of the tree - how many children each node has.
      *
      * # Returns
-     * The tree arity as a number (typically 4 for account trees).
+     * The tree arity as a number: 64 for the account tree in DART v1.
      *
      * # Example
      * ```javascript
      * const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
-     * console.log(`Tree arity: ${builder.getL()}`); // 4
+     * console.log(`Tree arity: ${builder.l()}`); // 64
      * ```
      */
-    getL(): number;
+    l(): number;
     /**
      * Gets the list of leaf indices that need to be queried from the blockchain.
      *
@@ -1711,33 +1762,33 @@ export class AccountLeafPathBuilder {
      * # Example
      * ```javascript
      * const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
-     * const leafIndices = builder.getLeafIndices();
+     * const leafIndices = builder.leafIndices();
      * for (const index of leafIndices) {
      *   const leaf = await client.getAccountLeaf(index, blockNumber);
      *   builder.setLeaf(index, leaf);
      * }
      * ```
      */
-    getLeafIndices(): BigUint64Array;
+    leafIndices(): BigUint64Array;
     /**
      * Returns the `M` parameter of the account tree.
      *
      * This represents the maximum number of children stored in each compressed inner node.
      *
      * # Returns
-     * The compression parameter as a number.
+     * The compression parameter as a number: 1 in DART v1.
      *
      * # Example
      * ```javascript
      * const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
-     * console.log(`Compression parameter: ${builder.getM()}`);
+     * console.log(`Compression parameter: ${builder.m()}`);
      * ```
      */
-    getM(): number;
+    m(): number;
     /**
      * Gets the maximum leaf index that needs to be queried.
      *
-     * Combined with `getMinLeafIndex()`, this defines a range of leaves to query.
+     * Combined with `minLeafIndex()`, this defines a range of leaves to query.
      *
      * # Returns
      * The maximum leaf index as a number (exclusive - use `i < maxLeaf` in loops).
@@ -1745,19 +1796,19 @@ export class AccountLeafPathBuilder {
      * # Example
      * ```javascript
      * const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
-     * const minLeaf = builder.getMinLeafIndex();
-     * const maxLeaf = builder.getMaxLeafIndex();
+     * const minLeaf = builder.minLeafIndex();
+     * const maxLeaf = builder.maxLeafIndex();
      * for (let i = minLeaf; i < maxLeaf; i++) {
      *   const leaf = await client.getAccountLeaf(i, blockNumber);
      *   builder.setLeaf(i, leaf);
      * }
      * ```
      */
-    getMaxLeafIndex(): bigint;
+    maxLeafIndex(): bigint;
     /**
      * Gets the minimum leaf index that needs to be queried.
      *
-     * Combined with `getMaxLeafIndex()`, this defines a range of leaves to query.
+     * Combined with `maxLeafIndex()`, this defines a range of leaves to query.
      *
      * # Returns
      * The minimum leaf index as a number.
@@ -1765,15 +1816,42 @@ export class AccountLeafPathBuilder {
      * # Example
      * ```javascript
      * const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
-     * const minLeaf = builder.getMinLeafIndex();
-     * const maxLeaf = builder.getMaxLeafIndex();
+     * const minLeaf = builder.minLeafIndex();
+     * const maxLeaf = builder.maxLeafIndex();
      * for (let i = minLeaf; i < maxLeaf; i++) {
      *   const leaf = await client.getAccountLeaf(i, blockNumber);
      *   builder.setLeaf(i, leaf);
      * }
      * ```
      */
-    getMinLeafIndex(): bigint;
+    minLeafIndex(): bigint;
+    /**
+     * Creates a new account leaf path builder.
+     *
+     * # Arguments
+     * * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from account state)
+     * * `height` - The height of the tree at `block_number`: read it with
+     *   `PolymeshClient.getAccountTreeHeight(blockNumber)`. The chain grows the tree as it fills (a Polymesh
+     *   v8.2.1 chain starts at 1), so don't hard-code it.
+     * * `blockNumber` - The block number at which to build the path
+     *
+     * # Returns
+     * A new `AccountLeafPathBuilder` instance ready to collect tree data.
+     *
+     * # Errors
+     * * `InvalidInput` if `leaf_index` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+     *   or wrapped: `-1n`, `0` and `"0"` all throw), or if `height` or `block_number` isn't an
+     *   integer `number` in range.
+     *
+     * # Example
+     * ```javascript
+     * const accountCurveTree = await client.getAccountCurveTree();
+     * const blockNumber = await accountCurveTree.getLastBlockNumber();
+     * const leafIndex = accountState.leafIndex();
+     * const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
+     * ```
+     */
+    constructor(leafIndex: bigint, height: number, blockNumber: number);
     /**
      * Gets the list of inner node locations that need to be queried from the blockchain.
      *
@@ -1786,45 +1864,25 @@ export class AccountLeafPathBuilder {
      * # Example
      * ```javascript
      * const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
-     * const nodeLocations = builder.getNodeLocations();
+     * const nodeLocations = builder.nodeLocations();
      * for (let i = 0; i < nodeLocations.length; i++) {
      *   const node = await client.getAccountInnerNode(nodeLocations[i], blockNumber);
      *   builder.setNodeAtIndex(i, node);
      * }
      * ```
      */
-    getNodeLocations(): Uint8Array[];
-    /**
-     * Creates a new account leaf path builder.
-     *
-     * # Arguments
-     * * `leaf_index` - The index of the target leaf in the tree (typically from account state)
-     * * `height` - The height of the tree at `block_number`: read it with
-     *   `PolymeshClient.getAccountTreeHeight(blockNumber)`. The chain grows the tree as it fills (a Polymesh
-     *   v8.2.1 chain starts at 1), so don't hard-code it.
-     * * `block_number` - The block number at which to build the path
-     *
-     * # Returns
-     * A new `AccountLeafPathBuilder` instance ready to collect tree data.
-     *
-     * # Example
-     * ```javascript
-     * const accountCurveTree = await client.getAccountCurveTree();
-     * const blockNumber = await accountCurveTree.getLastBlockNumber();
-     * const leafIndex = accountState.leafIndex();
-     * const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
-     * ```
-     */
-    constructor(leaf_index: bigint, height: number, block_number: number);
+    nodeLocations(): Uint8Array[];
     /**
      * Sets a leaf value at the specified index.
      *
      * # Arguments
-     * * `leaf_index` - The index of the leaf in the tree
+     * * `leafIndex` - The index of the leaf in the tree, a `bigint` from 0 to 2^64 - 1
      * * `leaf` - The SCALE-encoded leaf value, as a `Uint8Array` or a hex string (`0x`, `0X` or no
      *   prefix), or `null`/`undefined` to remove it
      *
      * # Errors
+     * * `InvalidInput` if `leaf_index` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+     *   or wrapped: `-1n`, `0` and `"0"` all throw).
      * * `InvalidInput` if the leaf is not a `Uint8Array`, a hex string, `null` or `undefined`
      *   (a number or an array is not coerced).
      * * `DecodeFailed` if the leaf data cannot be decoded, or `TrailingBytes` if data follows it.
@@ -1832,18 +1890,18 @@ export class AccountLeafPathBuilder {
      * # Example
      * ```javascript
      * const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
-     * const leaf = await client.getAccountLeaf(0, blockNumber);
-     * builder.setLeaf(0, leaf);
+     * const leaf = await client.getAccountLeaf(0n, blockNumber);
+     * builder.setLeaf(0n, leaf);
      * ```
      */
-    setLeaf(leaf_index: bigint, leaf?: BytesLike | null): void;
+    setLeaf(leafIndex: bigint, leaf?: BytesLike | null): void;
     /**
      * Sets an inner node at the specified location index.
      *
-     * The location index corresponds to the position in the array returned by `getNodeLocations()`.
+     * The location index corresponds to the position in the array returned by `nodeLocations()`.
      *
      * # Arguments
-     * * `location_index` - The index in the node locations array
+     * * `locationIndex` - The index in the node locations array
      * * `node` - The SCALE-encoded inner node, as a `Uint8Array` or a hex string (`0x`, `0X` or no
      *   prefix), or `null`/`undefined` to remove it
      *
@@ -1856,14 +1914,14 @@ export class AccountLeafPathBuilder {
      * # Example
      * ```javascript
      * const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
-     * const nodeLocations = builder.getNodeLocations();
+     * const nodeLocations = builder.nodeLocations();
      * for (let i = 0; i < nodeLocations.length; i++) {
      *   const node = await client.getAccountInnerNode(nodeLocations[i], blockNumber);
      *   builder.setNodeAtIndex(i, node);
      * }
      * ```
      */
-    setNodeAtIndex(location_index: number, node?: BytesLike | null): void;
+    setNodeAtIndex(locationIndex: number, node?: BytesLike | null): void;
     /**
      * Sets the tree root value.
      *
@@ -1924,19 +1982,10 @@ export class AccountPublicKey {
      */
     static fromHex(hex: string): AccountPublicKey;
     /**
-     * Imports an account public key from a JsValue, such as the `toJs()` hex string: any form
-     * the constructor accepts.
-     *
-     * # Errors
-     * * `DecodeFailed` (`Failed to deserialize AccountPublicKey from JsValue: …`) for any input
-     *   the constructor rejects.
-     */
-    static fromJs(js_value: AccountPublicKeyLike): AccountPublicKey;
-    /**
      * Creates a new account public key from various input formats.
      *
      * # Arguments
-     * * `js_value` - Can be any of:
+     * * `value` - Can be any of:
      *   - An `AccountPublicKey` (it is not consumed)
      *   - A hex string with an optional `0x`/`0X` prefix (e.g., "0x1234...")
      *   - A 32-byte `Uint8Array` or `ArrayBuffer`
@@ -1966,7 +2015,7 @@ export class AccountPublicKey {
      * const key4 = new AccountPublicKey(mediator); // Automatically calls toU8a()
      * ```
      */
-    constructor(js_value: AccountPublicKeyLike);
+    constructor(value: AccountPublicKeyLike);
     /**
      * Serializes the value to its SCALE encoding.
      *
@@ -1978,25 +2027,6 @@ export class AccountPublicKey {
      * Serializes the value to `0x` + the lowercase hex of its SCALE encoding.
      */
     toHex(): string;
-    /**
-     * Exports the account public key as a JsValue for interoperability.
-     */
-    toJs(): string;
-    /**
-     * Exports the account public key as a JSON string for debugging purposes.
-     *
-     * # Returns
-     * A JSON string representation of the account public key.
-     *
-     * # Errors
-     * * Throws an error if serialization to JSON fails.
-     *
-     * # Example
-     * ```javascript
-     * console.log('Account Public Key:', accountKey.toJson());
-     * ```
-     */
-    toJson(): string;
 }
 
 /**
@@ -2065,15 +2095,6 @@ export class AccountPublicKeys {
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): AccountPublicKeys;
-    /**
-     * Imports public keys from a JsValue, such as the `toJs()` object: any form the constructor
-     * accepts.
-     *
-     * # Errors
-     * * `DecodeFailed` (`Failed to deserialize AccountPublicKeys from JsValue: …`) for any
-     *   input the constructor rejects.
-     */
-    static fromJs(js_value: AccountPublicKeysLike): AccountPublicKeys;
     /**
      * Creates `AccountPublicKeys` from various input formats.
      *
@@ -2151,7 +2172,7 @@ export class AccountPublicKeys {
  *
  * # Example
  * ```javascript
- * const proof = accountKeys.registerAccountProof(myDid);
+ * const proof = accountKeys.accountRegistrationProof(myDid);
  * const result = await signer.registerAccount(proof);
  * console.log('Account registered with leaf index:', result.leafIndex());
  * ```
@@ -2259,26 +2280,21 @@ export class AssetLeafPathAndRoot {
      */
     static fromHex(hex: string): AssetLeafPathAndRoot;
     /**
-     * Gets the block number at which this root was generated.
-     *
-     * The block number indicates at which blockchain state the curve tree root was calculated.
-     * This is critical for settlement proofs as they must reference a specific block state.
+     * The asset's curve tree path, without the root: what `SettlementBuilder.addAssetPath`
+     * takes. With `root()` and `rootBlock()` it builds a settlement from one
+     * `getLeafPathAndRoot` read, so the path, the root and the block all come from one block.
      *
      * # Returns
-     * The block number as a `u32`.
-     *
-     * # Errors
-     * * Throws an error if the block number cannot be extracted from the path.
+     * An `AssetLeafPath`.
      *
      * # Example
      * ```javascript
-     * const assetCurveTree = await client.getAssetCurveTree();
      * const pathAndRoot = await assetCurveTree.getLeafPathAndRoot(assetState.leafIndex());
-     * const blockNumber = pathAndRoot.getBlockNumber();
-     * console.log(`Asset root at block ${blockNumber}`);
+     * const builder = new SettlementBuilder("memo", pathAndRoot.rootBlock(), pathAndRoot.root());
+     * builder.addAssetPath(assetId, pathAndRoot.path());
      * ```
      */
-    getBlockNumber(): number;
+    path(): AssetLeafPath;
     /**
      * Extracts the asset tree root from the path and root.
      *
@@ -2294,10 +2310,25 @@ export class AssetLeafPathAndRoot {
      * ```javascript
      * const assetCurveTree = await client.getAssetCurveTree();
      * const pathAndRoot = await assetCurveTree.getLeafPathAndRoot(assetState.leafIndex());
-     * const root = pathAndRoot.getRoot();
+     * const root = pathAndRoot.root();
      * ```
      */
-    getRoot(): AssetTreeRoot;
+    root(): AssetTreeRoot;
+    /**
+     * The block of the asset tree root this path ends at, read from the path (no request to the
+     * node). It is the block a `SettlementBuilder` built with this path's `root()` takes, and the
+     * block the settlement proof names (`SettlementProof.rootBlock()`).
+     *
+     * # Returns
+     * The block number, a `number`.
+     *
+     * # Example
+     * ```javascript
+     * const pathAndRoot = await assetCurveTree.getLeafPathAndRoot(leafIndex);
+     * console.log(`Root at block ${pathAndRoot.rootBlock()}`);
+     * ```
+     */
+    rootBlock(): number;
     /**
      * Serializes the value to its SCALE encoding.
      *
@@ -2320,9 +2351,9 @@ export class AssetLeafPathAndRoot {
  *
  * # Workflow
  * 1. Create a new builder with the target leaf index, tree height, and block number
- * 2. Get the list of node locations needed from `getNodeLocations()`
+ * 2. Get the list of node locations needed from `nodeLocations()`
  * 3. Query the blockchain for inner nodes at those locations
- * 4. Get the range of leaf indices needed from `getMinLeafIndex()` / `getMaxLeafIndex()`
+ * 4. Get the range of leaf indices needed from `minLeafIndex()` / `maxLeafIndex()`
  * 5. Query the blockchain for those leaves
  * 6. Query the blockchain for the tree root at the block number
  * 7. Set all the data using `setLeaf()`, `setNodeAtIndex()`, and `setRoot()`
@@ -2339,15 +2370,15 @@ export class AssetLeafPathAndRoot {
  * const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
  *
  * // Query and set leaves
- * const minLeaf = builder.getMinLeafIndex();
- * const maxLeaf = builder.getMaxLeafIndex();
+ * const minLeaf = builder.minLeafIndex();
+ * const maxLeaf = builder.maxLeafIndex();
  * for (let i = minLeaf; i < maxLeaf; i++) {
  *   const leaf = await client.getAssetLeaf(i, blockNumber);
  *   builder.setLeaf(i, leaf);
  * }
  *
  * // Query and set inner nodes
- * const nodeLocations = builder.getNodeLocations();
+ * const nodeLocations = builder.nodeLocations();
  * for (let i = 0; i < nodeLocations.length; i++) {
  *   const node = await client.getAssetInnerNode(nodeLocations[i], blockNumber);
  *   builder.setNodeAtIndex(i, node);
@@ -2403,15 +2434,15 @@ export class AssetLeafPathBuilder {
      * const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
      *
      * // Set all leaves
-     * const minLeaf = builder.getMinLeafIndex();
-     * const maxLeaf = builder.getMaxLeafIndex();
+     * const minLeaf = builder.minLeafIndex();
+     * const maxLeaf = builder.maxLeafIndex();
      * for (let i = minLeaf; i < maxLeaf; i++) {
      *   const leaf = await client.getAssetLeaf(i, blockNumber);
      *   builder.setLeaf(i, leaf);
      * }
      *
      * // Set all inner nodes
-     * const nodeLocations = builder.getNodeLocations();
+     * const nodeLocations = builder.nodeLocations();
      * for (let i = 0; i < nodeLocations.length; i++) {
      *   const node = await client.getAssetInnerNode(nodeLocations[i], blockNumber);
      *   builder.setNodeAtIndex(i, node);
@@ -2432,15 +2463,15 @@ export class AssetLeafPathBuilder {
      * This represents the branching factor (arity) of the tree - how many children each node has.
      *
      * # Returns
-     * The tree arity as a number (typically 4 for asset trees).
+     * The tree arity as a number: 64 for the asset tree in DART v1.
      *
      * # Example
      * ```javascript
      * const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-     * console.log(`Tree arity: ${builder.getL()}`); // 4
+     * console.log(`Tree arity: ${builder.l()}`); // 64
      * ```
      */
-    getL(): number;
+    l(): number;
     /**
      * Gets the list of leaf indices that need to be queried from the blockchain.
      *
@@ -2452,33 +2483,33 @@ export class AssetLeafPathBuilder {
      * # Example
      * ```javascript
      * const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-     * const leafIndices = builder.getLeafIndices();
+     * const leafIndices = builder.leafIndices();
      * for (const index of leafIndices) {
      *   const leaf = await client.getAssetLeaf(index, blockNumber);
      *   builder.setLeaf(index, leaf);
      * }
      * ```
      */
-    getLeafIndices(): BigUint64Array;
+    leafIndices(): BigUint64Array;
     /**
      * Returns the `M` parameter of the asset tree.
      *
      * This represents the maximum number of children stored in each compressed inner node.
      *
      * # Returns
-     * The compression parameter as a number.
+     * The compression parameter as a number: 1 in DART v1.
      *
      * # Example
      * ```javascript
      * const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-     * console.log(`Compression parameter: ${builder.getM()}`);
+     * console.log(`Compression parameter: ${builder.m()}`);
      * ```
      */
-    getM(): number;
+    m(): number;
     /**
      * Gets the maximum leaf index that needs to be queried.
      *
-     * Combined with `getMinLeafIndex()`, this defines a range of leaves to query.
+     * Combined with `minLeafIndex()`, this defines a range of leaves to query.
      *
      * # Returns
      * The maximum leaf index as a number (exclusive - use `i < maxLeaf` in loops).
@@ -2486,19 +2517,19 @@ export class AssetLeafPathBuilder {
      * # Example
      * ```javascript
      * const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-     * const minLeaf = builder.getMinLeafIndex();
-     * const maxLeaf = builder.getMaxLeafIndex();
+     * const minLeaf = builder.minLeafIndex();
+     * const maxLeaf = builder.maxLeafIndex();
      * for (let i = minLeaf; i < maxLeaf; i++) {
      *   const leaf = await client.getAssetLeaf(i, blockNumber);
      *   builder.setLeaf(i, leaf);
      * }
      * ```
      */
-    getMaxLeafIndex(): bigint;
+    maxLeafIndex(): bigint;
     /**
      * Gets the minimum leaf index that needs to be queried.
      *
-     * Combined with `getMaxLeafIndex()`, this defines a range of leaves to query.
+     * Combined with `maxLeafIndex()`, this defines a range of leaves to query.
      *
      * # Returns
      * The minimum leaf index as a number.
@@ -2506,15 +2537,42 @@ export class AssetLeafPathBuilder {
      * # Example
      * ```javascript
      * const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-     * const minLeaf = builder.getMinLeafIndex();
-     * const maxLeaf = builder.getMaxLeafIndex();
+     * const minLeaf = builder.minLeafIndex();
+     * const maxLeaf = builder.maxLeafIndex();
      * for (let i = minLeaf; i < maxLeaf; i++) {
      *   const leaf = await client.getAssetLeaf(i, blockNumber);
      *   builder.setLeaf(i, leaf);
      * }
      * ```
      */
-    getMinLeafIndex(): bigint;
+    minLeafIndex(): bigint;
+    /**
+     * Creates a new asset leaf path builder.
+     *
+     * # Arguments
+     * * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from `assetState.leafIndex()`)
+     * * `height` - The height of the tree at `block_number`: read it with
+     *   `PolymeshClient.getAssetTreeHeight(blockNumber)`. The chain grows the tree as it fills (a Polymesh
+     *   v8.2.1 chain starts at 1), so don't hard-code it.
+     * * `blockNumber` - The block number at which to build the path
+     *
+     * # Returns
+     * A new `AssetLeafPathBuilder` instance ready to collect tree data.
+     *
+     * # Errors
+     * * `InvalidInput` if `leaf_index` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+     *   or wrapped: `-1n`, `0` and `"0"` all throw), or if `height` or `block_number` isn't an
+     *   integer `number` in range.
+     *
+     * # Example
+     * ```javascript
+     * const assetCurveTree = await client.getAssetCurveTree();
+     * const blockNumber = await assetCurveTree.getLastBlockNumber();
+     * const leafIndex = assetState.leafIndex();
+     * const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
+     * ```
+     */
+    constructor(leafIndex: bigint, height: number, blockNumber: number);
     /**
      * Gets the list of inner node locations that need to be queried from the blockchain.
      *
@@ -2527,45 +2585,25 @@ export class AssetLeafPathBuilder {
      * # Example
      * ```javascript
      * const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-     * const nodeLocations = builder.getNodeLocations();
+     * const nodeLocations = builder.nodeLocations();
      * for (let i = 0; i < nodeLocations.length; i++) {
      *   const node = await client.getAssetInnerNode(nodeLocations[i], blockNumber);
      *   builder.setNodeAtIndex(i, node);
      * }
      * ```
      */
-    getNodeLocations(): Uint8Array[];
-    /**
-     * Creates a new asset leaf path builder.
-     *
-     * # Arguments
-     * * `leaf_index` - The index of the target leaf in the tree (typically from `assetState.leafIndex()`)
-     * * `height` - The height of the tree at `block_number`: read it with
-     *   `PolymeshClient.getAssetTreeHeight(blockNumber)`. The chain grows the tree as it fills (a Polymesh
-     *   v8.2.1 chain starts at 1), so don't hard-code it.
-     * * `block_number` - The block number at which to build the path
-     *
-     * # Returns
-     * A new `AssetLeafPathBuilder` instance ready to collect tree data.
-     *
-     * # Example
-     * ```javascript
-     * const assetCurveTree = await client.getAssetCurveTree();
-     * const blockNumber = await assetCurveTree.getLastBlockNumber();
-     * const leafIndex = assetState.leafIndex();
-     * const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-     * ```
-     */
-    constructor(leaf_index: bigint, height: number, block_number: number);
+    nodeLocations(): Uint8Array[];
     /**
      * Sets a leaf value at the specified index.
      *
      * # Arguments
-     * * `leaf_index` - The index of the leaf in the tree
+     * * `leafIndex` - The index of the leaf in the tree, a `bigint` from 0 to 2^64 - 1
      * * `leaf` - The SCALE-encoded leaf value, as a `Uint8Array` or a hex string (`0x`, `0X` or no
      *   prefix), or `null`/`undefined` to remove it
      *
      * # Errors
+     * * `InvalidInput` if `leaf_index` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+     *   or wrapped: `-1n`, `0` and `"0"` all throw).
      * * `InvalidInput` if the leaf is not a `Uint8Array`, a hex string, `null` or `undefined`
      *   (a number or an array is not coerced).
      * * `DecodeFailed` if the leaf data cannot be decoded, or `TrailingBytes` if data follows it.
@@ -2573,18 +2611,18 @@ export class AssetLeafPathBuilder {
      * # Example
      * ```javascript
      * const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-     * const leaf = await client.getAssetLeaf(0, blockNumber);
-     * builder.setLeaf(0, leaf);
+     * const leaf = await client.getAssetLeaf(0n, blockNumber);
+     * builder.setLeaf(0n, leaf);
      * ```
      */
-    setLeaf(leaf_index: bigint, leaf?: BytesLike | null): void;
+    setLeaf(leafIndex: bigint, leaf?: BytesLike | null): void;
     /**
      * Sets an inner node at the specified location index.
      *
-     * The location index corresponds to the position in the array returned by `getNodeLocations()`.
+     * The location index corresponds to the position in the array returned by `nodeLocations()`.
      *
      * # Arguments
-     * * `location_index` - The index in the node locations array
+     * * `locationIndex` - The index in the node locations array
      * * `node` - The SCALE-encoded inner node, as a `Uint8Array` or a hex string (`0x`, `0X` or no
      *   prefix), or `null`/`undefined` to remove it
      *
@@ -2597,14 +2635,14 @@ export class AssetLeafPathBuilder {
      * # Example
      * ```javascript
      * const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
-     * const nodeLocations = builder.getNodeLocations();
+     * const nodeLocations = builder.nodeLocations();
      * for (let i = 0; i < nodeLocations.length; i++) {
      *   const node = await client.getAssetInnerNode(nodeLocations[i], blockNumber);
      *   builder.setNodeAtIndex(i, node);
      * }
      * ```
      */
-    setNodeAtIndex(location_index: number, node?: BytesLike | null): void;
+    setNodeAtIndex(locationIndex: number, node?: BytesLike | null): void;
     /**
      * Sets the tree root value.
      *
@@ -2664,10 +2702,9 @@ export class AssetMintingProof {
      */
     static fromHex(hex: string): AssetMintingProof;
     /**
-     * Gets the settlement leg this proof is for, `{ settlementRef, legId }`:
-     * `settlementRef` is `0x` + the lowercase hex of the 32-byte settlement reference,
-     * and `legId` the leg's index in the settlement. It is `undefined` for a minting
-     * proof, which is for no leg.
+     * Gets the settlement leg this proof is for, which is none: `undefined`, since a
+     * minting proof is for no leg. The leg proofs' `legRef()` returns a `LegRef`
+     * `{ settlementRef, legId }`.
      *
      * # Errors
      * * `Internal` if the object can't be built.
@@ -2725,9 +2762,9 @@ export class AssetMintingProof {
  * ```javascript
  * // From Polkadot.js chain data (recommended)
  * const assetKeys = await api.query.confidentialAssets.keys(assetId);
- * const assetState = new AssetState(assetId, assetKeys.unwrap().toU8a());
+ * const assetState = new AssetState(assetId, assetKeys.unwrap());
  *
- * // From hex keys
+ * // From keys (each in any form its key class takes, such as hex)
  * const assetState = new AssetState(assetId, {
  *     encKeys: ["0x5678...", "0xabcd..."], // auditor and mediator encryption public keys
  *     mediators: ["0x1234..."],            // mediator account public keys
@@ -2754,17 +2791,17 @@ export class AssetState {
      */
     assetId(): number;
     /**
-     * Gets the number of auditors associated with this asset.
-     *
-     * # Returns
-     * The count of auditors as a number.
+     * Gets the number of distinct encryption keys the asset's legs are encrypted to: its
+     * auditors' and its mediators' encryption keys together (the chain's `enc_keys`, a set). The
+     * chain keeps no separate auditor list, so the number of auditors can't be read from the
+     * state; `mediatorCount()` counts the mediators' account keys.
      *
      * # Example
      * ```javascript
-     * console.log('Auditors:', assetState.auditorCount());
+     * console.log('Encryption keys (auditors and mediators):', assetState.encryptionKeyCount());
      * ```
      */
-    auditorCount(): number;
+    encryptionKeyCount(): number;
     /**
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
@@ -2806,8 +2843,8 @@ export class AssetState {
      * # Example
      * ```javascript
      * const leafIndex = assetState.leafIndex();
-     * const path = await assetCurveTree.getLeafPath(leafIndex);
-     * settlementBuilder.addAssetPath(assetId, path);
+     * const pathAndRoot = await assetCurveTree.getLeafPathAndRoot(leafIndex, blockNumber);
+     * settlementBuilder.addAssetPath(assetId, pathAndRoot.path());
      * ```
      */
     leafIndex(): bigint;
@@ -2828,11 +2865,13 @@ export class AssetState {
      * `confidentialAssets.assetFrozen(assetId)` values.
      *
      * # Arguments
-     * * `asset_id` - The unique identifier for this confidential asset (as a number).
-     * * `asset_keys` - An `AssetKeysLike`: either the SCALE-encoded `AssetKeys` as a
-     *   `Uint8Array`, an `ArrayBuffer`, a number array or a hex string, or an object
-     *   `{ encKeys, mediators }` where `encKeys` are the auditor and mediator encryption public keys
-     *   and `mediators` are the mediator account public keys, each as a hex string.
+     * * `assetId` - The unique identifier for this confidential asset (as a number).
+     * * `assetKeys` - An `AssetKeysLike`: the SCALE-encoded `AssetKeys` as a hex string, a
+     *   `Uint8Array`, an `ArrayBuffer` or a Polkadot.js `Codec` (the chain's `Keys` value, such
+     *   as `keys.unwrap()`), or an object `{ encKeys, mediators }` (or `enc_keys`, the chain's
+     *   name) where `encKeys` are the auditor and mediator encryption public keys
+     *   (`EncryptionPublicKeyLike`) and `mediators` the mediator account public keys
+     *   (`AccountPublicKeyLike`). A number array is not bytes: it is `InvalidInput`.
      * * `frozen` - Whether the asset is frozen: `true` or `false`. `null` or `undefined` means
      *   `false`. Pass a boolean, such as the chain's `assetFrozen(assetId).isSome`, not the
      *   Codec itself.
@@ -2841,7 +2880,14 @@ export class AssetState {
      * A new `AssetState` object.
      *
      * # Errors
-     * * Throws an error if any key cannot be decoded or is invalid, or the bytes have trailing data.
+     * * `DecodeFailed` if the bytes don't decode, or any key isn't a point on the curve or is the
+     *   identity, and `TrailingBytes` if the bytes have data after the keys.
+     * * In the object form, a key that doesn't parse throws what it throws on its own (same
+     *   code), its message prefixed `Failed to decode asset keys from object: encKeys[0]: `; a
+     *   missing or duplicated field is `DecodeFailed` (``… missing field `mediators` ``), and a
+     *   field that isn't an array `InvalidInput`.
+     * * `InvalidInput` if `assetKeys` is none of these forms (a number, an array, `null`), its
+     *   hex isn't hex, or a getter, `Proxy` trap or `toU8a()` throws.
      * * `InvalidInput` if `frozen` is not a boolean, `null` or `undefined` (`"false"`, `1` or a
      *   Codec is not coerced).
      *
@@ -2850,13 +2896,13 @@ export class AssetState {
      * // From Polkadot.js chain data (recommended)
      * const assetKeys = await api.query.confidentialAssets.keys(assetId);
      * const frozen = await api.query.confidentialAssets.assetFrozen(assetId);
-     * const assetState = new AssetState(assetId, assetKeys.unwrap().toU8a(), frozen.isSome);
+     * const assetState = new AssetState(assetId, assetKeys.unwrap(), frozen.isSome);
      *
      * // Use in settlement legs
      * const leg = new LegBuilder(senderKeys, receiverKeys, assetState, amount);
      * ```
      */
-    constructor(asset_id: number, asset_keys: AssetKeysLike, frozen?: boolean | null);
+    constructor(assetId: number, assetKeys: AssetKeysLike, frozen?: boolean | null);
     /**
      * Serializes the value to its SCALE encoding.
      *
@@ -2934,7 +2980,7 @@ export class AssetTreeRoot {
  * # Example
  * ```javascript
  * // Typically created from individual registration proofs
- * const batchedProof = registration.getBatchedProof();
+ * const batchedProof = registration.batchedProof();
  * const bytes = batchedProof.toBytes();
  * ```
  */
@@ -3049,8 +3095,8 @@ export class EncryptionKeyPair {
  *
  * // Use in AssetState
  * const assetState = new AssetState(assetId, {
- *     encKeys: [auditorEncKey.toJs(), mediatorEncKey.toJs()],
- *     mediators: [mediatorAccountKey.toJs()],
+ *     encKeys: [auditorEncKey.toHex(), mediatorEncKey.toHex()],
+ *     mediators: [mediatorAccountKey.toHex()],
  * });
  * ```
  */
@@ -3075,19 +3121,10 @@ export class EncryptionPublicKey {
      */
     static fromHex(hex: string): EncryptionPublicKey;
     /**
-     * Imports an encryption public key from a JsValue, such as the `toJs()` hex string: any
-     * form the constructor accepts.
-     *
-     * # Errors
-     * * `DecodeFailed` (`Failed to deserialize EncryptionPublicKey from JsValue: …`) for any
-     *   input the constructor rejects.
-     */
-    static fromJs(js_value: EncryptionPublicKeyLike): EncryptionPublicKey;
-    /**
      * Creates a new encryption public key from various input formats.
      *
      * # Arguments
-     * * `js_value` - Can be any of:
+     * * `value` - Can be any of:
      *   - An `EncryptionPublicKey` (it is not consumed)
      *   - A hex string with an optional `0x`/`0X` prefix (e.g., "0x1234...")
      *   - A 32-byte `Uint8Array` or `ArrayBuffer`
@@ -3117,7 +3154,7 @@ export class EncryptionPublicKey {
      * const key4 = new EncryptionPublicKey(encKey); // Automatically calls toU8a()
      * ```
      */
-    constructor(js_value: EncryptionPublicKeyLike);
+    constructor(value: EncryptionPublicKeyLike);
     /**
      * Serializes the value to its SCALE encoding.
      *
@@ -3129,25 +3166,6 @@ export class EncryptionPublicKey {
      * Serializes the value to `0x` + the lowercase hex of its SCALE encoding.
      */
     toHex(): string;
-    /**
-     * Exports the encryption public key as a JsValue for interoperability.
-     */
-    toJs(): string;
-    /**
-     * Exports the encryption public key as a JSON string for debugging purposes.
-     *
-     * # Returns
-     * A JSON string representation of the encryption public key.
-     *
-     * # Errors
-     * * Throws an error if serialization to JSON fails.
-     *
-     * # Example
-     * ```javascript
-     * console.log('Encryption Public Key:', encryptionKey.toJson());
-     * ```
-     */
-    toJson(): string;
 }
 
 /**
@@ -3178,6 +3196,20 @@ export class FeeAccountLeafPathAndRoot {
      */
     static fromHex(hex: string): FeeAccountLeafPathAndRoot;
     /**
+     * The block of the fee account tree root this path ends at, read from the path (no request to the
+     * node). A proof built from it is against this block's root.
+     *
+     * # Returns
+     * The block number, a `number`.
+     *
+     * # Example
+     * ```javascript
+     * const pathAndRoot = await feeAccountCurveTree.getLeafPathAndRoot(leafIndex);
+     * console.log(`Root at block ${pathAndRoot.rootBlock()}`);
+     * ```
+     */
+    rootBlock(): number;
+    /**
      * Serializes the value to its SCALE encoding.
      *
      * # Returns
@@ -3194,7 +3226,7 @@ export class FeeAccountLeafPathAndRoot {
  * Zero-knowledge proof that the receiver affirms a settlement leg and receives its amount at
  * once.
  *
- * Built by `AccountAssetState.instantReceiverAffirmProof()`. The receiver's balance goes up by
+ * Built by `AccountAssetState.instantReceiverAffirmationProof()`. The receiver's balance goes up by
  * the leg amount and its pending transaction counter is unchanged: no `receiverClaimProof()`
  * follows.
  *
@@ -3209,21 +3241,19 @@ export class FeeAccountLeafPathAndRoot {
  * snapshot: another party can still reject the settlement before the transaction is included.
  * The library can't see the settlement, so a refused affirmation still builds a proof: if the
  * chain refuses it, call `discardPendingState()`. See
- * `AccountAssetState.instantReceiverAffirmProof()`.
+ * `AccountAssetState.instantReceiverAffirmationProof()`.
  *
  * Submit it with `PolymeshSigner.instantReceiverAffirmation()`, or as the
  * `confidentialAssets.instantReceiverAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
  *
  * # Example
  * ```javascript
- * const proof = investorAccountState.instantReceiverAffirmProof(
+ * const proof = investorAccountState.instantReceiverAffirmationProof(
  *   investorKeys,
  *   accountPath,
- *   settlementRef,
- *   legId,
+ *   { settlementRef, legId },
  *   encryptedLeg,
- *   assetId,
- *   amount
+ *   { assetId, amount },
  * );
  *
  * // Submit the affirmation
@@ -3252,15 +3282,16 @@ export class InstantReceiverAffirmationProof {
      */
     static fromHex(hex: string): InstantReceiverAffirmationProof;
     /**
-     * Gets the settlement leg this proof is for, `{ settlementRef, legId }`:
-     * `settlementRef` is `0x` + the lowercase hex of the 32-byte settlement reference,
-     * and `legId` the leg's index in the settlement. It is `undefined` for a minting
-     * proof, which is for no leg.
+     * Gets the settlement leg this proof is for, `{ settlementRef, legId }`, in the form
+     * the leg proof builders take as their `legRef`: `settlementRef` is `0x` + the
+     * lowercase hex of the 32-byte settlement reference, and `legId` the leg's index in
+     * the settlement. It is never `undefined`: a leg proof is always for a leg.
      *
      * # Errors
-     * * `Internal` if the object can't be built.
+     * * `Internal` if the object can't be built, or if the proof's update is for no leg,
+     *   which no leg proof's is.
      */
-    legRef(): LegRef | undefined;
+    legRef(): LegRef;
     /**
      * Gets the nullifier of the account state this proof spends: `0x` + the lowercase
      * hex of its SCALE encoding, the string `AccountAssetState.nullifier()` returned
@@ -3304,7 +3335,7 @@ export class InstantReceiverAffirmationProof {
 /**
  * Zero-knowledge proof that the sender affirms a settlement leg and sends its amount at once.
  *
- * Built by `AccountAssetState.instantSenderAffirmProof()`. The sender's balance goes down by the
+ * Built by `AccountAssetState.instantSenderAffirmationProof()`. The sender's balance goes down by the
  * leg amount and its pending transaction counter is unchanged: no `senderCounterUpdateProof()`
  * follows.
  *
@@ -3319,21 +3350,19 @@ export class InstantReceiverAffirmationProof {
  * snapshot: another party can still reject the settlement before the transaction is included.
  * The library can't see the settlement, so a refused affirmation still builds a proof: if the
  * chain refuses it, call `discardPendingState()`. See
- * `AccountAssetState.instantSenderAffirmProof()`.
+ * `AccountAssetState.instantSenderAffirmationProof()`.
  *
  * Submit it with `PolymeshSigner.instantSenderAffirmation()`, or as the
  * `confidentialAssets.instantSenderAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
  *
  * # Example
  * ```javascript
- * const proof = issuerAccountState.instantSenderAffirmProof(
+ * const proof = issuerAccountState.instantSenderAffirmationProof(
  *   issuerKeys,
  *   accountPath,
- *   settlementRef,
- *   legId,
+ *   { settlementRef, legId },
  *   encryptedLeg,
- *   assetId,
- *   amount
+ *   { assetId, amount },
  * );
  *
  * // Submit the affirmation
@@ -3362,15 +3391,16 @@ export class InstantSenderAffirmationProof {
      */
     static fromHex(hex: string): InstantSenderAffirmationProof;
     /**
-     * Gets the settlement leg this proof is for, `{ settlementRef, legId }`:
-     * `settlementRef` is `0x` + the lowercase hex of the 32-byte settlement reference,
-     * and `legId` the leg's index in the settlement. It is `undefined` for a minting
-     * proof, which is for no leg.
+     * Gets the settlement leg this proof is for, `{ settlementRef, legId }`, in the form
+     * the leg proof builders take as their `legRef`: `settlementRef` is `0x` + the
+     * lowercase hex of the 32-byte settlement reference, and `legId` the leg's index in
+     * the settlement. It is never `undefined`: a leg proof is always for a leg.
      *
      * # Errors
-     * * `Internal` if the object can't be built.
+     * * `Internal` if the object can't be built, or if the proof's update is for no leg,
+     *   which no leg proof's is.
      */
-    legRef(): LegRef | undefined;
+    legRef(): LegRef;
     /**
      * Gets the nullifier of the account state this proof spends: `0x` + the lowercase
      * hex of its SCALE encoding, the string `AccountAssetState.nullifier()` returned
@@ -3471,15 +3501,17 @@ export class InstantSettlementProof {
  * const settlement = settlementBuilder.build(submitter);
  * const settlementRef = settlement.settlementRef();
  * const legs = settlement.getEncryptedLegs();
- * const sender = senderState.instantSenderAffirmProof(
- *   senderKeys, senderPath, settlementRef, 0, legs.getLeg(0), assetId, amount, submitter);
- * const receiver = receiverState.instantReceiverAffirmProof(
- *   receiverKeys, receiverPath, settlementRef, 0, legs.getLeg(0), assetId, amount, submitter);
+ * const legRef = { settlementRef, legId: 0 };
+ * const check = { assetId, amount };
+ * const sender = senderState.instantSenderAffirmationProof(
+ *   senderKeys, senderPath, legRef, legs.getLeg(0), check, submitter);
+ * const receiver = receiverState.instantReceiverAffirmationProof(
+ *   receiverKeys, receiverPath, legRef, legs.getLeg(0), check, submitter);
  *
  * const builder = new InstantSettlementProofBuilder(settlement);
  * builder.addLeg(sender, receiver);
  * builder.addMediatorAffirmation(0, mediatorKeys.mediatorAffirmationProof(
- *   settlementRef, 0, legs.getLeg(0), true, assetId, amount, submitter));
+ *   legRef, legs.getLeg(0), true, check, submitter));
  * const proof = builder.build();
  * await issuer.executeInstantSettlement(proof);
  * ```
@@ -3505,7 +3537,7 @@ export class InstantSettlementProofBuilder {
      *   different leg or rejects the leg, or if the leg already has an affirmation from the same
      *   mediator.
      */
-    addMediatorAffirmation(leg_id: number, proof: MediatorAffirmationProof): void;
+    addMediatorAffirmation(legId: number, proof: MediatorAffirmationProof): void;
     /**
      * Builds the `InstantSettlementProof`.
      *
@@ -3590,7 +3622,18 @@ export class LegBuilder {
      * ```
      */
     constructor(sender: AccountPublicKeys, receiver: AccountPublicKeys, asset: AssetState, amount: BalanceLike);
-    amount: bigint;
+    /**
+     * The amount to transfer, as a `bigint`.
+     */
+    get amount(): bigint;
+    /**
+     * Sets the amount to transfer, a `BalanceLike` read as the constructor reads its `amount`.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if the amount isn't a valid `BalanceLike` (nothing is coerced or
+     *   wrapped: `-1n`, `2n ** 64n`, `true` and `1.5` all throw). The amount is left unchanged.
+     */
+    set amount(value: BalanceLike);
     /**
      * The asset state (a copy).
      */
@@ -3639,8 +3682,9 @@ export class MasterSeed {
      * The account's `AccountKeys`. The same seed and account always give the same keys.
      *
      * # Errors
-     * * Throws an error if `account` isn't a number that is an integer from 0 to 2^31 - 1.
-     *   Nothing is coerced: `null`, `false`, `[]`, `"0"` and `24.7` are rejected.
+     * * Throws an `InvalidInput` error if `account` isn't a number that is an integer from 0 to
+     *   2^31 - 1 (`Invalid account: expected an integer from 0 to 2^31 - 1, not …`). Nothing is
+     *   coerced: `null`, `false`, `[]`, `"0"` and `24.7` are rejected.
      *
      * # Example
      * ```javascript
@@ -3726,6 +3770,17 @@ export class MediatorAffirmationProof {
      */
     static fromHex(hex: string): MediatorAffirmationProof;
     /**
+     * Gets the settlement leg this proof affirms or rejects, `{ settlementRef, legId }`, as the
+     * leg proofs' `legRef()` gives it: `settlementRef` is `0x` + the lowercase hex of the
+     * 32-byte settlement reference, and `legId` the leg's index in the settlement. A host matches
+     * it to the chain's mediator affirmation event, and the leg proof builders take it back as
+     * their `legRef`. It is never `undefined`: a mediator affirmation is always for a leg.
+     *
+     * # Errors
+     * * `Internal` if the object can't be built.
+     */
+    legRef(): LegRef;
+    /**
      * Serializes the value to its SCALE encoding.
      *
      * # Returns
@@ -3748,14 +3803,12 @@ export class MediatorAffirmationProof {
  * # Example
  * ```javascript
  * // Generate receiver affirmation proof
- * const proof = investorAccountState.receiverAffirmProof(
+ * const proof = investorAccountState.receiverAffirmationProof(
  *   investorKeys,
  *   accountPath,
- *   settlementRef,
- *   legId,
+ *   { settlementRef, legId },
  *   encryptedLeg,
- *   assetId,
- *   amount
+ *   { assetId, amount },
  * );
  *
  * // Submit the affirmation
@@ -3784,15 +3837,16 @@ export class ReceiverAffirmationProof {
      */
     static fromHex(hex: string): ReceiverAffirmationProof;
     /**
-     * Gets the settlement leg this proof is for, `{ settlementRef, legId }`:
-     * `settlementRef` is `0x` + the lowercase hex of the 32-byte settlement reference,
-     * and `legId` the leg's index in the settlement. It is `undefined` for a minting
-     * proof, which is for no leg.
+     * Gets the settlement leg this proof is for, `{ settlementRef, legId }`, in the form
+     * the leg proof builders take as their `legRef`: `settlementRef` is `0x` + the
+     * lowercase hex of the 32-byte settlement reference, and `legId` the leg's index in
+     * the settlement. It is never `undefined`: a leg proof is always for a leg.
      *
      * # Errors
-     * * `Internal` if the object can't be built.
+     * * `Internal` if the object can't be built, or if the proof's update is for no leg,
+     *   which no leg proof's is.
      */
-    legRef(): LegRef | undefined;
+    legRef(): LegRef;
     /**
      * Gets the nullifier of the account state this proof spends: `0x` + the lowercase
      * hex of its SCALE encoding, the string `AccountAssetState.nullifier()` returned
@@ -3846,11 +3900,9 @@ export class ReceiverAffirmationProof {
  * const proof = investorAccountState.receiverClaimProof(
  *   investorKeys,
  *   accountPath,
- *   settlementRef,
- *   legId,
+ *   { settlementRef, legId },
  *   encryptedLeg,
- *   assetId,
- *   amount
+ *   { assetId, amount },
  * );
  *
  * // Submit the claim
@@ -3879,15 +3931,16 @@ export class ReceiverClaimProof {
      */
     static fromHex(hex: string): ReceiverClaimProof;
     /**
-     * Gets the settlement leg this proof is for, `{ settlementRef, legId }`:
-     * `settlementRef` is `0x` + the lowercase hex of the 32-byte settlement reference,
-     * and `legId` the leg's index in the settlement. It is `undefined` for a minting
-     * proof, which is for no leg.
+     * Gets the settlement leg this proof is for, `{ settlementRef, legId }`, in the form
+     * the leg proof builders take as their `legRef`: `settlementRef` is `0x` + the
+     * lowercase hex of the 32-byte settlement reference, and `legId` the leg's index in
+     * the settlement. It is never `undefined`: a leg proof is always for a leg.
      *
      * # Errors
-     * * `Internal` if the object can't be built.
+     * * `Internal` if the object can't be built, or if the proof's update is for no leg,
+     *   which no leg proof's is.
      */
-    legRef(): LegRef | undefined;
+    legRef(): LegRef;
     /**
      * Gets the nullifier of the account state this proof spends: `0x` + the lowercase
      * hex of its SCALE encoding, the string `AccountAssetState.nullifier()` returned
@@ -3940,7 +3993,7 @@ export class ReceiverClaimProof {
  * releases the receiver's affirmation). Once the settlement has executed the chain refuses it
  * (`SettlementAlreadyExecuted`), and the receiver claims the leg instead. The other refusals
  * (`AlreadyFinalized`, `InvalidAffirmationStatusTransition`, `LegNotFound`, ...) are listed on
- * `AccountAssetState.receiverRevertProof()` and in the README's "Revert refusals". The library can't check
+ * `AccountAssetState.receiverRevertAffirmationProof()` and in the README's "Revert refusals". The library can't check
  * the settlement's status, so a refused revert still builds a proof: if the transaction fails,
  * call `discardPendingState()`.
  *
@@ -3950,14 +4003,12 @@ export class ReceiverClaimProof {
  * # Example
  * ```javascript
  * // Generate reversal proof
- * const proof = investorAccountState.receiverRevertProof(
+ * const proof = investorAccountState.receiverRevertAffirmationProof(
  *   investorKeys,
  *   accountPath,
- *   settlementRef,
- *   legId,
+ *   { settlementRef, legId },
  *   encryptedLeg,
- *   assetId,
- *   amount
+ *   { assetId, amount },
  * );
  *
  * // Submit the revert
@@ -3986,15 +4037,16 @@ export class ReceiverRevertAffirmationProof {
      */
     static fromHex(hex: string): ReceiverRevertAffirmationProof;
     /**
-     * Gets the settlement leg this proof is for, `{ settlementRef, legId }`:
-     * `settlementRef` is `0x` + the lowercase hex of the 32-byte settlement reference,
-     * and `legId` the leg's index in the settlement. It is `undefined` for a minting
-     * proof, which is for no leg.
+     * Gets the settlement leg this proof is for, `{ settlementRef, legId }`, in the form
+     * the leg proof builders take as their `legRef`: `settlementRef` is `0x` + the
+     * lowercase hex of the 32-byte settlement reference, and `legId` the leg's index in
+     * the settlement. It is never `undefined`: a leg proof is always for a leg.
      *
      * # Errors
-     * * `Internal` if the object can't be built.
+     * * `Internal` if the object can't be built, or if the proof's update is for no leg,
+     *   which no leg proof's is.
      */
-    legRef(): LegRef | undefined;
+    legRef(): LegRef;
     /**
      * Gets the nullifier of the account state this proof spends: `0x` + the lowercase
      * hex of its SCALE encoding, the string `AccountAssetState.nullifier()` returned
@@ -4045,14 +4097,12 @@ export class ReceiverRevertAffirmationProof {
  * # Example
  * ```javascript
  * // Generate sender affirmation proof
- * const proof = issuerAccountState.senderAffirmProof(
+ * const proof = issuerAccountState.senderAffirmationProof(
  *   issuerKeys,
  *   accountPath,
- *   settlementRef,
- *   legId,
+ *   { settlementRef, legId },
  *   encryptedLeg,
- *   assetId,
- *   amount
+ *   { assetId, amount },
  * );
  *
  * // Submit the affirmation
@@ -4081,15 +4131,16 @@ export class SenderAffirmationProof {
      */
     static fromHex(hex: string): SenderAffirmationProof;
     /**
-     * Gets the settlement leg this proof is for, `{ settlementRef, legId }`:
-     * `settlementRef` is `0x` + the lowercase hex of the 32-byte settlement reference,
-     * and `legId` the leg's index in the settlement. It is `undefined` for a minting
-     * proof, which is for no leg.
+     * Gets the settlement leg this proof is for, `{ settlementRef, legId }`, in the form
+     * the leg proof builders take as their `legRef`: `settlementRef` is `0x` + the
+     * lowercase hex of the 32-byte settlement reference, and `legId` the leg's index in
+     * the settlement. It is never `undefined`: a leg proof is always for a leg.
      *
      * # Errors
-     * * `Internal` if the object can't be built.
+     * * `Internal` if the object can't be built, or if the proof's update is for no leg,
+     *   which no leg proof's is.
      */
-    legRef(): LegRef | undefined;
+    legRef(): LegRef;
     /**
      * Gets the nullifier of the account state this proof spends: `0x` + the lowercase
      * hex of its SCALE encoding, the string `AccountAssetState.nullifier()` returned
@@ -4143,11 +4194,9 @@ export class SenderAffirmationProof {
  * const proof = issuerAccountState.senderCounterUpdateProof(
  *   issuerKeys,
  *   accountPath,
- *   settlementRef,
- *   legId,
+ *   { settlementRef, legId },
  *   encryptedLeg,
- *   assetId,
- *   amount
+ *   { assetId, amount },
  * );
  *
  * // Submit the counter update
@@ -4176,15 +4225,16 @@ export class SenderCounterUpdateProof {
      */
     static fromHex(hex: string): SenderCounterUpdateProof;
     /**
-     * Gets the settlement leg this proof is for, `{ settlementRef, legId }`:
-     * `settlementRef` is `0x` + the lowercase hex of the 32-byte settlement reference,
-     * and `legId` the leg's index in the settlement. It is `undefined` for a minting
-     * proof, which is for no leg.
+     * Gets the settlement leg this proof is for, `{ settlementRef, legId }`, in the form
+     * the leg proof builders take as their `legRef`: `settlementRef` is `0x` + the
+     * lowercase hex of the 32-byte settlement reference, and `legId` the leg's index in
+     * the settlement. It is never `undefined`: a leg proof is always for a leg.
      *
      * # Errors
-     * * `Internal` if the object can't be built.
+     * * `Internal` if the object can't be built, or if the proof's update is for no leg,
+     *   which no leg proof's is.
      */
-    legRef(): LegRef | undefined;
+    legRef(): LegRef;
     /**
      * Gets the nullifier of the account state this proof spends: `0x` + the lowercase
      * hex of its SCALE encoding, the string `AccountAssetState.nullifier()` returned
@@ -4238,7 +4288,7 @@ export class SenderCounterUpdateProof {
  * (`SettlementAlreadyExecuted`), and the sender updates its counter with
  * `senderCounterUpdateProof()` instead. The other refusals (`AlreadyFinalized`,
  * `InvalidAffirmationStatusTransition`, `LegNotFound`, ...) are listed on
- * `AccountAssetState.senderRevertProof()` and in the README's "Revert refusals". The library can't check the settlement's status, so a
+ * `AccountAssetState.senderRevertAffirmationProof()` and in the README's "Revert refusals". The library can't check the settlement's status, so a
  * refused revert still builds a proof: if the transaction fails, call `discardPendingState()`.
  *
  * Submit it with `PolymeshSigner.senderRevert()`.
@@ -4246,14 +4296,12 @@ export class SenderCounterUpdateProof {
  * # Example
  * ```javascript
  * // Generate reversal proof
- * const proof = issuerAccountState.senderRevertProof(
+ * const proof = issuerAccountState.senderRevertAffirmationProof(
  *   issuerKeys,
  *   accountPath,
- *   settlementRef,
- *   legId,
+ *   { settlementRef, legId },
  *   encryptedLeg,
- *   assetId,
- *   amount
+ *   { assetId, amount },
  * );
  *
  * // Submit the reversal
@@ -4282,15 +4330,16 @@ export class SenderRevertAffirmationProof {
      */
     static fromHex(hex: string): SenderRevertAffirmationProof;
     /**
-     * Gets the settlement leg this proof is for, `{ settlementRef, legId }`:
-     * `settlementRef` is `0x` + the lowercase hex of the 32-byte settlement reference,
-     * and `legId` the leg's index in the settlement. It is `undefined` for a minting
-     * proof, which is for no leg.
+     * Gets the settlement leg this proof is for, `{ settlementRef, legId }`, in the form
+     * the leg proof builders take as their `legRef`: `settlementRef` is `0x` + the
+     * lowercase hex of the 32-byte settlement reference, and `legId` the leg's index in
+     * the settlement. It is never `undefined`: a leg proof is always for a leg.
      *
      * # Errors
-     * * `Internal` if the object can't be built.
+     * * `Internal` if the object can't be built, or if the proof's update is for no leg,
+     *   which no leg proof's is.
      */
-    legRef(): LegRef | undefined;
+    legRef(): LegRef;
     /**
      * Gets the nullifier of the account state this proof spends: `0x` + the lowercase
      * hex of its SCALE encoding, the string `AccountAssetState.nullifier()` returned
@@ -4365,7 +4414,7 @@ export class SettlementBuilder {
      * If multiple legs use the same asset, only add the path once.
      *
      * # Arguments
-     * * `asset_id` - The numeric identifier of the asset.
+     * * `assetId` - The numeric identifier of the asset.
      * * `path` - The asset's curve tree path in the asset curve tree.
      *
      * # Errors
@@ -4375,11 +4424,11 @@ export class SettlementBuilder {
      *
      * # Example
      * ```javascript
-     * const assetPath = await assetCurveTree.getLeafPath(assetState.leafIndex());
-     * builder.addAssetPath(assetId, assetPath);
+     * const assetPath = await assetCurveTree.getLeafPathAndRoot(assetState.leafIndex(), blockNumber);
+     * builder.addAssetPath(assetId, assetPath.path());
      * ```
      */
-    addAssetPath(asset_id: number, path: AssetLeafPath): void;
+    addAssetPath(assetId: number, path: AssetLeafPath): void;
     /**
      * Adds a transfer leg to the settlement.
      *
@@ -4430,7 +4479,7 @@ export class SettlementBuilder {
      *   - A string, stored as its UTF-8 bytes. A string is never hex-decoded: `"0x12"` is the four
      *     bytes `30 78 31 32`.
      *   - A `Uint8Array`, stored as is.
-     * * `block_number` - The block number at which the asset tree root was captured (as a number).
+     * * `blockNumber` - The block number at which the asset tree root was captured (as a number).
      * * `root` - The asset tree root at the specified block number.
      *
      * # Returns
@@ -4442,12 +4491,11 @@ export class SettlementBuilder {
      *
      * # Example
      * ```javascript
-     * const blockNumber = await assetCurveTree.getLastBlockNumber();
-     * const root = await assetCurveTree.getRoot(blockNumber);
-     * const builder = new SettlementBuilder("My settlement", blockNumber, root);
+     * const assetPath = await assetCurveTree.getLeafPathAndRoot(assetState.leafIndex());
+     * const builder = new SettlementBuilder("My settlement", assetPath.rootBlock(), assetPath.root());
      * ```
      */
-    constructor(memo: TextOrBytes, block_number: number, root: AssetTreeRoot);
+    constructor(memo: TextOrBytes, blockNumber: number, root: AssetTreeRoot);
 }
 
 /**
@@ -4473,8 +4521,8 @@ export class SettlementBuilder {
  * if (leg) {
  *     console.log('Decrypted leg details:');
  *     console.log('Role:', leg.role);
- *     console.log('Sender:', leg.sender?.toJson());
- *     console.log('Receiver:', leg.receiver?.toJson());
+ *     console.log('Sender:', leg.sender?.toHex());
+ *     console.log('Receiver:', leg.receiver?.toHex());
  *     console.log('Asset ID:', leg.assetId);
  *     console.log('Amount:', leg.amount);
  * }
@@ -4514,8 +4562,11 @@ export class SettlementLeg {
      * leg was decrypted with.
      */
     readonly roleIndex: number | undefined;
-    readonly role: string;
     readonly sender: EncryptionPublicKey | undefined;
+    /**
+     * The caller's role in the leg: `Sender`, `Receiver`, `Mediator` or `Auditor`.
+     */
+    readonly role: LegRole;
 }
 
 /**
@@ -4555,7 +4606,7 @@ export class SettlementLegEncrypted {
      * silently returning `null` from a later `tryDecrypt()`.
      *
      * # Arguments
-     * * `hex_str` - A bare payload hex string (with or without "0x" prefix).
+     * * `hex` - A bare payload hex string (with or without "0x" prefix).
      *
      * # Returns
      * The deserialized `SettlementLegEncrypted`.
@@ -4570,7 +4621,7 @@ export class SettlementLegEncrypted {
      * const encryptedLeg = SettlementLegEncrypted.fromBareHex(indexerRow.encryptedData);
      * ```
      */
-    static fromBareHex(hex_str: string): SettlementLegEncrypted;
+    static fromBareHex(hex: string): SettlementLegEncrypted;
     /**
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
@@ -4637,8 +4688,8 @@ export class SettlementLegEncrypted {
      * mediates the leg, for which `tryDecrypt` reports only the participant role.
      *
      * # Arguments
-     * * `encryption_key` - The encryption key pair of the account.
-     * * `affirmation_key` - The account public key of the account.
+     * * `encryptionKey` - The encryption key pair of the account.
+     * * `affirmationKey` - The account public key of the account.
      *
      * # Returns
      * The index the chain records the mediator's affirmation under
@@ -4658,7 +4709,7 @@ export class SettlementLegEncrypted {
      * }
      * ```
      */
-    mediatorIndex(encryption_key: EncryptionKeyPair, affirmation_key: AccountPublicKey): number | undefined;
+    mediatorIndex(encryptionKey: EncryptionKeyPair, affirmationKey: AccountPublicKey): number | undefined;
     /**
      * Serializes the value to its SCALE encoding.
      *
@@ -4676,7 +4727,7 @@ export class SettlementLegEncrypted {
      * This method tries to decrypt the leg if you are the sender or receiver of the transfer.
      *
      * # Arguments
-     * * `account_keys` - The account keys to use for decryption.
+     * * `accountKeys` - The account keys to use for decryption.
      *
      * # Returns
      * * `Some(SettlementLeg)` if decryption succeeded (you are the sender or receiver).
@@ -4697,7 +4748,7 @@ export class SettlementLegEncrypted {
      * }
      * ```
      */
-    tryDecrypt(account_keys: AccountKeys): SettlementLeg | undefined;
+    tryDecrypt(accountKeys: AccountKeys): SettlementLeg | undefined;
     /**
      * Attempts to decrypt the leg as a mediator or auditor.
      *
@@ -4766,8 +4817,8 @@ export class SettlementLegEncrypted {
  *     const leg = decryptedLegs.getLeg(i);
  *     if (leg) {
  *         console.log(`Leg ${i}:`);
- *         console.log('  Sender:', leg.sender.toJson());
- *         console.log('  Receiver:', leg.receiver.toJson());
+ *         console.log('  Sender:', leg.sender.toHex());
+ *         console.log('  Receiver:', leg.receiver.toHex());
  *         console.log('  Amount:', leg.amount);
  *     } else {
  *         console.log(`Leg ${i}: Could not decrypt (not involved)`);
@@ -4914,7 +4965,7 @@ export class SettlementLegsEncrypted {
      * the sender or receiver) will be `Some`, while legs you're not involved in will be `None`.
      *
      * # Arguments
-     * * `account_keys` - The account keys to use for decryption.
+     * * `accountKeys` - The account keys to use for decryption.
      *
      * # Returns
      * A `SettlementLegs` object where each leg is either decrypted (`Some`) or not (`None`).
@@ -4934,7 +4985,7 @@ export class SettlementLegsEncrypted {
      * }
      * ```
      */
-    tryDecrypt(account_keys: AccountKeys): SettlementLegs;
+    tryDecrypt(accountKeys: AccountKeys): SettlementLegs;
     /**
      * Attempts to decrypt all legs as a mediator or auditor.
      *
@@ -4994,6 +5045,22 @@ export class SettlementProof {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * Extracts the encrypted legs from the settlement proof.
+     *
+     * The encrypted legs contain the transfer details that can only be decrypted
+     * by the involved parties (sender, receiver, mediators, auditors).
+     *
+     * # Returns
+     * A `SettlementLegsEncrypted` object containing all encrypted legs.
+     *
+     * # Example
+     * ```javascript
+     * const encryptedLegs = proof.encryptedLegs();
+     * const decryptedLegs = encryptedLegs.tryDecrypt(accountKeys);
+     * ```
+     */
+    encryptedLegs(): SettlementLegsEncrypted;
+    /**
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
@@ -5011,37 +5078,6 @@ export class SettlementProof {
      */
     static fromHex(hex: string): SettlementProof;
     /**
-     * Gets the block number at which the asset tree root was captured.
-     *
-     * This is the block number used for the asset leaf paths in the proof.
-     *
-     * # Returns
-     * The block number as a number.
-     *
-     * # Example
-     * ```javascript
-     * const blockNumber = proof.getBlockNumber();
-     * console.log('Proof uses asset tree at block:', blockNumber);
-     * ```
-     */
-    getBlockNumber(): number;
-    /**
-     * Extracts the encrypted legs from the settlement proof.
-     *
-     * The encrypted legs contain the transfer details that can only be decrypted
-     * by the involved parties (sender, receiver, mediators, auditors).
-     *
-     * # Returns
-     * A `SettlementLegsEncrypted` object containing all encrypted legs.
-     *
-     * # Example
-     * ```javascript
-     * const encryptedLegs = proof.getEncryptedLegs();
-     * const decryptedLegs = encryptedLegs.tryDecrypt(accountKeys);
-     * ```
-     */
-    getEncryptedLegs(): SettlementLegsEncrypted;
-    /**
      * Gets the number of legs in this settlement.
      *
      * # Returns
@@ -5049,10 +5085,10 @@ export class SettlementProof {
      *
      * # Example
      * ```javascript
-     * console.log('Settlement has', proof.getLegCount(), 'legs');
+     * console.log('Settlement has', proof.legCount(), 'legs');
      * ```
      */
-    getLegCount(): number;
+    legCount(): number;
     /**
      * Gets the settlement memo/description.
      *
@@ -5061,11 +5097,11 @@ export class SettlementProof {
      *
      * # Example
      * ```javascript
-     * const memo = proof.getMemo();
+     * const memo = proof.memo();
      * console.log('Settlement memo:', memo);
      * ```
      */
-    getMemo(): Uint8Array;
+    memo(): Uint8Array;
     /**
      * Gets the settlement memo as text.
      *
@@ -5074,10 +5110,21 @@ export class SettlementProof {
      *
      * # Example
      * ```javascript
-     * const memo = proof.getMemoText() ?? '(binary memo)';
+     * const memo = proof.memoText() ?? '(binary memo)';
      * ```
      */
-    getMemoText(): string | undefined;
+    memoText(): string | undefined;
+    /**
+     * Gets the block number of the asset curve tree root the proof was built against: the
+     * block of the asset leaf paths given to `SettlementBuilder`. Account proofs name the same
+     * value `rootBlock()`.
+     *
+     * # Example
+     * ```javascript
+     * console.log('Proof uses the asset tree at block:', proof.rootBlock());
+     * ```
+     */
+    rootBlock(): number;
     /**
      * Gets the settlement reference, as a "0x"-prefixed hex string.
      *
@@ -5161,7 +5208,7 @@ export function decryptKeyFile(json: string, password: string): DecryptedKeyFile
  * const json = encryptKeyFile(keys, password, "Treasury", "m/44'/595'/0'/0/0");
  * ```
  */
-export function encryptKeyFile(keys: AccountKeys, password: string, name: string, derivation_path?: string | null): string;
+export function encryptKeyFile(keys: AccountKeys, password: string, name: string, derivationPath?: string | null): string;
 
 /**
  * Generates a new random BIP-39 mnemonic from the English wordlist.
@@ -5174,8 +5221,9 @@ export function encryptKeyFile(keys: AccountKeys, password: string, name: string
  * The mnemonic, its words separated by single spaces.
  *
  * # Errors
- * * Throws an error if `words` isn't the number 12, 15, 18, 21 or 24. Nothing is coerced:
- *   `null`, `false`, `"12"` and `12.5` are rejected.
+ * * Throws an `InvalidInput` error if `words` isn't the number 12, 15, 18, 21 or 24
+ *   (`Invalid words: expected 12, 15, 18, 21 or 24, not …`). Nothing is coerced: `null`,
+ *   `false`, `"12"` and `12.5` are rejected.
  * * Throws an error if the system random number generator is unavailable.
  *
  * # Example

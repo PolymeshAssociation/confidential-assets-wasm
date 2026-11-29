@@ -1,5 +1,5 @@
 //! Account state recovery bindings: `AccountKeys.deriveAccountAssetState` and the optional
-//! registration counter of `AccountKeys.registerAccountAssetProof`.
+//! registration counter of `AccountKeys.accountAssetRegistration`.
 
 use polymesh_dart_wasm::*;
 use serde::Deserialize;
@@ -79,9 +79,9 @@ fn derived_state_equals_registered_state() {
     let keys: AccountKeys = keys_of(ABANDON_ABOUT, 0);
     for counter in [0u16, 1] {
         let registered = keys
-            .register_account_asset_proof(JsValue::from(1), did(VALID_DID), JsValue::from(counter))
+            .account_asset_registration(JsValue::from(1), did(VALID_DID), JsValue::from(counter))
             .unwrap()
-            .get_account_asset_state();
+            .account_asset_state();
         let derived: AccountAssetState = keys
             .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::from(counter))
             .unwrap();
@@ -96,9 +96,9 @@ fn derived_state_equals_registered_state() {
     }
     // An omitted counter is 0, for both.
     let registered = keys
-        .register_account_asset_proof(JsValue::from(1), did(VALID_DID), JsValue::UNDEFINED)
+        .account_asset_registration(JsValue::from(1), did(VALID_DID), JsValue::UNDEFINED)
         .unwrap()
-        .get_account_asset_state();
+        .account_asset_state();
     let derived = keys
         .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::UNDEFINED)
         .unwrap();
@@ -163,7 +163,7 @@ fn counter_out_of_range_rejected() {
             .expect_err(&what);
         assert_eq!(code(err), "InvalidInput", "{}", what);
         let err = keys
-            .register_account_asset_proof(JsValue::from(1), did(VALID_DID), counter)
+            .account_asset_registration(JsValue::from(1), did(VALID_DID), counter)
             .err()
             .expect(&what);
         assert_eq!(code(err), "InvalidInput", "{}", what);
@@ -255,6 +255,28 @@ fn upcoming_nullifiers_count_is_strict() {
         let err = state.upcoming_nullifiers(count).expect_err(&what);
         assert_eq!(code(err), "InvalidInput", "{}", what);
     }
+    // The message names the argument, as every integer argument's does.
+    let message = |err: JsValue| -> String {
+        js_sys::Reflect::get(&err, &"message".into())
+            .unwrap()
+            .as_string()
+            .unwrap()
+    };
+    assert_eq!(
+        message(state.upcoming_nullifiers(JsValue::from(257)).unwrap_err()),
+        "Invalid count: expected an integer from 1 to 256, not 257"
+    );
+    assert_eq!(
+        message(state.upcoming_nullifiers(JsValue::UNDEFINED).unwrap_err()),
+        "Invalid count: expected an integer from 1 to 256, not undefined"
+    );
+    assert_eq!(
+        message(
+            keys.derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::from(-1))
+                .unwrap_err()
+        ),
+        "Invalid counter: expected an integer from 0 to 65535, not -1"
+    );
     // The state is still usable.
     assert_eq!(
         state.upcoming_nullifiers(JsValue::from(2)).unwrap().len(),
@@ -351,6 +373,64 @@ fn rejects(state: &mut AccountAssetState, t: JsValue, expected: &str) {
     assert_eq!(state.to_bytes(), before, "{}", what);
 }
 
+/// An options object may be a plain object of any realm: an object literal, `Object.create(null)`,
+/// or an object of another realm (a `vm` context, an iframe), whose `Object.prototype` isn't
+/// this realm's. A class instance, or an object that inherits from another object, is
+/// `InvalidInput`.
+#[wasm_bindgen_test]
+fn observed_transition_is_any_plain_object() {
+    let mint = observed(
+        "AssetMinting".into(),
+        Some(bigint(1000)),
+        MINTED_1000.into(),
+        bigint(7),
+    );
+    let copies = |body: &str| -> js_sys::Array {
+        js_sys::Function::new_with_args("t", body)
+            .call1(&JsValue::NULL, &mint)
+            .unwrap()
+            .unchecked_into()
+    };
+    let accepted = copies(
+        "const of = (o) => Object.assign(o, t); \
+         const realm = globalThis.process?.getBuiltinModule?.('vm'); \
+         return [ \
+           of({}), \
+           of(Object.create(null)), \
+           of(Object.create(Object.create(null))), \
+           ...(realm ? [of(realm.runInNewContext('({})'))] : []), \
+         ];",
+    );
+    // Node runs the real other-realm case too.
+    let node = js_sys::eval("typeof globalThis.process?.getBuiltinModule === 'function'")
+        .unwrap()
+        .is_truthy();
+    assert_eq!(accepted.length(), if node { 4 } else { 3 });
+    for t in accepted.iter() {
+        let mut state = fresh_state();
+        state.apply_observed_transition(t).unwrap();
+        assert_eq!(state.leaf_index(), Some(7));
+    }
+    let rejected = copies(
+        "const of = (o) => Object.assign(o, t); \
+         return [of(new (class Transition {})()), of(Object.create({})), \
+                 of(Object.create(Object.create(Object.create(null))))];",
+    );
+    let mut state = fresh_state();
+    for t in rejected.iter() {
+        let err: js_sys::Error = state
+            .apply_observed_transition(t)
+            .unwrap_err()
+            .dyn_into()
+            .unwrap();
+        assert_eq!(
+            String::from(err.message()),
+            "Invalid transition: expected a plain object such as { kind, amount?, newCommitment, \
+             leafIndex }, not a class instance (a key, a Uint8Array or another object)"
+        );
+    }
+}
+
 #[wasm_bindgen_test]
 fn apply_observed_transition_js_shape() {
     let mint = |amount: JsValue| {
@@ -421,15 +501,53 @@ fn apply_observed_transition_js_shape() {
         })
     };
 
-    // Not an object.
+    // Not a plain object (an `OptionsObject`), or one whose reads throw.
     for t in [
         JsValue::UNDEFINED,
         JsValue::NULL,
         JsValue::from(5),
         JsValue::from_str("AssetMinting"),
+        js_sys::Array::new().into(),
+        js_sys::Uint8Array::new_with_length(32).into(),
     ] {
         rejects(&mut state, t, "InvalidInput");
     }
+    // A `Proxy` whose trap throws, or a revoked one (not given to `rejects`, whose `{:?}` would
+    // run the trap).
+    for source in [
+        "new Proxy({}, { get() { throw new Error('trap'); } })",
+        "(() => { const r = Proxy.revocable({}, {}); r.revoke(); return r.proxy; })()",
+    ] {
+        let before = state.to_bytes();
+        let err = state
+            .apply_observed_transition(js_sys::eval(source).unwrap())
+            .expect_err(source);
+        assert_eq!(code(err), "InvalidInput", "{}", source);
+        assert_eq!(state.to_bytes(), before, "{}", source);
+    }
+    // Each error names the argument or the field.
+    let message = |state: &mut AccountAssetState, t: JsValue| {
+        let err: js_sys::Error = state
+            .apply_observed_transition(t)
+            .unwrap_err()
+            .dyn_into()
+            .unwrap();
+        String::from(err.message())
+    };
+    assert_eq!(
+        message(&mut state, JsValue::from(5)),
+        "Invalid transition: expected an object such as { kind, amount?, newCommitment, \
+         leafIndex }, not 5"
+    );
+    assert_eq!(
+        message(&mut state, with("kind", JsValue::from(1))),
+        "Invalid kind: expected a string"
+    );
+    assert_eq!(
+        message(&mut state, with("newCommitment", JsValue::NULL)),
+        "Invalid newCommitment: expected a string"
+    );
+    assert!(message(&mut state, with("amount", JsValue::TRUE)).starts_with("Invalid amount: "));
     // The wrong type for a field, or a missing required field: InvalidInput, nothing coerced.
     let bad_fields: Vec<JsValue> = vec![
         without("kind"),

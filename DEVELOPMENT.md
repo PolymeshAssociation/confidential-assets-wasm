@@ -22,7 +22,8 @@ The `polymesh-dart-wasm` package provides WebAssembly bindings for the Polymesh 
 polymesh-dart-wasm/
 ├── src/
 │   ├── lib.rs             # Entry point, init(), version(), module exports
-│   ├── error.rs           # DartWasmError and its stable error codes
+│   ├── error.rs           # DartWasmError and its stable error codes (error_codes!: one line per code)
+│   ├── string_enum.rs     # string_enum!: an enum, its names and its TypeScript union from one declaration
 │   ├── keys.rs            # MasterSeed, AccountKeys, public keys, mediator affirmation proofs
 │   ├── key_file.rs        # Encrypted key files (encryptKeyFile, decryptKeyFile)
 │   ├── account.rs         # AccountAssetState and the proofs that update it
@@ -282,21 +283,21 @@ async function main() {
 
   // 4. Generate proof (pure computation, no chain needed)
   const accountDid = '0x1234...'; // Your account DID
-  const registration = dartKeys.registerAccountAssetProof(assetId, accountDid);
+  const registration = dartKeys.accountAssetRegistration(assetId, accountDid);
 
   // 5. Submit using Polkadot.js
   const keyring = new Keyring({ type: 'sr25519' });
   const pair = keyring.addFromUri('//Alice');
   
   const extrinsic = api.tx.confidentialAssets.registerAccountAssets(
-    registration.getBatchedProofBytes()
+    registration.batchedProof().toBytes()
   );
   
   const hash = await extrinsic.signAndSend(pair);
   console.log('Transaction hash:', hash);
 
   // 6. Track account state after transaction
-  const accountState = registration.getAccountAssetState();
+  const accountState = registration.accountAssetState();
   // Once the transaction is in a block, read the leaf index from its
   // `confidentialAssets.AccountStateUpdated` event. A registration has no pending state, so:
   // accountState.setLeafIndex(BigInt(event.leafIndex.toString()));
@@ -369,7 +370,7 @@ async function main() {
   const mediatorEncryptionPublicKey = mediatorPublicKeys.encryptionPublicKey();
 
   // 4. Register account
-  const accountProof = dartKeys.registerAccountProof(issuerDid);
+  const accountProof = dartKeys.accountRegistrationProof(issuerDid);
   await issuer.registerAccount(accountProof);
 
   // 5. Create asset and register account for asset.
@@ -378,12 +379,12 @@ async function main() {
   const auditors = [mediatorEncryptionPublicKey];
   const created = await issuer.createAsset("TestAsset", "TST", 2, mediators, auditors, "metadata");
   const assetId = created.assetState().assetId();
-  const registration = dartKeys.registerAccountAssetProof(assetId, issuerDid);
+  const registration = dartKeys.accountAssetRegistration(assetId, issuerDid);
   
-  const result = await issuer.registerAccountAsset(registration.getProof());
+  const result = await issuer.registerAccountAsset(registration.proof());
 
   // 6. Track state
-  const accountState = registration.getAccountAssetState();
+  const accountState = registration.accountAssetState();
   accountState.setLeafIndex(result.leafIndex());
 }
 
@@ -453,8 +454,8 @@ function DartKeyManager() {
       
       {accountKeys && (
         <pre>{JSON.stringify({
-          account: accountKeys.publicKeys().accountPublicKey().toJson(),
-          encryption: accountKeys.publicKeys().encryptionPublicKey().toJson()
+          account: accountKeys.publicKeys().accountPublicKey().toHex(),
+          encryption: accountKeys.publicKeys().encryptionPublicKey().toHex()
         }, null, 2)}</pre>
       )}
     </div>
@@ -484,8 +485,8 @@ const generateKeys = () => {
   const mnemonic = generateMnemonic();
   const keys = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0);
   publicKeys.value = JSON.stringify({
-    account: keys.publicKeys().accountPublicKey().toJson(),
-    encryption: keys.publicKeys().encryptionPublicKey().toJson()
+    account: keys.publicKeys().accountPublicKey().toHex(),
+    encryption: keys.publicKeys().encryptionPublicKey().toHex()
   }, null, 2);
 };
 </script>
@@ -529,8 +530,8 @@ export default function DartKeyManager() {
       <button onClick={generateKeys}>Generate Keys</button>
       {keys && (
         <pre>{JSON.stringify({
-          account: keys.publicKeys().accountPublicKey().toJson(),
-          encryption: keys.publicKeys().encryptionPublicKey().toJson()
+          account: keys.publicKeys().accountPublicKey().toHex(),
+          encryption: keys.publicKeys().encryptionPublicKey().toHex()
         }, null, 2)}</pre>
       )}
     </div>
@@ -560,7 +561,7 @@ const restoredProof = SenderAffirmationProof.fromHex(hex);
 
 // JSON (for debugging - not all types support this)
 const pubKeys = accountKeys.publicKeys();
-const json: string = pubKeys.accountPublicKey().toJson();
+const json: string = pubKeys.toJson();
 ```
 
 ### Error Handling
@@ -634,7 +635,7 @@ const masterSeed = MasterSeed.fromMnemonic(mnemonic);
 const proofs = [];
 for (let i = 0; i < 100; i++) {
   const keys = masterSeed.deriveAccountKeys(i);
-  const proof = keys.registerAccountProof(didArray[i]);
+  const proof = keys.accountRegistrationProof(didArray[i]);
   proofs.push(proof.toBytes());
 }
 
@@ -678,7 +679,7 @@ self.onmessage = async (e) => {
 
   if (type === 'generateProof') {
     const keys = AccountKeys.fromSecretKeyHex(data.secretKeyHex);
-    const proof = keys.registerAccountProof(data.did);
+    const proof = keys.accountRegistrationProof(data.did);
     self.postMessage({ proof: proof.toBytes() });
   }
 };
@@ -841,7 +842,7 @@ console.log('WASM available:', typeof window.polymesh_dart_wasm !== 'undefined')
 
 // Monitor proof generation
 const startTime = performance.now();
-const proof = keys.registerAccountProof(did);
+const proof = keys.accountRegistrationProof(did);
 console.log('Proof generation took:', performance.now() - startTime, 'ms');
 ```
 

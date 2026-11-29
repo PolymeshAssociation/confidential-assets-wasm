@@ -10,10 +10,10 @@ the file below, so building the client needs no node.
 
 The V14 file keeps the V16 type registry and every pallet's storage, calls, events, constants and
 errors. It drops what V14 has no place for: docs and deprecation info on pallets, associated types,
-view functions, runtime APIs, outer enums and custom metadata. Conversion also fails if a storage entry other than
-`ConfidentialAssets.SettlementLegCount` has a `Compact` value or key: polymesh-api's codegen
-drops the `Compact` wrapper from storage types, so the client reads such an entry without the
-generated query (see `KNOWN_COMPACT_STORAGE` in `scripts/metadata-v14/src/main.rs`). CI checks that it is up to date, and
+view functions, runtime APIs, outer enums and custom metadata. Conversion also fails if a storage entry has a
+`Compact` key: polymesh-api's codegen drops the `Compact` wrapper from storage key types (it keeps
+it on value types from 3.9.1 on), so the generated query for such an entry builds the wrong key
+(see `KNOWN_COMPACT_STORAGE_KEYS` in `scripts/metadata-v14/src/main.rs`). CI checks that it is up to date, and
 that `polymesh-v8.2.1.scale` is the baseline runtime (`spec_name` `polymesh_dev`, `spec_version`
 `8002010`, the tool's `EXPECTED_SPEC_NAME` and `EXPECTED_SPEC_VERSION`):
 

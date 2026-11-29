@@ -9,7 +9,7 @@
 //! the file are exported to JavaScript.
 
 use crate::convert::{parse_optional_string, parse_string};
-use crate::{ErrorCode, WasmError};
+use crate::{ErrorCode, WasmError, WasmResult};
 use base64::Engine as _;
 use codec::{DecodeAll, Encode};
 use crypto_secretbox::aead::{AeadInPlace, KeyInit};
@@ -681,15 +681,39 @@ pub fn encrypt_key_file_js(
     keys: &AccountKeys,
     #[wasm_bindgen(unchecked_param_type = "string")] password: JsValue,
     #[wasm_bindgen(unchecked_param_type = "string")] name: JsValue,
-    #[wasm_bindgen(unchecked_optional_param_type = "string | null")] derivation_path: Option<
-        JsValue,
-    >,
+    #[wasm_bindgen(js_name = derivationPath, unchecked_optional_param_type = "string | null")]
+    derivation_path: Option<JsValue>,
 ) -> Result<String, JsValue> {
     // Never through wasm-bindgen's `String` glue (see `parse_string`).
     let password = Zeroizing::new(parse_string(&password, "password")?);
     let name = parse_string(&name, "name")?;
     let derivation_path = parse_optional_string(derivation_path, "derivationPath")?;
-    encrypt_key_file(keys, password.to_string(), name, derivation_path)
+    Ok(encrypt_key_file(
+        keys,
+        password.to_string(),
+        name,
+        derivation_path,
+    )?)
+}
+
+/// The time in milliseconds since the Unix epoch, or 0 if the clock is before it. In wasm it is
+/// JavaScript's `Date.now()`; a native Rust caller has no JavaScript, and reads the system clock.
+fn now_millis() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let now = js_sys::Date::now();
+        if now.is_finite() && now >= 0.0 {
+            now as u64
+        } else {
+            0
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    }
 }
 
 /// Writes a key file, as `encryptKeyFile` does. For Rust callers.
@@ -698,7 +722,7 @@ pub fn encrypt_key_file(
     password: String,
     name: String,
     derivation_path: Option<String>,
-) -> Result<String, JsValue> {
+) -> WasmResult<String> {
     let password = Zeroizing::new(password);
     let mut salt = [0u8; SALT_LEN];
     let mut nonce = [0u8; NONCE_LEN];
@@ -706,18 +730,12 @@ pub fn encrypt_key_file(
         .try_fill_bytes(&mut salt)
         .and_then(|_| rand::rngs::OsRng.try_fill_bytes(&mut nonce))
         .map_err(|_| WasmError::internal("The system random number generator is unavailable"))?;
-    let created = js_sys::Date::now();
-    let created = if created.is_finite() && created >= 0.0 {
-        created as u64
-    } else {
-        0
-    };
     Ok(encrypt_with(
         &keys.inner,
         password.as_bytes(),
         &name,
         derivation_path.as_deref(),
-        created,
+        now_millis(),
         &salt,
         &nonce,
     )?)
@@ -758,11 +776,11 @@ pub fn decrypt_key_file_js(
     // Never through wasm-bindgen's `String` glue (see `parse_string`).
     let json = parse_string(&json, "json")?;
     let password = Zeroizing::new(parse_string(&password, "password")?);
-    decrypt_key_file(json, password.to_string())
+    Ok(decrypt_key_file(json, password.to_string())?)
 }
 
 /// Opens a key file, as `decryptKeyFile` does. For Rust callers.
-pub fn decrypt_key_file(json: String, password: String) -> Result<DecryptedKeyFile, JsValue> {
+pub fn decrypt_key_file(json: String, password: String) -> WasmResult<DecryptedKeyFile> {
     let password = Zeroizing::new(password);
     let (fields, inner) = decrypt(&json, password.as_bytes())?;
     Ok(DecryptedKeyFile {

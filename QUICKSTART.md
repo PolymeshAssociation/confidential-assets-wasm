@@ -76,8 +76,8 @@ Create an HTML file:
             document.getElementById('output').textContent =
                 'Mnemonic: ' + mnemonic + '\n\n' +
                 'Public Keys:\n' + JSON.stringify({
-                  accountKey: pubKeys.accountPublicKey().toJson(),
-                  encryptionKey: pubKeys.encryptionPublicKey().toJson()
+                  accountKey: pubKeys.accountPublicKey().toHex(),
+                  encryptionKey: pubKeys.encryptionPublicKey().toHex()
                 }, null, 2);
         };
     </script>
@@ -106,8 +106,8 @@ console.log('Mnemonic:', mnemonic);
 const keys = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0);
 const pubKeys = keys.publicKeys();
 
-console.log('Account public key:', pubKeys.accountPublicKey().toJson());
-console.log('Encryption public key:', pubKeys.encryptionPublicKey().toJson());
+console.log('Account public key:', pubKeys.accountPublicKey().toHex());
+console.log('Encryption public key:', pubKeys.encryptionPublicKey().toHex());
 ```
 
 Run it:
@@ -131,8 +131,8 @@ function main(): void {
     const pubKeys: AccountPublicKeys = keys.publicKeys();
 
     console.log('Mnemonic:', mnemonic);
-    console.log('Account key:', pubKeys.accountPublicKey().toJson());
-    console.log('Encryption key:', pubKeys.encryptionPublicKey().toJson());
+    console.log('Account key:', pubKeys.accountPublicKey().toHex());
+    console.log('Encryption key:', pubKeys.encryptionPublicKey().toHex());
 }
 
 main();
@@ -172,8 +172,8 @@ const encryptionPubKey = pubKeys.encryptionPublicKey();
 // Export as JSON for display
 console.log('Share these public keys:');
 console.log({
-  account: accountPubKey.toJson(),
-  encryption: encryptionPubKey.toJson()
+  account: accountPubKey.toHex(),
+  encryption: encryptionPubKey.toHex()
 });
 ```
 
@@ -187,7 +187,7 @@ const keys = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0);
 const myDid = '0x1234...'; // Your identity
 
 // Generate registration proof (without submitting to chain)
-const proof = keys.registerAccountProof(myDid);
+const proof = keys.accountRegistrationProof(myDid);
 const proofBytes = proof.toBytes();
 const proofHex = proof.toHex();
 
@@ -217,7 +217,7 @@ const assetStateFromHex = new AssetState(assetId, {
 
 console.log('Asset ID:', assetState.assetId());
 console.log('Mediators:', assetState.mediatorCount());
-console.log('Encryption keys:', assetState.auditorCount());
+console.log('Encryption keys:', assetState.encryptionKeyCount());
 
 // Without a third argument the constructor sets frozen = false. Pass the chain's frozen
 // status as a boolean (`frozen.isSome` above), never the Codec itself, which throws
@@ -239,8 +239,8 @@ const keys2 = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0);
 
 // These will be identical
 console.assert(
-  keys1.publicKeys().accountPublicKey().toJson() ===
-  keys2.publicKeys().accountPublicKey().toJson()
+  keys1.publicKeys().accountPublicKey().toHex() ===
+  keys2.publicKeys().accountPublicKey().toHex()
 );
 
 // Several accounts from one mnemonic, at path m/44'/595'/{account}'/0/0
@@ -337,9 +337,9 @@ Ensure your input data is valid:
 - `AssetState` keys should come from the chain's `confidentialAssets.keys(assetId)`
 - Proofs and encrypted legs from the DART v0.1 release do not verify on a DART v1 chain. Regenerate them
 
-### Issue: `TypeError: Cannot convert 5 to a BigInt`
+### Issue: `Invalid leafIndex: expected a bigint from 0 to 2^64 - 1, not 5`
 
-A 64-bit value (a leaf index, a `bigint` parameter) was passed as a `number`. Pass a `bigint`: `5n` or `BigInt(value)`. Errors like this one, without a `code`, come from the wasm-bindgen glue and are programming errors; the library's own errors have a stable `code` (see [Errors](README.md#errors)).
+A leaf index was passed as a `number` (or a string, or a `bigint` out of range). Leaf indices are 64-bit values: pass a `bigint`, `5n` or `BigInt(value)`, such as the one `leafIndex()` returns. The error is an `InvalidInput` `DartWasmError` (see [Errors](README.md#errors)).
 
 ### Issue: "Invalid mnemonic"
 

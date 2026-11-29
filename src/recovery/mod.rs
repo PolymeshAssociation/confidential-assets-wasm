@@ -23,7 +23,10 @@ use polymesh_dart::{
     WrappedCanonical, MAX_BALANCE,
 };
 
+use core::ops::RangeInclusive;
+
 use crate::core::codec::{decode_exact, hex_decode};
+use crate::core::parse::uint_error;
 use crate::{AccountAssetState, IdentityId, WasmError, WasmResult};
 
 /// DART's `polymesh_dart_common::NullifierSkGenCounter`, the registration's nullifier counter.
@@ -31,11 +34,11 @@ use crate::{AccountAssetState, IdentityId, WasmError, WasmResult};
 /// fails to compile here.
 pub type NullifierSkGenCounter = u16;
 
-/// The message of a rejected registration counter.
-const COUNTER_RANGE: &str = "Registration counter must be an integer from 0 to 65535";
+/// The registration counters a caller may give: every [`NullifierSkGenCounter`].
+pub const COUNTER_RANGE: RangeInclusive<u32> = 0..=NullifierSkGenCounter::MAX as u32;
 
 /// The account asset state that registering `keys` for `asset_id` as identity `did` with
-/// nullifier counter `counter` creates: what `registerAccountAssetProof` returns, without the
+/// nullifier counter `counter` creates: what `accountAssetRegistration` returns, without the
 /// proof.
 ///
 /// It is DART's `init_asset_state`, given the identity bytes exactly as the registration proof
@@ -55,24 +58,11 @@ pub fn derive_initial_state(
     Ok(state)
 }
 
-/// A registration counter from a JavaScript number: an integer from 0 to 65535.
-pub fn counter_from_f64(n: f64) -> WasmResult<NullifierSkGenCounter> {
-    // NaN fails the range check, as do the infinities.
-    if (0.0..=f64::from(NullifierSkGenCounter::MAX)).contains(&n) && n.fract() == 0.0 {
-        Ok(n as NullifierSkGenCounter)
-    } else {
-        Err(WasmError::invalid_input(format!(
-            "{}, not {}",
-            COUNTER_RANGE, n
-        )))
-    }
-}
-
 /// The most nullifiers [`upcoming_nullifiers`] computes in one call.
 pub const MAX_UPCOMING_NULLIFIERS: usize = 256;
 
-/// The message of a rejected nullifier count.
-const COUNT_RANGE: &str = "Nullifier count must be an integer from 1 to 256";
+/// The nullifier counts [`upcoming_nullifiers`] takes.
+pub const COUNT_RANGE: RangeInclusive<u32> = 1..=MAX_UPCOMING_NULLIFIERS as u32;
 
 /// The length of a SCALE-encoded `AccountStateNullifier` (a compressed Pallas point).
 pub const NULLIFIER_LEN: usize = 32;
@@ -93,10 +83,7 @@ pub fn upcoming_nullifiers(
     count: usize,
 ) -> WasmResult<Vec<AccountStateNullifier>> {
     if !(1..=MAX_UPCOMING_NULLIFIERS).contains(&count) {
-        return Err(WasmError::invalid_input(format!(
-            "{}, not {}",
-            COUNT_RANGE, count
-        )));
+        return Err(uint_error("count", COUNT_RANGE, &count.to_string()));
     }
     let corrupted = |e: polymesh_dart::Error| {
         WasmError::internal(format!("Failed to compute nullifier: {}", e))
@@ -113,19 +100,6 @@ pub fn upcoming_nullifiers(
         nullifiers.push(probe.nullifier().map_err(corrupted)?);
     }
     Ok(nullifiers)
-}
-
-/// A nullifier count from a JavaScript number: an integer from 1 to 256.
-pub fn count_from_f64(n: f64) -> WasmResult<usize> {
-    // NaN fails the range check, as do the infinities.
-    if (1.0..=MAX_UPCOMING_NULLIFIERS as f64).contains(&n) && n.fract() == 0.0 {
-        Ok(n as usize)
-    } else {
-        Err(WasmError::invalid_input(format!(
-            "{}, not {}",
-            COUNT_RANGE, n
-        )))
-    }
 }
 
 /// The nullifier prefix: the first two bytes of the nullifier's 32-byte SCALE encoding, read as
@@ -174,54 +148,39 @@ pub fn commitment_from_hex(s: &str) -> WasmResult<AccountStateCommitment> {
     decode_exact(&bytes, "commitment")
 }
 
-/// The kind of an observed account state update: the chain's `AccountStateUpdateAction` variant,
-/// named as SubQuery's `ConfidentialAccountStateUpdateKind` names it. `AccountAssetRegistration`
-/// isn't one: it creates the initial state ([`derive_initial_state`]) rather than changing one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum TransitionKind {
-    AssetMinting,
-    SenderAffirmation,
-    ReceiverAffirmation,
-    SenderUpdateCounter,
-    ReceiverClaim,
-    SenderRevertAffirmation,
-    ReceiverRevertAffirmation,
-    InstantSenderAffirmation,
-    InstantReceiverAffirmation,
+string_enum! {
+    /// The kind of an observed account state update: the chain's `AccountStateUpdateAction`
+    /// variant, named as SubQuery's `ConfidentialAccountStateUpdateKind` names it, in SubQuery's
+    /// order. `AccountAssetRegistration` isn't one: it creates the initial state
+    /// ([`derive_initial_state`]) rather than changing one.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum TransitionKind {
+        /// A mint to the issuer's account: the balance grows by the amount.
+        AssetMinting,
+        /// A sender affirms a leg: the balance falls by the amount, one more leg pending.
+        SenderAffirmation,
+        /// A receiver affirms a leg: one more leg pending.
+        ReceiverAffirmation,
+        /// A sender clears a finished leg: one less leg pending.
+        SenderUpdateCounter,
+        /// A receiver claims a leg: the balance grows by the amount, one less leg pending.
+        ReceiverClaim,
+        /// A sender reverts its affirmation: the balance grows by the amount, one less leg pending.
+        SenderRevertAffirmation,
+        /// A receiver reverts its affirmation: one less leg pending.
+        ReceiverRevertAffirmation,
+        /// A sender affirms a leg of an instant settlement: the balance falls by the amount.
+        InstantSenderAffirmation,
+        /// A receiver affirms a leg of an instant settlement: the balance grows by the amount.
+        InstantReceiverAffirmation,
+    }
+    typescript TransitionKind = "The kind of an observed account state update, as the indexer's `ConfidentialAccountStateUpdateKind` names it (case-sensitive). `AccountAssetRegistration` isn't one: use `AccountKeys.deriveAccountAssetState`.";
 }
 
 /// The kind name of an account asset registration, which [`TransitionKind::from_str`] rejects.
 const REGISTRATION_KIND: &str = "AccountAssetRegistration";
 
 impl TransitionKind {
-    /// Every kind, in SubQuery's order. The TypeScript `TransitionKind` union lists the same names.
-    pub const ALL: [TransitionKind; 9] = [
-        Self::AssetMinting,
-        Self::SenderAffirmation,
-        Self::ReceiverAffirmation,
-        Self::SenderUpdateCounter,
-        Self::ReceiverClaim,
-        Self::SenderRevertAffirmation,
-        Self::ReceiverRevertAffirmation,
-        Self::InstantSenderAffirmation,
-        Self::InstantReceiverAffirmation,
-    ];
-
-    /// The kind's name, exactly as SubQuery's `ConfidentialAccountStateUpdateKind` spells it.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::AssetMinting => "AssetMinting",
-            Self::SenderAffirmation => "SenderAffirmation",
-            Self::ReceiverAffirmation => "ReceiverAffirmation",
-            Self::SenderUpdateCounter => "SenderUpdateCounter",
-            Self::ReceiverClaim => "ReceiverClaim",
-            Self::SenderRevertAffirmation => "SenderRevertAffirmation",
-            Self::ReceiverRevertAffirmation => "ReceiverRevertAffirmation",
-            Self::InstantSenderAffirmation => "InstantSenderAffirmation",
-            Self::InstantReceiverAffirmation => "InstantReceiverAffirmation",
-        }
-    }
-
     /// How the kind changes the balance (by the amount) and the pending-transaction counter (by
     /// one): each -1, 0 or +1. The table of `ACCOUNT_STATE_RECOVERY.md`, section 1.3.
     fn effect(self) -> (i8, i8) {
@@ -242,12 +201,6 @@ impl TransitionKind {
     /// the decrypted leg amount. The other kinds only change the counter, and take no amount.
     pub fn takes_amount(self) -> bool {
         self.effect().0 != 0
-    }
-}
-
-impl core::fmt::Display for TransitionKind {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 
@@ -406,12 +359,36 @@ impl AccountAssetState {
     }
 }
 
-/// The sender's role, as `SettlementLeg.role` spells it.
-pub const ROLE_SENDER: &str = "Sender";
-/// The receiver's role, as `SettlementLeg.role` spells it.
-pub const ROLE_RECEIVER: &str = "Receiver";
+string_enum! {
+    /// A party's role in a settlement leg: `SettlementLeg.role`, and the result of
+    /// [`identify_role`] (only `Sender` or `Receiver` there). It is DART's `LegRoleKind`, named
+    /// for JavaScript.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Role {
+        /// The leg's sender.
+        Sender,
+        /// The leg's receiver.
+        Receiver,
+        /// One of the leg's mediators, which affirms or rejects it.
+        Mediator,
+        /// An auditor, or a mediator that decrypted without its affirmation key.
+        Auditor,
+    }
+    typescript LegRole = "A party's role in a settlement leg, as `SettlementLeg.role` names it.";
+}
 
-/// Whether `keys` are the sender ([`ROLE_SENDER`]) or the receiver ([`ROLE_RECEIVER`]) of `leg`,
+impl From<LegRoleKind> for Role {
+    fn from(kind: LegRoleKind) -> Self {
+        match kind {
+            LegRoleKind::Sender => Role::Sender,
+            LegRoleKind::Receiver => Role::Receiver,
+            LegRoleKind::Mediator => Role::Mediator,
+            LegRoleKind::Auditor => Role::Auditor,
+        }
+    }
+}
+
+/// Whether `keys` are the sender ([`Role::Sender`]) or the receiver ([`Role::Receiver`]) of `leg`,
 /// or neither (`None`), without decrypting the leg's amount or asset ID
 /// (`ACCOUNT_STATE_RECOVERY.md`, section 2 step 6 and section 3.2).
 ///
@@ -423,19 +400,19 @@ pub const ROLE_RECEIVER: &str = "Receiver";
 /// neither. Errors are mapped by [`is_party_error`].
 ///
 /// If `keys` are the leg's sender and also its receiver (a self-transfer) or one of its
-/// mediators, it returns [`ROLE_SENDER`], because DART checks the sender first. A host shouldn't
+/// mediators, it returns [`Role::Sender`], because DART checks the sender first. A host shouldn't
 /// conclude from that alone that no receiver action is owed on a self-transfer.
 pub fn identify_role(
     leg: &NativeLegEncrypted,
     keys: &NativeAccountKeys,
-) -> WasmResult<Option<&'static str>> {
+) -> WasmResult<Option<Role>> {
     let role = leg
         .is_party::<fn(&AssetId) -> Option<Balance>>(&keys.enc, true, None, None)
         .map_err(is_party_error)?;
     match role.map(|r| r.kind) {
         None => Ok(None),
-        Some(LegRoleKind::Sender) => Ok(Some(ROLE_SENDER)),
-        Some(LegRoleKind::Receiver) => Ok(Some(ROLE_RECEIVER)),
+        Some(LegRoleKind::Sender) => Ok(Some(Role::Sender)),
+        Some(LegRoleKind::Receiver) => Ok(Some(Role::Receiver)),
         // Without an auditor check, `is_party` reports only the sender or the receiver.
         Some(kind) => Err(WasmError::internal(format!(
             "Unexpected leg role {:?} from the investor check",
@@ -597,22 +574,21 @@ mod tests {
 
     #[test]
     fn counters_are_u16_integers() {
-        assert_eq!(counter_from_f64(0.0), Ok(0));
-        assert_eq!(counter_from_f64(-0.0), Ok(0));
-        assert_eq!(counter_from_f64(1.0), Ok(1));
-        assert_eq!(counter_from_f64(65535.0), Ok(65535));
-        for bad in [
-            -1.0,
-            0.5,
-            65535.5,
-            65536.0,
-            f64::NAN,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        ] {
-            let e = counter_from_f64(bad).unwrap_err();
+        use crate::core::parse::uint_from_f64;
+        let counter = |n: f64| uint_from_f64(n, "counter", COUNTER_RANGE);
+        assert_eq!(counter(0.0), Ok(0));
+        assert_eq!(counter(-0.0), Ok(0));
+        assert_eq!(counter(65535.0), Ok(65535));
+        for bad in [-1.0, 0.5, 65535.5, 65536.0, f64::NAN, f64::INFINITY] {
+            let e = counter(bad).unwrap_err();
             assert_eq!(e.code, ErrorCode::InvalidInput, "{}", bad);
-            assert_eq!(e.message, format!("{}, not {}", COUNTER_RANGE, bad));
+            assert_eq!(
+                e.message,
+                format!(
+                    "Invalid counter: expected an integer from 0 to 65535, not {}",
+                    bad
+                )
+            );
         }
     }
 
@@ -654,23 +630,13 @@ mod tests {
         for bad in [0, MAX_UPCOMING_NULLIFIERS + 1, usize::MAX] {
             let e = upcoming_nullifiers(&state.current_state, bad).unwrap_err();
             assert_eq!(e.code, ErrorCode::InvalidInput, "{}", bad);
-            assert_eq!(e.message, format!("{}, not {}", COUNT_RANGE, bad));
-        }
-        assert_eq!(count_from_f64(1.0), Ok(1));
-        assert_eq!(count_from_f64(256.0), Ok(256));
-        for bad in [
-            0.0,
-            -0.0,
-            -1.0,
-            5.5,
-            257.0,
-            f64::NAN,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        ] {
-            let e = count_from_f64(bad).unwrap_err();
-            assert_eq!(e.code, ErrorCode::InvalidInput, "{}", bad);
-            assert_eq!(e.message, format!("{}, not {}", COUNT_RANGE, bad));
+            assert_eq!(
+                e.message,
+                format!(
+                    "Invalid count: expected an integer from 1 to 256, not {}",
+                    bad
+                )
+            );
         }
     }
 
@@ -1440,12 +1406,33 @@ mod role_tests {
         .unwrap()
     }
 
+    /// One role vocabulary: each DART role kind has the `Role` of its name, and the `.d.ts`
+    /// declares exactly those names as `LegRole`.
+    #[test]
+    fn role_names_dart_role_kinds() {
+        let kinds = [
+            (LegRoleKind::Sender, "Sender"),
+            (LegRoleKind::Receiver, "Receiver"),
+            (LegRoleKind::Mediator, "Mediator"),
+            (LegRoleKind::Auditor, "Auditor"),
+        ];
+        for (kind, name) in kinds {
+            assert_eq!(Role::from(kind).as_str(), name);
+        }
+        assert_eq!(Role::ALL.len(), kinds.len());
+        assert!(Role::TYPESCRIPT
+            .ends_with("export type LegRole = 'Sender' | 'Receiver' | 'Mediator' | 'Auditor';\n"));
+    }
+
     #[test]
     fn identifies_sender_receiver_and_none() {
         let (sender, receiver) = (fixed_keys("sender"), fixed_keys("receiver"));
         let leg = leg(&sender, &receiver, 1000);
-        assert_eq!(identify_role(&leg, &sender).unwrap(), Some(ROLE_SENDER));
-        assert_eq!(identify_role(&leg, &receiver).unwrap(), Some(ROLE_RECEIVER));
+        assert_eq!(identify_role(&leg, &sender).unwrap(), Some(Role::Sender));
+        assert_eq!(
+            identify_role(&leg, &receiver).unwrap(),
+            Some(Role::Receiver)
+        );
         assert_eq!(identify_role(&leg, &fixed_keys("other")).unwrap(), None);
     }
 
@@ -1453,8 +1440,11 @@ mod role_tests {
     fn identifies_the_role_of_a_maximum_amount_leg() {
         let (sender, receiver) = (fixed_keys("sender"), fixed_keys("receiver"));
         let leg = leg(&sender, &receiver, MAX_BALANCE);
-        assert_eq!(identify_role(&leg, &sender).unwrap(), Some(ROLE_SENDER));
-        assert_eq!(identify_role(&leg, &receiver).unwrap(), Some(ROLE_RECEIVER));
+        assert_eq!(identify_role(&leg, &sender).unwrap(), Some(Role::Sender));
+        assert_eq!(
+            identify_role(&leg, &receiver).unwrap(),
+            Some(Role::Receiver)
+        );
     }
 
     #[test]

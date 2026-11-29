@@ -50,7 +50,7 @@ async fn connect_rejects_a_url_that_is_not_a_string() {
 
 /// The client's integer arguments are read before any RPC, with the strict parsers: `assetId`
 /// (`getAssetState`) and `blockNumber` (the leaf, inner node and tree root getters) with
-/// `parse_u32`, the optional `blockNumber` (`getLeafPathAndRoot`, `getRoot`, `getLeafPath`) with
+/// `parse_u32`, the optional `blockNumber` (`getLeafPathAndRoot`, the tree heights) with
 /// `parse_optional_u32`, and `decimals` (`createAsset`) with `parse_u8`. The bindings themselves
 /// need a connected `PolymeshClient`, so this checks what each one throws first, by name.
 #[wasm_bindgen_test]
@@ -131,7 +131,7 @@ fn integer_params_are_strict_before_any_rpc() {
     );
 
     // In range, each is read as is; an omitted or `null` optional block number is `None` (the
-    // latest block).
+    // tree's last update for `getLeafPathAndRoot`, the best block for the tree heights).
     assert_eq!(parse_u32(&js("2**32 - 1"), "assetId"), Ok(u32::MAX));
     assert_eq!(parse_u32(&js("12345"), "blockNumber"), Ok(12345));
     assert_eq!(parse_u8(&js("255"), "decimals"), Ok(255));
@@ -147,6 +147,42 @@ fn integer_params_are_strict_before_any_rpc() {
     for absent in [None, Some(JsValue::NULL), Some(JsValue::UNDEFINED)] {
         assert_eq!(parse_optional_u32(absent, "blockNumber"), Ok(None));
     }
+}
+
+/// The client's five `leafIndex` arguments (`getAccountLeaf`, `getAssetLeaf` and the three curve
+/// trees' `getLeafPathAndRoot`) are read first, before any RPC, with `parse_u64`: only a `bigint`
+/// from 0 to 2^64 - 1. wasm-bindgen's `u64` glue wrapped `-1n` to 2^64 - 1 and `2n ** 64n` to 0,
+/// and read `"7"` as 7. The bindings need a connected `PolymeshClient`, so this checks what each
+/// one throws first, by name.
+#[wasm_bindgen_test]
+fn leaf_index_params_are_strict_before_any_rpc() {
+    use polymesh_dart_wasm::convert::parse_u64;
+
+    let js = |expr: &str| js_sys::eval(expr).unwrap();
+    for (expr, shown) in [
+        ("-1n", "-1n"),
+        ("2n ** 64n", "18446744073709551616n"),
+        ("\"7\"", "\"7\""),
+        ("7", "7"),
+        ("1.5", "1.5"),
+        ("true", "true"),
+        ("null", "null"),
+        ("undefined", "undefined"),
+    ] {
+        let err = parse_u64(&js(expr), "leafIndex").unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput, "leafIndex = {}", expr);
+        assert_eq!(
+            err.message,
+            format!(
+                "Invalid leafIndex: expected a bigint from 0 to 2^64 - 1, not {}",
+                shown
+            ),
+            "leafIndex = {}",
+            expr
+        );
+    }
+    assert_eq!(parse_u64(&js("0n"), "leafIndex"), Ok(0));
+    assert_eq!(parse_u64(&js("2n ** 64n - 1n"), "leafIndex"), Ok(u64::MAX));
 }
 
 /// The `finalize` setters of `PolymeshClient` and `PolymeshSigner` read their value with
@@ -177,4 +213,47 @@ fn finalize_flag_is_strict() {
     }
     assert_eq!(parse_bool(&JsValue::TRUE, "finalize"), Ok(true));
     assert_eq!(parse_bool(&JsValue::FALSE, "finalize"), Ok(false));
+}
+
+/// The `roles` argument of `addConfidentialRoleClaims` and `onboardConfidentialRoles`, read with
+/// `signer::parse_role_claim_scopes` before any RPC. It goes through the Proxy-safe `parse_list`,
+/// so a revoked `Proxy` or a throwing trap is `InvalidInput`, not an exception through the wasm
+/// frames that would leave the signer's borrow held.
+#[wasm_bindgen_test]
+fn roles_are_read_proxy_safely_before_any_rpc() {
+    use polymesh_dart_wasm::signer::parse_role_claim_scopes;
+
+    let js = |expr: &str| js_sys::eval(expr).unwrap();
+    assert_eq!(
+        parse_role_claim_scopes(&js(r#"["AssetCreator", "Mediator"]"#)),
+        Ok(vec![
+            b"DART:AssetCreator".to_vec(),
+            b"DART:Mediator".to_vec()
+        ])
+    );
+    let not_array = "Invalid roles: expected an array of strings";
+    for (expr, message) in [
+        (
+            "(() => { const r = Proxy.revocable([], {}); r.revoke(); return r.proxy; })()",
+            not_array,
+        ),
+        (
+            "new Proxy([], { get(t, k) { if (k === 'length') throw new Error('boom'); return Reflect.get(t, k); } })",
+            not_array,
+        ),
+        (
+            "new Proxy(['Auditor'], { get(t, k) { if (k === '0') throw new Error('boom'); return Reflect.get(t, k); } })",
+            not_array,
+        ),
+        (r#""AssetCreator""#, not_array),
+        ("({ length: 1, 0: 'Auditor' })", not_array),
+        ("undefined", not_array),
+        (r#"["AssetCreator", 5]"#, "Invalid role: expected a string"),
+        ("[]", "No confidential roles given"),
+        (r#"["Issuer"]"#, "Unknown confidential role: Issuer"),
+    ] {
+        let e = parse_role_claim_scopes(&js(expr)).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidInput, "{}", expr);
+        assert_eq!(e.message, message, "{}", expr);
+    }
 }

@@ -7,24 +7,25 @@ use codec::Encode;
 use polymesh_dart::{AccountStateCommitment, Balance};
 
 use super::{
-    commitment_from_hex, count_from_f64, counter_from_f64, derive_initial_state,
-    nullifier_from_hex, upcoming_nullifiers, NullifierSkGenCounter, TransitionKind, COUNTER_RANGE,
-    COUNT_RANGE,
+    commitment_from_hex, derive_initial_state, nullifier_from_hex, upcoming_nullifiers,
+    NullifierSkGenCounter, TransitionKind, COUNTER_RANGE, COUNT_RANGE,
 };
-use crate::convert::{describe, parse_balance, parse_did, parse_u32};
+use crate::convert::{
+    describe, parse_balance, parse_did, parse_string, parse_u32, parse_u64, parse_uint,
+    OptionsObject,
+};
 use crate::core::codec::hex_encode;
 use crate::{AccountAssetState, AccountKeys, DidLike, WasmError, WasmResult};
 
 /// A registration counter argument: `undefined` (0) or a number that is an integer from 0 to
-/// 65535. Nothing is coerced: `null`, `"1"`, `1n` and `1.5` are rejected with `InvalidInput`.
+/// 65535. Nothing is coerced: `null`, `"1"`, `1n` and `1.5` are rejected with `InvalidInput`
+/// `Invalid counter: expected an integer from 0 to 65535, not …`.
 pub(crate) fn parse_counter(counter: &JsValue) -> WasmResult<NullifierSkGenCounter> {
     if counter.is_undefined() {
         return Ok(0);
     }
-    let n = counter.as_f64().ok_or_else(|| {
-        WasmError::invalid_input(format!("{}, not {}", COUNTER_RANGE, describe(counter)))
-    })?;
-    counter_from_f64(n)
+    // At most 65535, so the cast is exact.
+    Ok(parse_uint(counter, "counter", COUNTER_RANGE)? as NullifierSkGenCounter)
 }
 
 #[wasm_bindgen]
@@ -32,16 +33,16 @@ impl AccountKeys {
     /// Derives the account asset state that registering this account for an asset created,
     /// from the keys alone: the first step of recovering a lost state.
     ///
-    /// The result is the state `registerAccountAssetProof(assetId, did, counter)` returns, without
+    /// The result is the state `accountAssetRegistration(assetId, did, counter)` returns, without
     /// generating a proof. It has no pending state and no leaf index: find the registration on
     /// chain (its account tree leaf is `commitment()`), then call `setLeafIndex`.
     ///
     /// # Arguments
-    /// * `asset_id` - The numeric identifier of the confidential asset.
+    /// * `assetId` - The numeric identifier of the confidential asset.
     /// * `did` - The identity ID (DID) the account was registered with: a `0x` hex string or a
     ///   32-byte `Uint8Array`.
     /// * `counter` - The nullifier counter the registration used, an integer from 0 to 65535.
-    ///   Defaults to 0 (the counter `registerAccountAssetProof` uses by default) when omitted.
+    ///   Defaults to 0 (the counter `accountAssetRegistration` uses by default) when omitted.
     ///
     /// # Errors
     /// * Throws an `InvalidInput` error if the DID is invalid, or if `counter` isn't `undefined`
@@ -56,7 +57,7 @@ impl AccountKeys {
     #[wasm_bindgen(js_name = deriveAccountAssetState)]
     pub fn derive_account_asset_state(
         &self,
-        #[wasm_bindgen(unchecked_param_type = "number")] asset_id: JsValue,
+        #[wasm_bindgen(js_name = assetId, unchecked_param_type = "number")] asset_id: JsValue,
         did: DidLike,
         #[wasm_bindgen(unchecked_optional_param_type = "number")] counter: JsValue,
     ) -> Result<AccountAssetState, JsValue> {
@@ -69,12 +70,10 @@ impl AccountKeys {
 }
 
 /// A nullifier count argument: a number that is an integer from 1 to 256. Nothing is coerced:
-/// `undefined`, `null`, `true`, `"5"`, `5n` and `5.5` are rejected with `InvalidInput`.
+/// `undefined`, `null`, `true`, `"5"`, `5n` and `5.5` are rejected with `InvalidInput`
+/// `Invalid count: expected an integer from 1 to 256, not …`.
 fn parse_count(count: &JsValue) -> WasmResult<usize> {
-    let n = count.as_f64().ok_or_else(|| {
-        WasmError::invalid_input(format!("{}, not {}", COUNT_RANGE, describe(count)))
-    })?;
-    count_from_f64(n)
+    Ok(parse_uint(count, "count", COUNT_RANGE)? as usize)
 }
 
 #[wasm_bindgen]
@@ -139,7 +138,7 @@ impl AccountAssetState {
     /// never called (say, the tab closed): replay the update, and the pending state is cleared.
     ///
     /// # Arguments
-    /// * `transition` - An `ObservedTransition` object, as the indexer's
+    /// * `transition` - An `ObservedTransition`, a plain object, as the indexer's
     ///   `ConfidentialAccountStateUpdate` gives it. Other properties are ignored.
     ///   * `kind` - The update's `ConfidentialAccountStateUpdateKind` name, case-sensitive:
     ///     `"AssetMinting"`, `"SenderAffirmation"`, `"ReceiverAffirmation"`,
@@ -157,7 +156,8 @@ impl AccountAssetState {
     ///     wrap them with `BigInt(...)`, since a string or a `number` is rejected.
     ///
     /// # Errors
-    /// * Throws an `InvalidInput` error if `transition` isn't an object, if a field has the wrong
+    /// * Throws an `InvalidInput` error if `transition` isn't a plain object (an array or a class
+    ///   instance isn't), if reading a field throws, if a field has the wrong
     ///   type (nothing is coerced: a `number` isn't a leaf index), if
     ///   `newCommitment` isn't hex, if `amount` is missing or present against the rules above or
     ///   is more than the maximum balance, or if `kind` is `"AccountAssetRegistration"` (that is
@@ -199,64 +199,25 @@ struct ObservedTransition {
     leaf_index: u64,
 }
 
-/// The message of a rejected `leafIndex`.
-const LEAF_INDEX_TYPE: &str = "leafIndex must be a bigint from 0 to 2^64 - 1";
-
-/// Parses an `ObservedTransition` object: `kind` a string, `amount` `undefined`, `null` or a
-/// `BalanceLike`, `newCommitment` a hex string and `leafIndex` a `bigint`. Other properties are
-/// ignored. Nothing is coerced; a wrong type is `InvalidInput`.
+/// Parses an `ObservedTransition`, an [`OptionsObject`] (so a plain object; other properties are
+/// ignored): `kind` a string, `amount` `undefined`, `null` or a `BalanceLike`, `newCommitment` a
+/// hex string and `leafIndex` a `bigint`. Nothing is coerced; a wrong type is `InvalidInput`
+/// naming the field.
 fn parse_observed_transition(t: &JsValue) -> WasmResult<ObservedTransition> {
-    if !t.is_object() {
-        return Err(WasmError::invalid_input(format!(
-            "Observed transition must be an object {{ kind, amount?, newCommitment, leafIndex }}, not {}",
-            describe(t)
-        )));
-    }
-    let get = |name: &str| {
-        js_sys::Reflect::get(t, &JsValue::from_str(name)).map_err(|_| {
-            WasmError::invalid_input(format!("Failed to read the transition's {}", name))
-        })
-    };
+    let t = OptionsObject::parse(
+        t,
+        "transition",
+        "{ kind, amount?, newCommitment, leafIndex }",
+    )?;
 
-    let kind = get("kind")?;
-    let kind: TransitionKind = kind
-        .as_string()
-        .ok_or_else(|| {
-            WasmError::invalid_input(format!(
-                "Transition kind must be a string, not {}",
-                describe(&kind)
-            ))
-        })?
-        .parse()?;
-
-    let amount = get("amount")?;
-    let amount = if amount.is_null_or_undefined() {
-        None
-    } else {
-        Some(parse_balance(&amount)?)
-    };
-
-    let new_commitment = get("newCommitment")?;
-    let new_commitment = new_commitment.as_string().ok_or_else(|| {
-        WasmError::invalid_input(format!(
-            "newCommitment must be a hex string, not {}",
-            describe(&new_commitment)
-        ))
-    })?;
-    let new_commitment = commitment_from_hex(&new_commitment)?;
-
-    let leaf_index = get("leafIndex")?;
-    let not_leaf_index = || {
-        WasmError::invalid_input(format!(
-            "{}, not {}",
-            LEAF_INDEX_TYPE,
-            describe(&leaf_index)
-        ))
-    };
-    if !leaf_index.is_bigint() {
-        return Err(not_leaf_index());
-    }
-    let leaf_index = u64::try_from(leaf_index.clone()).map_err(|_| not_leaf_index())?;
+    let kind: TransitionKind = parse_string(&t.get("kind")?, "kind")?.parse()?;
+    let amount = t
+        .field("amount")?
+        .map(|amount| parse_balance(&amount, "amount"))
+        .transpose()?;
+    let new_commitment =
+        commitment_from_hex(&parse_string(&t.get("newCommitment")?, "newCommitment")?)?;
+    let leaf_index = parse_u64(&t.get("leafIndex")?, "leafIndex")?;
 
     Ok(ObservedTransition {
         kind,

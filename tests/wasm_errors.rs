@@ -19,8 +19,8 @@ fn keys(account: u32) -> AccountKeys {
 }
 
 /// The thrown value as an `Error`, after checking its `name`.
-fn dart_error(err: JsValue) -> js_sys::Error {
-    let err: js_sys::Error = err.dyn_into().expect("errors are Error objects");
+fn dart_error(err: impl Into<JsValue>) -> js_sys::Error {
+    let err: js_sys::Error = err.into().dyn_into().expect("errors are Error objects");
     assert_eq!(String::from(err.name()), "DartWasmError");
     err
 }
@@ -46,11 +46,50 @@ fn error_has_name_code_and_message() {
     assert!(JsValue::from(err).is_instance_of::<js_sys::Error>());
 }
 
+/// A chain refusal crosses as a `TransactionRefused` `DartWasmError` with a `dispatchError`
+/// property naming the dispatch error, so a host tells "refused, discard the pending state" from
+/// "outcome unknown" (`Chain`) by `code`, never by message. No other error has the property.
+#[wasm_bindgen_test]
+fn refusals_carry_the_dispatch_error() {
+    let dispatch_error = |err: &js_sys::Error| {
+        js_sys::Reflect::get(err, &JsValue::from_str("dispatchError")).unwrap()
+    };
+    let err = dart_error(WasmError::refused(
+        "ConfidentialAssets.SettlementAlreadyExecuted",
+        "Failed to process sender revert transaction: refused by the chain",
+    ));
+    assert_eq!(code(&err), "TransactionRefused");
+    assert_eq!(
+        dispatch_error(&err).as_string().as_deref(),
+        Some("ConfidentialAssets.SettlementAlreadyExecuted")
+    );
+    assert_eq!(
+        String::from(err.message()),
+        "Failed to process sender revert transaction: refused by the chain"
+    );
+    // A context prefix keeps the code and the dispatch error.
+    let err = dart_error(WasmError::refused("Identity.Unauthorized", "m").with_context("ctx"));
+    assert_eq!(code(&err), "TransactionRefused");
+    assert_eq!(
+        dispatch_error(&err).as_string().as_deref(),
+        Some("Identity.Unauthorized")
+    );
+    assert_eq!(String::from(err.message()), "ctx: m");
+
+    for code in ErrorCode::ALL {
+        let err = dart_error(WasmError::new(code, "m"));
+        assert!(
+            !js_sys::Reflect::has(&err, &JsValue::from_str("dispatchError")).unwrap(),
+            "{code}"
+        );
+    }
+}
+
 #[wasm_bindgen_test]
 fn object_usable_after_thrown_error() {
     let keys = keys(0);
     let err = dart_error(
-        keys.register_account_asset_proof(
+        keys.account_asset_registration(
             JsValue::from(1),
             JsValue::from_str("zz").unchecked_into(),
             JsValue::UNDEFINED,
@@ -60,7 +99,7 @@ fn object_usable_after_thrown_error() {
     );
     assert_eq!(code(&err), "InvalidInput");
     assert!(keys
-        .register_account_asset_proof(
+        .account_asset_registration(
             JsValue::from(1),
             JsValue::from_str(VALID_DID).unchecked_into(),
             JsValue::UNDEFINED
@@ -168,7 +207,7 @@ fn decode_errors_are_decode_failed() {
 }
 
 /// The code and message of the error `result` holds.
-fn code_and_message<T>(result: Result<T, JsValue>) -> (String, String) {
+fn code_and_message<T, E: Into<JsValue>>(result: Result<T, E>) -> (String, String) {
     let err = dart_error(result.err().expect("must be rejected"));
     (code(&err), String::from(err.message()))
 }
@@ -176,17 +215,6 @@ fn code_and_message<T>(result: Result<T, JsValue>) -> (String, String) {
 /// Caller-supplied values that don't decode are `DecodeFailed`, the same as bytes.
 #[wasm_bindgen_test]
 fn caller_decode_failures_are_decode_failed() {
-    let not_keys = || JsValue::from_str("not keys");
-    let (c, m) = code_and_message(AccountPublicKeys::from_js(not_keys()));
-    assert_eq!(c, "DecodeFailed");
-    assert!(m.starts_with("Failed to deserialize AccountPublicKeys from JsValue: "));
-    let (c, m) = code_and_message(AccountPublicKey::from_js(not_keys()));
-    assert_eq!(c, "DecodeFailed");
-    assert!(m.starts_with("Failed to deserialize AccountPublicKey from JsValue: "));
-    let (c, m) = code_and_message(EncryptionPublicKey::from_js(not_keys()));
-    assert_eq!(c, "DecodeFailed");
-    assert!(m.starts_with("Failed to deserialize EncryptionPublicKey from JsValue: "));
-
     let (c, m) = code_and_message(SettlementLegEncrypted::from_bytes(&[1, 2, 3]));
     assert_eq!(c, "DecodeFailed");
     assert!(m.starts_with("Expected SCALE-encoded hex (compact length prefix + payload)"));
@@ -230,23 +258,24 @@ fn path_and_root_with_bad_root() -> AssetLeafPathAndRoot {
 #[wasm_bindgen_test]
 fn stored_data_that_does_not_decode_is_decode_failed() {
     let path = path_and_root_with_bad_root();
-    let (c, m) = code_and_message(path.get_root());
+    let (c, m) = code_and_message(path.root());
     assert_eq!(c, "DecodeFailed");
     assert!(m.starts_with("Failed to get asset tree root: "));
-    assert_eq!(path.get_block_number().unwrap(), 7);
+    assert_eq!(path.root_block(), 7);
 }
 
 #[wasm_bindgen_test]
 fn leaf_path_builder_setters_have_codes() {
     let bad = || Some(JsValue::from(js_sys::Uint8Array::from(&[1u8, 2, 3][..])));
 
-    let mut asset = AssetLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
-    let (c, m) = code_and_message(asset.set_leaf(0, bad()));
+    let mut asset =
+        AssetLeafPathBuilder::new(JsValue::from(0u64), JsValue::from(2), JsValue::from(1)).unwrap();
+    let (c, m) = code_and_message(asset.set_leaf(JsValue::from(0u64), bad()));
     assert_eq!(c, "DecodeFailed");
     assert!(m.starts_with("Failed to set leaf: "), "{}", m);
     let (c, _) = code_and_message(asset.set_node_at_index(JsValue::from(0), bad()));
     assert_eq!(c, "DecodeFailed");
-    let len = asset.get_node_locations().len();
+    let len = asset.node_locations().len();
     assert!(len > 0);
     let (c, m) = code_and_message(asset.set_node_at_index(JsValue::from(len), bad()));
     assert_eq!(c, "InvalidInput");
@@ -259,42 +288,70 @@ fn leaf_path_builder_setters_have_codes() {
         )
     );
 
-    let mut account = AccountLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
-    let (c, _) = code_and_message(account.set_leaf(0, bad()));
+    let mut account =
+        AccountLeafPathBuilder::new(JsValue::from(0u64), JsValue::from(2), JsValue::from(1))
+            .unwrap();
+    let (c, _) = code_and_message(account.set_leaf(JsValue::from(0u64), bad()));
     assert_eq!(c, "DecodeFailed");
     let (c, _) = code_and_message(account.set_node_at_index(JsValue::from(0), bad()));
     assert_eq!(c, "DecodeFailed");
-    let len = account.get_node_locations().len();
+    let len = account.node_locations().len();
     let (c, m) = code_and_message(account.set_node_at_index(JsValue::from(len + 5), bad()));
     assert_eq!(c, "InvalidInput");
     assert!(m.ends_with(&format!("(max {})", len - 1)), "{}", m);
 }
 
-/// Malformed hex is `InvalidInput`; well-formed bytes that aren't a valid key are `DecodeFailed`.
+/// A builder that can't build its path is `InvalidInput`, with DART's message after the call's
+/// own, and no prefix from an error type in between (an earlier build had `Dart error: `).
+#[wasm_bindgen_test]
+fn leaf_path_builder_build_failure_is_invalid_input() {
+    let dart = polymesh_dart::Error::LeafIndexNotFound(0).to_string();
+    let mut asset =
+        AssetLeafPathBuilder::new(JsValue::from(0u64), JsValue::from(1), JsValue::from(1)).unwrap();
+    let (c, m) = code_and_message(asset.build_leaf_path_with_root());
+    assert_eq!(c, "InvalidInput");
+    assert_eq!(
+        m,
+        format!("Failed to build asset leaf path and root: {dart}")
+    );
+    let mut account =
+        AccountLeafPathBuilder::new(JsValue::from(0u64), JsValue::from(1), JsValue::from(1))
+            .unwrap();
+    let (c, m) = code_and_message(account.build_leaf_path_with_root());
+    assert_eq!(c, "InvalidInput");
+    assert_eq!(
+        m,
+        format!("Failed to build account leaf path and root: {dart}")
+    );
+}
+
+/// Malformed hex is `InvalidInput`; well-formed bytes that aren't a valid key are `DecodeFailed`,
+/// or `TrailingBytes` for data after the key, as in the key's bytes form.
 #[wasm_bindgen_test]
 fn key_constructors_split_bad_hex_from_bad_keys() {
     let public = keys(0).public_keys();
     let acct = public.account_public_key().to_bytes();
     let enc = public.encryption_public_key().to_bytes();
 
-    // Bad syntax, and well-formed hex of the wrong length (too short, too long).
-    for (bad_syntax, wrong_length) in [
-        ("0xzz".to_string(), hex0x(&acct[..31])),
+    // Bad syntax, and well-formed hex too short (`DecodeFailed`) or too long (`TrailingBytes`).
+    for (bad_syntax, wrong_length, code) in [
+        ("0xzz".to_string(), hex0x(&acct[..31]), "DecodeFailed"),
         (
             "0x123".to_string(),
             hex0x(&[&acct[..], &[0u8][..]].concat()),
+            "TrailingBytes",
         ),
     ] {
         let (c, m) = code_and_message(AccountPublicKey::new(JsValue::from_str(&bad_syntax)));
         assert_eq!(c, "InvalidInput", "{}", bad_syntax);
         assert!(m.starts_with("Failed to decode account public key from hex string: "));
         let (c, m) = code_and_message(AccountPublicKey::new(JsValue::from_str(&wrong_length)));
-        assert_eq!(c, "DecodeFailed", "{}", wrong_length);
+        assert_eq!(c, code, "{}", wrong_length);
         assert!(m.starts_with("Failed to decode account public key from hex string: "));
     }
     let long = hex0x(&[&enc[..], &[0u8][..]].concat());
     let (c, m) = code_and_message(EncryptionPublicKey::new(JsValue::from_str(&long)));
-    assert_eq!(c, "DecodeFailed");
+    assert_eq!(c, "TrailingBytes");
     assert!(m.starts_with("Failed to decode encryption public key from hex string: "));
     let (c, _) = code_and_message(EncryptionPublicKey::new(JsValue::from_str("0xzz")));
     assert_eq!(c, "InvalidInput");
@@ -358,7 +415,9 @@ fn trailing_bytes_have_their_own_code() {
 
     for (result, message) in [
         (
-            AccountPublicKey::from_bytes(&acct).map(|_| ()),
+            AccountPublicKey::from_bytes(&acct)
+                .map(|_| ())
+                .map_err(JsValue::from),
             format!("Failed to decode account public key: {}", TRAILING),
         ),
         (
@@ -369,7 +428,9 @@ fn trailing_bytes_have_their_own_code() {
             ),
         ),
         (
-            EncryptionPublicKey::from_bytes(&enc).map(|_| ()),
+            EncryptionPublicKey::from_bytes(&enc)
+                .map(|_| ())
+                .map_err(JsValue::from),
             format!("Failed to decode encryption public key: {}", TRAILING),
         ),
         (
@@ -380,7 +441,9 @@ fn trailing_bytes_have_their_own_code() {
             ),
         ),
         (
-            AccountPublicKeys::from_bytes(&padded(public.to_bytes())).map(|_| ()),
+            AccountPublicKeys::from_bytes(&padded(public.to_bytes()))
+                .map(|_| ())
+                .map_err(JsValue::from),
             format!("Failed to decode public keys: {}", TRAILING),
         ),
         (
@@ -392,11 +455,15 @@ fn trailing_bytes_have_their_own_code() {
             ),
         ),
         (
-            AccountKeys::from_secret_key_hex(format!("{}00", keys.to_secret_key_hex())).map(|_| ()),
+            AccountKeys::from_secret_key_hex(format!("{}00", keys.to_secret_key_hex()))
+                .map(|_| ())
+                .map_err(JsValue::from),
             format!("Invalid secret key: {}", TRAILING),
         ),
         (
-            SettlementLegsEncrypted::from_bytes(&[0, 0]).map(|_| ()),
+            SettlementLegsEncrypted::from_bytes(&[0, 0])
+                .map(|_| ())
+                .map_err(JsValue::from),
             format!("Failed to decode encrypted legs: {}", TRAILING),
         ),
     ] {

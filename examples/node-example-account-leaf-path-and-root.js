@@ -28,7 +28,7 @@ async function main() {
     const leaf = 0n;
     console.log('Get the path to the account leaf: ', leaf);
     const accountLeafPathAndRoot = await accountCurveTree.getLeafPathAndRoot(leaf);
-    const blockNumber = accountLeafPathAndRoot.getBlockNumber();
+    const blockNumber = accountLeafPathAndRoot.rootBlock();
 
     // Test account leaf path builder
     // The chain grows the tree as it fills: read its height at the same block.
@@ -38,8 +38,8 @@ async function main() {
     console.log('   ✓ Created account leaf path builder: ', accountLeafPathBuilder);
 
     // Query the chain for the required leaves.
-    const minLeafIndex = accountLeafPathBuilder.getMinLeafIndex();
-    const maxLeafIndex = accountLeafPathBuilder.getMaxLeafIndex();
+    const minLeafIndex = accountLeafPathBuilder.minLeafIndex();
+    const maxLeafIndex = accountLeafPathBuilder.maxLeafIndex();
     console.log(`   Need leaves in range [${minLeafIndex}, ${maxLeafIndex})`); // the maximum is exclusive
     for (let index = minLeafIndex; index < maxLeafIndex; index++) {
         const leaf = await client.getAccountLeaf(index, blockNumber);
@@ -49,7 +49,7 @@ async function main() {
     }
 
     // Query the chain for the required inner nodes.
-    const nodeLocations = accountLeafPathBuilder.getNodeLocations();
+    const nodeLocations = accountLeafPathBuilder.nodeLocations();
     for (let i = 0; i < nodeLocations.length; i++) {
         const location = nodeLocations[i];
         console.log(`   node ${i} at location ${location}`);

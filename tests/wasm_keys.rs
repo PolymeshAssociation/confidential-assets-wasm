@@ -1,5 +1,5 @@
 //! Public key inputs: the forms `new AccountPublicKey(v)`, `new EncryptionPublicKey(v)`,
-//! `new AccountPublicKeys(v)` and their `fromJs` accept (an instance of the class, a hex string,
+//! `new AccountPublicKeys(v)` accept (an instance of the class, a hex string,
 //! a `Uint8Array` or `ArrayBuffer`, a Polkadot.js `Codec` with `toU8a()`, and for
 //! `AccountPublicKeys` an `{ accountPublicKey, encryptionPublicKey }` object), the on-curve check,
 //! and the eager `setRoot` decode.
@@ -21,7 +21,8 @@ fn public_keys() -> AccountPublicKeys {
 }
 
 /// The `code` property of a thrown `DartWasmError`.
-fn code(err: JsValue) -> String {
+fn code(err: impl Into<JsValue>) -> String {
+    let err = err.into();
     let err: js_sys::Error = err.dyn_into().expect("errors are Error objects");
     assert_eq!(String::from(err.name()), "DartWasmError");
     js_sys::Reflect::get(&err, &JsValue::from_str("code"))
@@ -31,7 +32,7 @@ fn code(err: JsValue) -> String {
 }
 
 /// The code of the error `result` holds.
-fn code_of<T>(result: Result<T, JsValue>) -> String {
+fn code_of<T, E: Into<JsValue>>(result: Result<T, E>) -> String {
     code(result.err().expect("must be rejected"))
 }
 
@@ -84,49 +85,65 @@ fn off_curve() -> Vec<u8> {
         .expect("an x with no point")
 }
 
-/// B4: `AccountPublicKey.fromJs(key.toJs())` is an `AccountPublicKey`, and each type's `fromJs`
-/// reads its own `toJs()`.
+/// A single key's `toHex()` and the `toJs()` object of `AccountPublicKeys` are inputs their
+/// constructors read back. A key has no `toJs()`, `toJson()` or `fromJs()`: `toHex()` gives the
+/// same `0x` hex, and the constructor reads every form `fromJs` did.
 #[wasm_bindgen_test]
-fn account_public_key_js_roundtrip() {
+fn public_key_output_forms_roundtrip() {
     let keys = public_keys();
     let account = keys.account_public_key();
-    let back: AccountPublicKey = AccountPublicKey::from_js(account.to_js().unwrap()).unwrap();
+    let back = AccountPublicKey::new(JsValue::from_str(&account.to_hex())).unwrap();
     assert_eq!(back.to_bytes(), account.to_bytes());
 
     let encryption = keys.encryption_public_key();
-    let back: EncryptionPublicKey =
-        EncryptionPublicKey::from_js(encryption.to_js().unwrap()).unwrap();
+    let back = EncryptionPublicKey::new(JsValue::from_str(&encryption.to_hex())).unwrap();
     assert_eq!(back.to_bytes(), encryption.to_bytes());
 
-    let back: AccountPublicKeys = AccountPublicKeys::from_js(keys.to_js().unwrap()).unwrap();
+    let back = AccountPublicKeys::new(keys.to_js().unwrap()).unwrap();
     assert_eq!(back.to_bytes(), keys.to_bytes());
+
+    for (key, class) in [
+        (JsValue::from(account), "AccountPublicKey"),
+        (JsValue::from(encryption), "EncryptionPublicKey"),
+    ] {
+        for method in ["toJs", "toJson"] {
+            assert!(
+                js_sys::Reflect::get(&key, &method.into())
+                    .unwrap()
+                    .is_undefined(),
+                "{class}.{method}"
+            );
+        }
+    }
+    for key in [
+        JsValue::from(keys.account_public_key()),
+        JsValue::from(keys.encryption_public_key()),
+        JsValue::from(public_keys()),
+    ] {
+        let class = js_sys::Reflect::get(&key, &"constructor".into()).unwrap();
+        assert!(js_sys::Reflect::get(&class, &"fromJs".into())
+            .unwrap()
+            .is_undefined());
+    }
 }
 
-/// Every `fromJs`, and the object form of `new AccountPublicKeys`, accept a `0X` prefix.
+/// Every key constructor, and the object form of `new AccountPublicKeys`, accept a `0X` prefix.
 #[wasm_bindgen_test]
-fn from_js_and_object_form_accept_upper_case_prefix() {
+fn constructors_and_object_form_accept_upper_case_prefix() {
     let keys = public_keys();
     let upper = |bytes: &[u8]| JsValue::from_str(&hex0x(bytes).replacen("0x", "0X", 1));
     let acct = keys.account_public_key().to_bytes();
     let enc = keys.encryption_public_key().to_bytes();
 
     assert_eq!(
-        AccountPublicKey::from_js(upper(&acct)).unwrap().to_bytes(),
+        AccountPublicKey::new(upper(&acct)).unwrap().to_bytes(),
         acct
     );
     assert_eq!(
-        EncryptionPublicKey::from_js(upper(&enc))
-            .unwrap()
-            .to_bytes(),
+        EncryptionPublicKey::new(upper(&enc)).unwrap().to_bytes(),
         enc
     );
     let object = keys_object(&upper(&acct), &upper(&enc));
-    assert_eq!(
-        AccountPublicKeys::from_js(object.clone())
-            .unwrap()
-            .to_bytes(),
-        keys.to_bytes()
-    );
     assert_eq!(
         AccountPublicKeys::new(object).unwrap().to_bytes(),
         keys.to_bytes()
@@ -150,8 +167,6 @@ fn account_public_key_accepts_instance() {
     let both = JsValue::from(public_keys());
     for _ in 0..2 {
         let parsed = AccountPublicKeys::new(both.clone()).unwrap();
-        assert_eq!(parsed.to_bytes(), keys.to_bytes());
-        let parsed = AccountPublicKeys::from_js(both.clone()).unwrap();
         assert_eq!(parsed.to_bytes(), keys.to_bytes());
     }
     // The class's own `toBytes` is used, not one the object defines.
@@ -261,10 +276,6 @@ fn public_key_constructors_reject_other_key_classes() {
 
     assert_eq!(code_of(AccountPublicKey::new(encryption())), "InvalidInput");
     assert_eq!(code_of(AccountPublicKey::new(both())), "InvalidInput");
-    assert_eq!(
-        code_of(AccountPublicKey::from_js(encryption())),
-        "DecodeFailed"
-    );
     assert_eq!(code_of(EncryptionPublicKey::new(account())), "InvalidInput");
     assert_eq!(code_of(EncryptionPublicKey::new(both())), "InvalidInput");
     // An object that is no other form is read as the object form, which lacks both fields.
@@ -307,8 +318,6 @@ fn public_key_constructors_reject_off_curve_points() {
         code_of(EncryptionPublicKey::from_bytes(&bad)),
         "DecodeFailed"
     );
-    assert_eq!(code_of(AccountPublicKey::from_js(hex())), "DecodeFailed");
-    assert_eq!(code_of(EncryptionPublicKey::from_js(hex())), "DecodeFailed");
 
     // `AccountPublicKeys` is the encryption key, then the account key.
     for both in [
@@ -322,11 +331,7 @@ fn public_key_constructors_reject_off_curve_points() {
         assert_eq!(code_of(AccountPublicKeys::new(u8a(&both))), "DecodeFailed");
     }
     let object = keys_object(&hex(), &JsValue::from_str(&hex0x(&enc)));
-    assert_eq!(
-        code_of(AccountPublicKeys::new(object.clone())),
-        "DecodeFailed"
-    );
-    assert_eq!(code_of(AccountPublicKeys::from_js(object)), "DecodeFailed");
+    assert_eq!(code_of(AccountPublicKeys::new(object)), "DecodeFailed");
 }
 
 /// A getter or method that throws, or a `toU8a()` that doesn't return a `Uint8Array`, is
@@ -379,12 +384,54 @@ fn account_public_keys_object_form_reads_each_field() {
         &JsValue::from(keys.encryption_public_key()),
         &JsValue::from(keys.account_public_key()),
     );
-    // A field that doesn't parse is `DecodeFailed`, as v0.1's serde errors were.
-    assert_eq!(code_of(AccountPublicKeys::new(swapped)), "DecodeFailed");
+    // A field that doesn't parse keeps the code it has when passed on its own, and the message
+    // names the field after v0.1's `from object` prefix.
+    let error = |object: JsValue| {
+        let err: js_sys::Error = AccountPublicKeys::new(object)
+            .err()
+            .unwrap()
+            .dyn_into()
+            .unwrap();
+        let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
+        (code.as_string().unwrap(), String::from(err.message()))
+    };
+    let (code, message) = error(swapped);
+    assert_eq!(code, "InvalidInput");
+    assert!(
+        message.starts_with(
+            "Failed to decode account public keys from object: encryptionPublicKey: Invalid \
+             EncryptionPublicKey input."
+        ),
+        "{message}"
+    );
     let bad_hex = keys_object(&JsValue::from_str("0xzz"), &u8a(&enc));
-    assert_eq!(code_of(AccountPublicKeys::new(bad_hex)), "DecodeFailed");
+    assert_eq!(error(bad_hex).0, "InvalidInput");
     let number = keys_object(&u8a(&acct), &JsValue::from(5));
-    assert_eq!(code_of(AccountPublicKeys::new(number)), "DecodeFailed");
+    assert_eq!(error(number).0, "InvalidInput");
+    let off = off_curve();
+    let (code, message) = error(keys_object(&u8a(&off), &u8a(&enc)));
+    assert_eq!(code, "DecodeFailed");
+    assert_eq!(
+        message,
+        "Failed to decode account public keys from object: accountPublicKey: Failed to decode \
+         account public key: not a valid Pallas point"
+    );
+    let (code, _) = error(keys_object(&u8a(&acct), &u8a(&[&enc[..], &[0]].concat())));
+    assert_eq!(code, "TrailingBytes");
+    // A field whose getter throws is named, not the class-wide `InvalidInput`.
+    let throwing = js(
+        "return { accountPublicKey: x, get encryptionPublicKey() { throw new Error('boom'); } };",
+        &u8a(&acct),
+    );
+    assert_eq!(
+        error(throwing),
+        (
+            "InvalidInput".to_string(),
+            "Failed to decode account public keys from object: encryptionPublicKey: could not be \
+             read"
+                .to_string()
+        )
+    );
 }
 
 /// A missing field of the object form is `DecodeFailed` with v0.1's `missing field` message.
@@ -474,23 +521,37 @@ fn public_keys_reject_the_identity() {
         );
     }
     assert_eq!(
-        message(AccountPublicKey::from_bytes(&zero).map(|_| ())),
+        message(
+            AccountPublicKey::from_bytes(&zero)
+                .map(|_| ())
+                .map_err(JsValue::from)
+        ),
         account
     );
     assert_eq!(
-        message(AccountPublicKey::from_hex(&hex0x(&zero)).map(|_| ())),
+        message(
+            AccountPublicKey::from_hex(&hex0x(&zero))
+                .map(|_| ())
+                .map_err(JsValue::from)
+        ),
         account
     );
     assert_eq!(
-        message(EncryptionPublicKey::from_bytes(&zero).map(|_| ())),
+        message(
+            EncryptionPublicKey::from_bytes(&zero)
+                .map(|_| ())
+                .map_err(JsValue::from)
+        ),
         encryption
     );
     assert_eq!(
-        message(EncryptionPublicKey::from_hex(&hex0x(&zero)).map(|_| ())),
+        message(
+            EncryptionPublicKey::from_hex(&hex0x(&zero))
+                .map(|_| ())
+                .map_err(JsValue::from)
+        ),
         encryption
     );
-    assert_eq!(code_of(AccountPublicKey::from_js(hex())), "DecodeFailed");
-    assert_eq!(code_of(EncryptionPublicKey::from_js(hex())), "DecodeFailed");
     for both in [
         [&zero[..], &acct[..]].concat(),
         [&enc[..], &zero[..]].concat(),
@@ -590,8 +651,9 @@ fn byte_arguments_ignore_a_lying_length() {
         include_str!("fixtures/codec/AssetLeafPathAndRoot.hex").trim(),
     )
     .unwrap();
-    let root = path.get_root().unwrap().to_bytes();
-    let mut builder = AssetLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
+    let root = path.root().unwrap().to_bytes();
+    let mut builder =
+        AssetLeafPathBuilder::new(JsValue::from(0u64), JsValue::from(2), JsValue::from(1)).unwrap();
     builder.set_root_js(lying(&root, 0)).unwrap();
     assert_eq!(
         code_of(builder.set_root_js(lying(&[1, 2, 3], 1_000_000_000))),
@@ -601,12 +663,14 @@ fn byte_arguments_ignore_a_lying_length() {
         code_of(builder.set_root_js(JsValue::from(3))),
         "InvalidInput"
     );
-    let mut builder = AccountLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
+    let mut builder =
+        AccountLeafPathBuilder::new(JsValue::from(0u64), JsValue::from(2), JsValue::from(1))
+            .unwrap();
     assert_eq!(
         code_of(builder.set_root_js(lying(&[1, 2, 3], 0))),
         "DecodeFailed"
     );
-    assert!(!builder.get_node_locations().is_empty());
+    assert!(!builder.node_locations().is_empty());
 }
 
 /// `setRoot` decodes the root when it is called: trailing bytes are `TrailingBytes`, bytes that
@@ -617,18 +681,21 @@ fn set_root_decodes_eagerly() {
         include_str!("fixtures/codec/AssetLeafPathAndRoot.hex").trim(),
     )
     .unwrap();
-    let root = path.get_root().unwrap().to_bytes();
-    let mut builder = AssetLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
+    let root = path.root().unwrap().to_bytes();
+    let mut builder =
+        AssetLeafPathBuilder::new(JsValue::from(0u64), JsValue::from(2), JsValue::from(1)).unwrap();
     let mut padded = root.clone();
     padded.push(0);
     assert_eq!(code_of(builder.set_root(&padded)), "TrailingBytes");
     assert_eq!(code_of(builder.set_root(&[1, 2, 3])), "DecodeFailed");
     assert!(builder.set_root(&root).is_ok());
-    assert!(!builder.get_node_locations().is_empty());
+    assert!(!builder.node_locations().is_empty());
 
-    let mut builder = AccountLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
+    let mut builder =
+        AccountLeafPathBuilder::new(JsValue::from(0u64), JsValue::from(2), JsValue::from(1))
+            .unwrap();
     assert_eq!(code_of(builder.set_root(&[1, 2, 3])), "DecodeFailed");
-    assert!(!builder.get_node_locations().is_empty());
+    assert!(!builder.node_locations().is_empty());
 }
 
 /// `setRoot` takes `BytesLike`, as `setLeaf` and `setNodeAtIndex` do: a `Uint8Array` or a hex
@@ -639,9 +706,10 @@ fn set_root_accepts_bytes_like() {
         include_str!("fixtures/codec/AssetLeafPathAndRoot.hex").trim(),
     )
     .unwrap();
-    let root = path.get_root().unwrap().to_bytes();
+    let root = path.root().unwrap().to_bytes();
     let digits = hex::encode(&root);
-    let mut asset = AssetLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
+    let mut asset =
+        AssetLeafPathBuilder::new(JsValue::from(0u64), JsValue::from(2), JsValue::from(1)).unwrap();
     for hex in [
         format!("0x{}", digits),
         format!("0X{}", digits.to_uppercase()),
@@ -654,7 +722,9 @@ fn set_root_accepts_bytes_like() {
         code_of(asset.set_root_js(JsValue::from_str(&format!("0x{}00", digits)))),
         "TrailingBytes"
     );
-    let mut account = AccountLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
+    let mut account =
+        AccountLeafPathBuilder::new(JsValue::from(0u64), JsValue::from(2), JsValue::from(1))
+            .unwrap();
     assert_eq!(
         code_of(account.set_root_js(JsValue::from_str("0x010203"))),
         "DecodeFailed"
@@ -669,25 +739,35 @@ fn set_root_accepts_bytes_like() {
     ] {
         assert_eq!(code_of(builder_result), "InvalidInput");
     }
-    assert!(!asset.get_node_locations().is_empty());
+    assert!(!asset.node_locations().is_empty());
 }
 
-/// Asset keys given as a number array must hold bytes: integers from 0 to 255.
+/// `AssetKeysLike` takes the bytes forms every key type takes: a hex string, a `Uint8Array`, an
+/// `ArrayBuffer` and a Polkadot.js `Codec`. A number array isn't bytes anywhere, so it is
+/// `InvalidInput`, as for the key classes.
 #[wasm_bindgen_test]
-fn asset_keys_number_array_holds_bytes() {
+fn asset_keys_take_the_key_byte_forms() {
     // The empty `AssetKeys`: two compact zeros.
-    let ok = js("return [0, 0];", &JsValue::NULL);
-    assert!(AssetState::new(JsValue::from(1), ok, None).is_ok());
-    for body in [
-        "return ['x', 0];",
-        "return [256, 0];",
-        "return [-1, 0];",
-        "return [0.5, 0];",
-        "return [0, null];",
-        "return [0, true];",
-        "return [0, '0'];",
-        "const a = [0, 0]; delete a[1]; return a;",
+    let empty = [0u8, 0];
+    let codec = js(
+        "return { toU8a: () => new Uint8Array([0, 0]) };",
+        &JsValue::NULL,
+    );
+    for keys in [
+        JsValue::from_str("0x0000"),
+        JsValue::from_str("0X0000"),
+        u8a(&empty),
+        array_buffer(&empty),
+        codec,
     ] {
+        assert_eq!(
+            AssetState::new(JsValue::from(1), keys, None)
+                .unwrap()
+                .mediator_count(),
+            0
+        );
+    }
+    for body in ["return [0, 0];", "return [];", "return 0;", "return true;"] {
         let keys = js(body, &JsValue::NULL);
         assert_eq!(
             code_of(AssetState::new(JsValue::from(1), keys, None)),
@@ -695,11 +775,56 @@ fn asset_keys_number_array_holds_bytes() {
             "{body}"
         );
     }
+    // Bytes that aren't one `AssetKeys` are `DecodeFailed`, or `TrailingBytes` for data after it,
+    // naming the form.
+    let message = |keys: JsValue| {
+        let err: js_sys::Error = AssetState::new(JsValue::from(1), keys, None)
+            .expect_err("must be rejected")
+            .dyn_into()
+            .unwrap();
+        let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
+        (code.as_string().unwrap(), String::from(err.message()))
+    };
+    let (code, text) = message(u8a(&[]));
+    assert_eq!(code, "DecodeFailed");
+    assert!(
+        text.starts_with("Failed to decode asset keys from Uint8Array: "),
+        "{text}"
+    );
+    let (code, text) = message(JsValue::from_str("0x000000"));
+    assert_eq!(code, "TrailingBytes");
+    assert!(
+        text.starts_with("Failed to decode asset keys from hex string: "),
+        "{text}"
+    );
+    let (code, _) = message(JsValue::from_str("0xzz"));
+    assert_eq!(code, "InvalidInput");
+}
+
+/// The object form's keys may be in any form their key class takes, not only hex: a key object
+/// (not consumed), bytes or a `Codec`.
+#[wasm_bindgen_test]
+fn asset_keys_object_takes_any_key_form() {
+    let keys = public_keys();
+    let enc = keys.encryption_public_key();
+    let acct = keys.account_public_key();
+    let object = js_sys::Object::new();
+    let enc_object: JsValue = enc.into();
+    let encs = js_sys::Array::of2(&enc_object, &u8a(&enc.to_bytes()));
+    let mediators = js_sys::Array::of1(&array_buffer(&acct.to_bytes()));
+    js_sys::Reflect::set(&object, &"encKeys".into(), &encs).unwrap();
+    js_sys::Reflect::set(&object, &"mediators".into(), &mediators).unwrap();
+    let state = AssetState::new(JsValue::from(1), object.into(), None).unwrap();
+    // The two encryption keys are the same key: a set holds it once.
+    assert_eq!(state.encryption_key_count(), 1);
+    assert_eq!(state.mediator_count(), 1);
+    // The key object is still usable.
+    assert!(EncryptionPublicKey::new(enc_object).is_ok());
 }
 
 /// Every way of making an `AssetState` checks its keys as the key classes do: an identity or
 /// off-curve key in `enc_keys` or `mediators` is `DecodeFailed`, from the object form, the bytes
-/// form and `AssetState.fromBytes`.
+/// forms and `AssetState.fromBytes`.
 #[wasm_bindgen_test]
 fn asset_state_keys_reject_identity_and_off_curve() {
     let keys = public_keys();
@@ -753,27 +878,41 @@ fn asset_state_keys_reject_identity_and_off_curve() {
             ("enc_keys", vec![&bad[..]], vec![&acct[..]]),
             ("mediators", vec![&enc[..]], vec![&bad[..]]),
         ] {
+            // The object form parses each key with its class's parser, which names the key.
+            let key = if field == "enc_keys" {
+                "encryption public key"
+            } else {
+                "account public key"
+            };
             assert_eq!(
                 message(AssetState::new(
                     JsValue::from(1),
                     object(&enc_keys, &mediators),
                     None
                 )),
-                expected("asset keys from object", field, text),
+                expected(
+                    "asset keys from object",
+                    &format!("{}[0]", field),
+                    &format!("Failed to decode {}: {}", key, text)
+                ),
             );
             let bytes = encoded(&enc_keys, &mediators);
-            for input in [u8a(&bytes), array_buffer(&bytes)] {
+            for input in [
+                u8a(&bytes),
+                array_buffer(&bytes),
+                JsValue::from_str(&hex0x(&bytes)),
+            ] {
                 assert_eq!(
                     message(AssetState::new(JsValue::from(1), input, None)),
-                    expected("asset keys from bytes", field, text),
+                    expected("asset keys", field, text),
                 );
             }
             assert_eq!(
-                message(AssetState::from_bytes(&state(bytes.clone()))),
+                message(AssetState::from_bytes(&state(bytes.clone())).map_err(JsValue::from)),
                 expected("asset state", field, text),
             );
             assert_eq!(
-                message(AssetState::from_hex(&hex0x(&state(bytes)))),
+                message(AssetState::from_hex(&hex0x(&state(bytes))).map_err(JsValue::from)),
                 expected("asset state", field, text),
             );
         }
@@ -791,55 +930,75 @@ fn asset_state_keys_reject_identity_and_off_curve() {
     assert!(AssetState::from_bytes(&state(bytes)).is_ok());
 }
 
-/// The hex form of a single key with data after it keeps v0.1's error: `DecodeFailed`
-/// `… from hex string: Hex decode error`, not `TrailingBytes` (DART's `from_str` reads it).
+/// A key's hex goes through the same decode as its bytes, so every key type gives the same codes
+/// in every form: data after the value is `TrailingBytes`, bytes too short `DecodeFailed`, and
+/// malformed hex `InvalidInput`, each `Failed to decode {key} from hex string: …`. A `0X` prefix
+/// and upper-case digits are hex too.
 #[wasm_bindgen_test]
-fn single_key_hex_with_trailing_data_keeps_v01_error() {
+fn key_hex_decodes_like_key_bytes() {
+    const TRAILING: &str = "Input buffer has still data left after decoding!";
     let keys = public_keys();
     let message = |result: Result<(), JsValue>| {
         let err: js_sys::Error = result.expect_err("must be rejected").dyn_into().unwrap();
         let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
         (code.as_string().unwrap(), String::from(err.message()))
     };
-    let padded = |hex: String| JsValue::from_str(&format!("{}00", hex));
-    assert_eq!(
-        message(AccountPublicKey::new(padded(keys.account_public_key().to_hex())).map(|_| ())),
+    type Parse = fn(JsValue) -> Result<(), JsValue>;
+    let cases: [(&str, String, Parse); 4] = [
         (
-            "DecodeFailed".to_string(),
-            "Failed to decode account public key from hex string: Hex decode error".to_string()
-        )
-    );
-    assert_eq!(
-        message(
-            EncryptionPublicKey::new(padded(keys.encryption_public_key().to_hex())).map(|_| ())
+            "account public key",
+            keys.account_public_key().to_hex(),
+            |v| AccountPublicKey::new(v).map(drop),
         ),
         (
-            "DecodeFailed".to_string(),
-            "Failed to decode encryption public key from hex string: Hex decode error".to_string()
-        )
-    );
-    assert_eq!(
-        code_of(AccountPublicKeys::new(padded(keys.to_hex()))),
-        "TrailingBytes"
-    );
+            "encryption public key",
+            keys.encryption_public_key().to_hex(),
+            |v| EncryptionPublicKey::new(v).map(drop),
+        ),
+        ("account public keys", keys.to_hex(), |v| {
+            AccountPublicKeys::new(v).map(drop)
+        }),
+        ("asset keys", "0x0000".to_string(), |v| {
+            AssetState::new(JsValue::from(1), v, None).map(drop)
+        }),
+    ];
+    for (label, hex, parse) in cases {
+        let upper = format!("0X{}", hex[2..].to_uppercase());
+        assert!(parse(JsValue::from_str(&upper)).is_ok(), "{label}: {upper}");
+        assert_eq!(
+            message(parse(JsValue::from_str(&format!("{hex}00")))),
+            (
+                "TrailingBytes".to_string(),
+                format!("Failed to decode {label} from hex string: {TRAILING}")
+            ),
+            "{label}"
+        );
+        let (code, text) = message(parse(JsValue::from_str(&hex[..hex.len() - 2])));
+        assert_eq!(code, "DecodeFailed", "{label}: {text}");
+        assert!(
+            text.starts_with(&format!("Failed to decode {label} from hex string: ")),
+            "{text}"
+        );
+        assert_eq!(
+            message(parse(JsValue::from_str("0xzz"))),
+            (
+                "InvalidInput".to_string(),
+                format!(
+                    "Failed to decode {label} from hex string: Invalid character 'z' at position 0"
+                )
+            ),
+            "{label}"
+        );
+    }
 }
 
-/// Each public key type's `toJson()` is JSON of its `0x` hex: a string for one key, and for
-/// `AccountPublicKeys` an object of both, as `toJs()` gives them.
+/// `AccountPublicKeys.toJson()` is JSON of both keys' `0x` hex, as `toJs()` gives them.
 #[wasm_bindgen_test]
 fn public_keys_to_json() {
     let keys = public_keys();
     let account = keys.account_public_key();
     let encryption = keys.encryption_public_key();
     let parse = |json: String| -> serde_json::Value { serde_json::from_str(&json).unwrap() };
-    assert_eq!(
-        parse(account.to_json().unwrap()),
-        serde_json::json!(account.to_hex())
-    );
-    assert_eq!(
-        parse(encryption.to_json().unwrap()),
-        serde_json::json!(encryption.to_hex())
-    );
     let both = parse(keys.to_json().unwrap());
     assert_eq!(
         both,
@@ -848,9 +1007,9 @@ fn public_keys_to_json() {
             "encryptionPublicKey": encryption.to_hex(),
         })
     );
-    let from_js = js_sys::JSON::stringify(&keys.to_js().unwrap())
+    let to_js = js_sys::JSON::stringify(&keys.to_js().unwrap())
         .unwrap()
         .as_string()
         .unwrap();
-    assert_eq!(parse(from_js), both);
+    assert_eq!(parse(to_js), both);
 }

@@ -69,9 +69,9 @@ function check(name, f) {
 check('a &self method that throws leaves the object usable', () => {
     const keys = dart.MasterSeed.fromMnemonic(MNEMONIC).deriveAccountKeys(0);
     // The DID is parsed after the call has borrowed `keys`.
-    throwsDart(() => keys.registerAccountAssetProof(1, 32), 'InvalidInput');
-    throwsDart(() => keys.registerAccountAssetProof(1, '0x1234'), 'InvalidInput');
-    throwsDart(() => keys.registerAccountAssetProof(1, DID, 65536), 'InvalidInput');
+    throwsDart(() => keys.accountAssetRegistration(1, 32), 'InvalidInput');
+    throwsDart(() => keys.accountAssetRegistration(1, '0x1234'), 'InvalidInput');
+    throwsDart(() => keys.accountAssetRegistration(1, DID, 65536), 'InvalidInput');
     throwsDart(() => keys.deriveAccountAssetState(1, DID, -1), 'InvalidInput');
     assert.equal(keys.deriveAccountAssetState(1, DID).leafIndex(), undefined);
     const derived = keys.deriveAccountAssetState(1, DID);
@@ -83,20 +83,20 @@ check('a &self method that throws leaves the object usable', () => {
     throwsDart(() => dart.nullifierPrefix('0x1234'), 'DecodeFailed');
     throwsDart(() => dart.nullifierPrefix(42), 'InvalidInput');
     assert.equal(dart.nullifierPrefix(upcoming[0]), parseInt(upcoming[0].slice(2, 6), 16));
-    const registration = keys.registerAccountAssetProof(1, DID);
-    const state = registration.getAccountAssetState();
+    const registration = keys.accountAssetRegistration(1, DID);
+    const state = registration.accountAssetState();
     assert.equal(typeof state.balance(), 'bigint');
     assert.equal(state.balance(), 0n);
 });
 
 check('a &mut self method that throws leaves the object usable', () => {
     const builder = new dart.AssetLeafPathBuilder(0n, 2, 1);
-    const locations = builder.getNodeLocations().length;
+    const locations = builder.nodeLocations().length;
     // `setLeaf` borrows the builder mutably, then fails to decode the leaf.
     throwsDart(() => builder.setLeaf(0n, new Uint8Array([1, 2, 3])), 'DecodeFailed');
     throwsDart(() => builder.setNodeAtIndex(locations, new Uint8Array([1])), 'InvalidInput');
     // Still usable: the mutable borrow was released.
-    assert.equal(builder.getNodeLocations().length, locations);
+    assert.equal(builder.nodeLocations().length, locations);
     builder.setLeaf(0n, undefined);
     throwsDart(() => builder.setLeaf(0n, new Uint8Array([1, 2, 3])), 'DecodeFailed');
     builder.free();
@@ -116,7 +116,7 @@ check('a &mut self method that throws leaves the object usable', () => {
 
 check('an argument whose getter throws leaves the builder usable', () => {
     const builder = new dart.AssetLeafPathBuilder(0n, 2, 1);
-    const locations = builder.getNodeLocations().length;
+    const locations = builder.nodeLocations().length;
     const throwingLength = { get length() { throw new Error('length getter'); } };
     throwsDart(() => builder.setLeaf(0n, throwingLength), 'InvalidInput');
     throwsDart(() => builder.setNodeAtIndex(0, throwingLength), 'InvalidInput');
@@ -133,7 +133,7 @@ check('an argument whose getter throws leaves the builder usable', () => {
     // `setRoot` decodes eagerly.
     throwsDart(() => builder.setRoot(new Uint8Array([1, 2, 3])), 'DecodeFailed');
     // Still usable: the mutable borrow was released.
-    assert.equal(builder.getNodeLocations().length, locations);
+    assert.equal(builder.nodeLocations().length, locations);
     builder.setLeaf(0n, undefined);
     builder.setNodeAtIndex(0, null);
     builder.free();
@@ -167,7 +167,7 @@ check('a key argument whose getter throws leaves the key usable', () => {
 });
 
 check('a revoked Proxy as affirmationKey leaves the legs usable and freeable', () => {
-    const legs = dart.SettlementProof.fromHex(fixture('SettlementProof')).getEncryptedLegs();
+    const legs = dart.SettlementProof.fromHex(fixture('SettlementProof')).encryptedLegs();
     const enc = dart.MasterSeed.fromMnemonic(MNEMONIC).deriveAccountKeys(0).encryptionKeyPair();
     const thrown = throwsDart(() => legs.tryDecryptAsMediatorOrAuditor(enc, { affirmationKey: revokedProxy() }), 'InvalidInput');
     assert.match(thrown.message, /^Invalid affirmationKey: /);
@@ -191,7 +191,7 @@ check('a Uint8Array with a lying length is copied by its contents, not its lengt
     const seed = dart.MasterSeed.fromBytes(lyingLength(new Uint8Array(1_200_000).fill(7), 0));
     seed.deriveAccountKeys(0);
 
-    const root = dart.AssetLeafPathAndRoot.fromHex(fixture('AssetLeafPathAndRoot')).getRoot().toBytes();
+    const root = dart.AssetLeafPathAndRoot.fromHex(fixture('AssetLeafPathAndRoot')).root().toBytes();
     for (const Builder of [dart.AssetLeafPathBuilder, dart.AccountLeafPathBuilder]) {
         const builder = new Builder(0n, 2, 1);
         throwsDart(() => builder.setRoot(lyingLength(new Uint8Array(1_200_000), 0)), 'TrailingBytes');
@@ -201,7 +201,7 @@ check('a Uint8Array with a lying length is copied by its contents, not its lengt
             builder.setRoot(Buffer.from(root).toString('hex'));
             throwsDart(() => builder.setRoot([1, 2, 3]), 'InvalidInput');
         }
-        assert.ok(builder.getNodeLocations().length > 0);
+        assert.ok(builder.nodeLocations().length > 0);
         builder.free();
     }
     // The instance is intact: later calls still work.
@@ -225,16 +225,13 @@ check('an ArrayBuffer argument is left unchanged', () => {
         assert.deepEqual(new Uint8Array(buffer), bytes, what);
     };
     unchanged(acct, 'new AccountPublicKey', (b) => new dart.AccountPublicKey(b));
-    unchanged(acct, 'AccountPublicKey.fromJs', (b) => dart.AccountPublicKey.fromJs(b));
     unchanged(enc, 'new EncryptionPublicKey', (b) => new dart.EncryptionPublicKey(b));
-    unchanged(enc, 'EncryptionPublicKey.fromJs', (b) => dart.EncryptionPublicKey.fromJs(b));
     unchanged(both, 'new AccountPublicKeys', (b) => new dart.AccountPublicKeys(b));
-    unchanged(both, 'AccountPublicKeys.fromJs', (b) => dart.AccountPublicKeys.fromJs(b));
     unchanged(acct, 'object form accountPublicKey', (b) =>
         new dart.AccountPublicKeys({ accountPublicKey: b, encryptionPublicKey: enc }));
     unchanged(enc, 'object form encryptionPublicKey', (b) =>
         new dart.AccountPublicKeys({ accountPublicKey: acct, encryptionPublicKey: b }));
-    const legs = dart.SettlementProof.fromHex(fixture('SettlementProof')).getEncryptedLegs();
+    const legs = dart.SettlementProof.fromHex(fixture('SettlementProof')).encryptedLegs();
     const pair = keys.encryptionKeyPair();
     unchanged(acct, 'SettlementLegsEncrypted affirmationKey', (b) =>
         legs.tryDecryptAsMediatorOrAuditor(pair, { affirmationKey: b }));
@@ -290,7 +287,7 @@ check('AccountKeys.clear() consumes the keys', () => {
 
 check('EncryptionKeyPair.clear() consumes the key pair', () => {
     const keys = dart.MasterSeed.fromMnemonic(MNEMONIC).deriveAccountKeys(0);
-    const legs = dart.SettlementProof.fromHex(fixture('SettlementProof')).getEncryptedLegs();
+    const legs = dart.SettlementProof.fromHex(fixture('SettlementProof')).encryptedLegs();
     const pair = keys.encryptionKeyPair();
     // `legCount()` counts the settlement's legs, decrypted or not: the call works.
     assert.equal(legs.tryDecryptAsMediatorOrAuditor(pair).legCount(), 1);
@@ -316,7 +313,7 @@ check('LegBuilder.toJSON() and toString()', () => {
 
 check('SettlementLeg.toJSON() and toString()', () => {
     const keys = dart.MasterSeed.fromMnemonic(MNEMONIC).deriveAccountKeys(0);
-    const legs = dart.SettlementProof.fromHex(fixture('SettlementProof')).getEncryptedLegs();
+    const legs = dart.SettlementProof.fromHex(fixture('SettlementProof')).encryptedLegs();
     const leg = legs.tryDecrypt(keys).getLeg(0);
     const json = leg.toJSON();
     assert.deepEqual(Object.keys(json).sort(), [

@@ -5,15 +5,15 @@
 //! stops saying `any`. `AccountPublicKeyLike`, `EncryptionPublicKeyLike`,
 //! `AccountPublicKeysLike` and `AssetKeysLike` are only declared here: the key parameters are
 //! `JsValue`s given those types with `unchecked_param_type`, and parsed with
-//! `crate::convert::parse_account_public_key` and its siblings (`AssetKeysLike` by `new
-//! AssetState`, in `crate::asset`). The three key classes are branded here with a type-only property, so the
+//! `crate::convert::parse_account_public_key` and its siblings (`AssetKeysLike` with
+//! `crate::convert::parse_asset_keys`). The three key classes are branded here with a type-only property, so the
 //! `.d.ts` doesn't accept one key class where another is expected; the runtime is unchanged.
 
 use wasm_bindgen::prelude::*;
 
-/// The declarations, kept as a separate constant so the native tests can read them. rustc sees no
-/// use of it outside the tests: the `typescript_custom_section` below reads it in the macro output.
-#[allow(dead_code)]
+/// The declarations. The `DartErrorCode` and `TransitionKind` unions are generated with their
+/// enums (`string_enum!`).
+#[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &str = r#"
 /** A balance: a `bigint`, a non-negative safe-integer `number`, or a decimal or `0x` hex string. */
 export type BalanceLike = bigint | number | string;
@@ -31,8 +31,8 @@ export type AccountPublicKeyLike = AccountPublicKey | BytesLike | ArrayBuffer | 
 export type EncryptionPublicKeyLike = EncryptionPublicKey | BytesLike | ArrayBuffer | ToU8a;
 /** An account's two public keys: an `AccountPublicKeys`, their 64-byte SCALE encoding (`BytesLike` or an `ArrayBuffer`), a `Codec` of it, or the `toJs()` object. */
 export type AccountPublicKeysLike = AccountPublicKeys | BytesLike | ArrayBuffer | ToU8a | { accountPublicKey: AccountPublicKeyLike; encryptionPublicKey: EncryptionPublicKeyLike };
-/** An asset's keys, as `new AssetState` takes them: the SCALE encoding of the chain's `confidentialAssets.keys(assetId)` value (`BytesLike`, an `ArrayBuffer`, or a number array of bytes from 0 to 255), or an object of hex-string keys (`0x`, `0X` or no prefix): `encKeys` (or the chain's name, `enc_keys`), the auditor and mediator encryption public keys, and `mediators`, the mediator account public keys. */
-export type AssetKeysLike = BytesLike | ArrayBuffer | readonly number[] | { encKeys: readonly string[]; mediators: readonly string[] } | { enc_keys: readonly string[]; mediators: readonly string[] };
+/** An asset's keys, as `new AssetState` takes them: the SCALE encoding of the chain's `confidentialAssets.keys(assetId)` value (`BytesLike`, an `ArrayBuffer`, or a `Codec` such as the `Keys` value itself), or an object of keys: `encKeys` (or the chain's name, `enc_keys`), the auditor and mediator encryption public keys, and `mediators`, the mediator account public keys, each in any form its key class takes. */
+export type AssetKeysLike = BytesLike | ArrayBuffer | ToU8a | { encKeys: readonly EncryptionPublicKeyLike[]; mediators: readonly AccountPublicKeyLike[] } | { enc_keys: readonly EncryptionPublicKeyLike[]; mediators: readonly AccountPublicKeyLike[] };
 /** A type-only brand: without it the key classes are structurally alike, so TypeScript would accept one for another (an `AccountPublicKeys` or an `EncryptionPublicKey` as an `AccountPublicKeyLike`), which throws `InvalidInput` at runtime. The symbol isn't exported and the property doesn't exist at runtime. */
 declare const keyClass: unique symbol;
 export interface AccountPublicKey { readonly [keyClass]: 'AccountPublicKey'; }
@@ -40,21 +40,33 @@ export interface EncryptionPublicKey { readonly [keyClass]: 'EncryptionPublicKey
 export interface AccountPublicKeys { readonly [keyClass]: 'AccountPublicKeys'; }
 /** Keeps `keyClass` private: a `.d.ts` module with an `export {}` exports only what is marked `export`. */
 export {};
-/** The stable `code` of a `DartWasmError`. */
-export type DartErrorCode = 'InvalidInput' | 'DecodeFailed' | 'TrailingBytes' | 'UnsupportedStateVersion' | 'DecryptFailed' | 'AssetMismatch' | 'AmountMismatch' | 'NotMediator' | 'NoPendingState' | 'CommitmentMismatch' | 'ProofFailed' | 'UnknownTransitionKind' | 'Chain' | 'InvalidPassword' | 'UnsupportedFormat' | 'KeyMismatch' | 'Internal';
-/** Every error raised by the library's own code: an `Error` with `name` `"DartWasmError"` and a `code`. Errors raised by the wasm-bindgen glue are plain `Error`s or `TypeError`s without a `code`: argument-type and object-lifetime errors (a `number` for a `bigint` parameter, an object of the wrong class, an object used after `free()` or `clear()`, or reentrant use of an object), and the generated `toString()` of `LegBuilder` and `SettlementLeg`, which cannot serialize their `bigint` amount. Treat them as programming errors. */
+/** Every error raised by the library's own code: an `Error` with `name` `"DartWasmError"` and a `code`. Errors raised by the wasm-bindgen glue are plain `Error`s or `TypeError`s without a `code`: argument-type and object-lifetime errors (an object of the wrong class, an object used after `free()` or `clear()`, or reentrant use of an object), and the generated `toString()` of `LegBuilder` and `SettlementLeg`, which cannot serialize their `bigint` amount. Treat them as programming errors. */
 export interface DartWasmError extends Error {
     name: 'DartWasmError';
     code: DartErrorCode;
+    /** Set on a `TransactionRefused` only: the chain's name for its dispatch error, `<Pallet>.<Error>` for a pallet's error (such as `'ConfidentialAssets.SettlementAlreadyExecuted'`), or a `DispatchError` variant such as `'BadOrigin'`. */
+    dispatchError?: string;
 }
-/** The kind of an observed account state update, as the indexer's `ConfidentialAccountStateUpdateKind` names it (case-sensitive). `AccountAssetRegistration` isn't one: use `AccountKeys.deriveAccountAssetState`. */
-export type TransitionKind = 'AssetMinting' | 'SenderAffirmation' | 'ReceiverAffirmation' | 'SenderUpdateCounter' | 'ReceiverClaim' | 'SenderRevertAffirmation' | 'ReceiverRevertAffirmation' | 'InstantSenderAffirmation' | 'InstantReceiverAffirmation';
-/** A settlement leg, as an account state proof's `legRef()` returns it. */
+/** A settlement leg, as a leg proof's `legRef()` returns it (an account state proof or a `MediatorAffirmationProof`). */
 export interface LegRef {
     /** The settlement reference: hex of its 32 bytes, `0x`-prefixed and lowercase. */
     settlementRef: string;
     /** The leg's index in the settlement. */
     legId: number;
+}
+/** A settlement leg, as the leg proof builders take it: a `LegRef` as a proof's `legRef()` returns it, or the same object with `settlementRef` as any `BytesLike`. It must be a plain object; other properties are ignored. */
+export interface LegRefLike {
+    /** The 32-byte settlement reference, as a `Uint8Array` or a hex string with an optional `0x`/`0X` prefix. */
+    settlementRef: BytesLike;
+    /** The leg's index in the settlement, an integer from 0 to 255. */
+    legId: number;
+}
+/** What a leg proof builder checks the decrypted leg against. It must be a plain object; other properties are ignored. */
+export interface LegCheck {
+    /** The leg's asset, an integer from 0 to 2^32 - 1: a leg of another asset throws `AssetMismatch`. */
+    assetId: number;
+    /** The leg's amount: a leg with another amount throws `AmountMismatch`. `null`, `undefined` or absent skips the check. */
+    amount?: BalanceLike | null;
 }
 /** The options of `tryDecryptAsMediatorOrAuditor`, on `SettlementLegEncrypted` and `SettlementLegsEncrypted`. It must be a plain object. `null` and `undefined`, for the object or any field, mean the option is absent; other properties are ignored. */
 export interface DecryptOptions {
@@ -65,7 +77,7 @@ export interface DecryptOptions {
     /** The largest amount to accept. It bounds the amount search, whose time grows with it: pass the asset's total supply. A leg the key decrypts with a larger amount throws `AmountMismatch`. On `SettlementLegsEncrypted` it applies to every leg, whatever its asset: for legs of several assets pass the largest total supply among them, or leave it out. */
     maxAmount?: BalanceLike | null;
 }
-/** One account state update observed on chain, for `AccountAssetState.applyObservedTransition`. */
+/** One account state update observed on chain, for `AccountAssetState.applyObservedTransition`. It must be a plain object; other properties are ignored. */
 export interface ObservedTransition {
     /** The update's kind. */
     kind: TransitionKind;
@@ -77,9 +89,6 @@ export interface ObservedTransition {
     leafIndex: bigint;
 }
 "#;
-
-#[wasm_bindgen(typescript_custom_section)]
-const TS_SECTION: &str = TS_TYPES;
 
 #[wasm_bindgen]
 extern "C" {
@@ -99,57 +108,4 @@ extern "C" {
     /// A `BytesLike` 32-byte identity, parsed with `crate::convert::parse_did`.
     #[wasm_bindgen(typescript_type = "DidLike")]
     pub type DidLike;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ErrorCode;
-
-    /// The string literals of the `DartErrorCode` union.
-    fn ts_error_codes() -> Vec<String> {
-        let line = TS_TYPES
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("export type DartErrorCode ="))
-            .expect("DartErrorCode is declared");
-        line.trim()
-            .trim_end_matches(';')
-            .split('|')
-            .map(|s| {
-                let s = s.trim();
-                s.strip_prefix('\'')
-                    .and_then(|s| s.strip_suffix('\''))
-                    .unwrap_or_else(|| panic!("not a string literal: {}", s))
-                    .to_string()
-            })
-            .collect()
-    }
-
-    #[test]
-    fn transition_kind_union_matches_transition_kind() {
-        let line = TS_TYPES
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("export type TransitionKind ="))
-            .expect("TransitionKind is declared");
-        let ts: Vec<&str> = line
-            .trim()
-            .trim_end_matches(';')
-            .split('|')
-            .map(|s| s.trim().trim_matches('\''))
-            .collect();
-        let rust: Vec<&str> = crate::recovery::TransitionKind::ALL
-            .iter()
-            .map(|k| k.as_str())
-            .collect();
-        assert_eq!(ts, rust);
-    }
-
-    #[test]
-    fn dart_error_code_union_matches_error_code() {
-        let rust: Vec<String> = ErrorCode::ALL
-            .iter()
-            .map(|c| c.as_str().to_string())
-            .collect();
-        assert_eq!(ts_error_codes(), rust);
-    }
 }

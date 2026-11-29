@@ -106,8 +106,8 @@ button('createKeys').addEventListener('click', () => {
         const publicKeys = currentKeys.publicKeys();
 
         updateOutput('publicKeys', publicKeys.toJson());
-        updateOutput('accountPubKey', publicKeys.accountPublicKey().toJson());
-        updateOutput('encryptionPubKey', publicKeys.encryptionPublicKey().toJson());
+        updateOutput('accountPubKey', publicKeys.accountPublicKey().toHex());
+        updateOutput('encryptionPubKey', publicKeys.encryptionPublicKey().toHex());
 
         updateStatus('✓ Account keys created!', 'success');
         for (const id of ['recreateKeys', 'exportKeys', 'backupKeys']) {

@@ -8,6 +8,8 @@
 // 2. The investor affirms, then reverts its affirmation, which rejects the settlement.
 // 3. The investor affirms, then the issuer affirms with an instant sender affirmation, which
 //    executes the settlement. The investor then claims.
+// 4. The investor tries an instant affirmation before the issuer affirms: the chain refuses it
+//    (`TransactionRefused`), so the investor's pending update is discarded.
 
 // The client connects over WebSocket, with the `ws` package (a devDependency).
 Object.assign(global, { WebSocket: require('ws') });
@@ -63,13 +65,15 @@ async function submitAndCommit(state, submit) {
     try {
         results = await submit();
     } catch (e) {
-        // A transaction the chain refused changed nothing on chain: drop the pending update.
-        // This example treats every failure as a refusal. When the outcome is unknown (a
-        // client-side failure after the transaction may have landed), keep the pending update
-        // instead: look up the proof's `nullifier()` on chain, and resync the state with
+        // A transaction the chain refused (`TransactionRefused`, the dispatch error in
+        // `e.dispatchError`) changed nothing on chain: drop the pending update. A `Chain` error
+        // is an unknown outcome (the transaction may have landed): keep the pending update, look
+        // up the proof's `nullifier()` on chain, and resync the state with
         // `applyObservedTransition` if it landed, or call `discardPendingState()` once you know
-        // it didn't.
-        state.discardPendingState();
+        // it didn't. This example only reports it.
+        if (e instanceof Error && 'code' in e && e.code === 'TransactionRefused') {
+            state.discardPendingState();
+        }
         throw e;
     }
     state.commitPendingState(results.leafIndex());
@@ -100,7 +104,7 @@ async function main() {
         if ((await signer.identity()) === null) await client.onboardSigner(signer);
         const did = required(await signer.identity(), 'The signer identity');
         if ((await client.getAccountIdentity(keys.publicKeys().accountPublicKey())) === null) {
-            await signer.registerAccount(keys.registerAccountProof(did));
+            await signer.registerAccount(keys.accountRegistrationProof(did));
         }
     }
     const issuerDid = required(await issuer.identity(), 'The issuer identity');
@@ -118,12 +122,12 @@ async function main() {
 
     // Register both accounts for the asset. A registration has no pending state: set the leaf
     // index from the result.
-    const issuerRegistration = issuerKeys.registerAccountAssetProof(assetId, issuerDid);
-    const issuerState = issuerRegistration.getAccountAssetState();
-    issuerState.setLeafIndex((await issuer.registerAccountAsset(issuerRegistration.getProof())).leafIndex());
-    const investorRegistration = investorKeys.registerAccountAssetProof(assetId, investorDid);
-    const investorState = investorRegistration.getAccountAssetState();
-    investorState.setLeafIndex((await investor.registerAccountAsset(investorRegistration.getProof())).leafIndex());
+    const issuerRegistration = issuerKeys.accountAssetRegistration(assetId, issuerDid);
+    const issuerState = issuerRegistration.accountAssetState();
+    issuerState.setLeafIndex((await issuer.registerAccountAsset(issuerRegistration.proof())).leafIndex());
+    const investorRegistration = investorKeys.accountAssetRegistration(assetId, investorDid);
+    const investorState = investorRegistration.accountAssetState();
+    investorState.setLeafIndex((await investor.registerAccountAsset(investorRegistration.proof())).leafIndex());
 
     const accountCurveTree = await client.getAccountCurveTree();
     /** The path from an account state's leaf to the latest account tree root. @param {AccountAssetState} state */
@@ -142,15 +146,12 @@ async function main() {
      */
     async function createSettlement(memo, amount) {
         const assetCurveTree = await client.getAssetCurveTree();
-        const blockNumber = await assetCurveTree.getLastBlockNumber();
         const assetState = await client.getAssetState(assetId);
-        const builder = new SettlementBuilder(memo, blockNumber, await assetCurveTree.getRoot(blockNumber));
-        builder.addAssetPath(assetId, await assetCurveTree.getLeafPath(assetState.leafIndex(), blockNumber));
+        const assetPath = await assetCurveTree.getLeafPathAndRoot(assetState.leafIndex());
+        const builder = new SettlementBuilder(memo, assetPath.rootBlock(), assetPath.root());
+        builder.addAssetPath(assetId, assetPath.path());
         builder.addLeg(new LegBuilder(issuerPublicKeys, investorPublicKeys, assetState, amount));
-        const settlementRef = required(
-            (await issuer.createSettlement(builder.build())).settlementRef(),
-            'The settlement reference',
-        );
+        const settlementRef = (await issuer.createSettlement(builder.build())).settlementRef();
         const leg = (await client.getSettlementLegs(settlementRef)).getLeg(0);
         if (leg === undefined) throw new Error('The settlement has no leg 0');
         return { settlementRef, leg };
@@ -163,12 +164,13 @@ async function main() {
     // refuses it with `NotLastPendingAffirmation` (and the fee is still paid).
     {
         const { settlementRef, leg } = await createSettlement('Instant receiver', 300n);
-        const affirm = issuerState.senderAffirmProof(issuerKeys, await pathOf(issuerState), settlementRef, 0, leg, assetId);
+        const affirm = issuerState.senderAffirmationProof(issuerKeys, await pathOf(issuerState), { settlementRef, legId: 0 }, leg, { assetId });
         await submitAndCommit(issuerState, () => issuer.senderAffirmation(affirm));
-        const instant = investorState.instantReceiverAffirmProof(investorKeys, await pathOf(investorState), settlementRef, 0, leg, assetId);
+        const instant = investorState.instantReceiverAffirmationProof(investorKeys, await pathOf(investorState), { settlementRef, legId: 0 }, leg, { assetId });
         await submitAndCommit(investorState, () => investor.instantReceiverAffirmation(instant));
         // The issuer affirmed the ordinary way, so it still updates its counter.
-        const update = issuerState.senderCounterUpdateProof(issuerKeys, await pathOf(issuerState), settlementRef, 0, leg, assetId);
+        // A proof's legRef() is the leg it is for, in the form the builders take.
+        const update = issuerState.senderCounterUpdateProof(issuerKeys, await pathOf(issuerState), affirm.legRef(), leg, { assetId });
         await submitAndCommit(issuerState, () => issuer.senderCounterUpdate(update));
         console.log('1. Instant receiver affirmation - investor balance', investorState.balance(), 'counter', investorState.counter());
     }
@@ -178,9 +180,9 @@ async function main() {
     // nothing else is owed.
     {
         const { settlementRef, leg } = await createSettlement('Receiver revert', 100n);
-        const affirm = investorState.receiverAffirmProof(investorKeys, await pathOf(investorState), settlementRef, 0, leg, assetId);
+        const affirm = investorState.receiverAffirmationProof(investorKeys, await pathOf(investorState), { settlementRef, legId: 0 }, leg, { assetId });
         await submitAndCommit(investorState, () => investor.receiverAffirmation(affirm));
-        const revert = investorState.receiverRevertProof(investorKeys, await pathOf(investorState), settlementRef, 0, leg, assetId);
+        const revert = investorState.receiverRevertAffirmationProof(investorKeys, await pathOf(investorState), affirm.legRef(), leg, { assetId });
         await submitAndCommit(investorState, () => investor.receiverRevert(revert));
         console.log('2. Receiver revert - investor counter back to', investorState.counter());
     }
@@ -189,13 +191,36 @@ async function main() {
     // the settlement and debits the issuer, with no counter update. The investor then claims.
     {
         const { settlementRef, leg } = await createSettlement('Instant sender', 200n);
-        const affirm = investorState.receiverAffirmProof(investorKeys, await pathOf(investorState), settlementRef, 0, leg, assetId);
+        const affirm = investorState.receiverAffirmationProof(investorKeys, await pathOf(investorState), { settlementRef, legId: 0 }, leg, { assetId });
         await submitAndCommit(investorState, () => investor.receiverAffirmation(affirm));
-        const instant = issuerState.instantSenderAffirmProof(issuerKeys, await pathOf(issuerState), settlementRef, 0, leg, assetId);
+        const instant = issuerState.instantSenderAffirmationProof(issuerKeys, await pathOf(issuerState), { settlementRef, legId: 0 }, leg, { assetId });
         await submitAndCommit(issuerState, () => issuer.instantSenderAffirmation(instant));
-        const claim = investorState.receiverClaimProof(investorKeys, await pathOf(investorState), settlementRef, 0, leg, assetId);
+        const claim = investorState.receiverClaimProof(investorKeys, await pathOf(investorState), affirm.legRef(), leg, { assetId });
         await submitAndCommit(investorState, () => investor.receiverClaim(claim));
         console.log('3. Instant sender affirmation - issuer balance', issuerState.balance(), 'investor balance', investorState.balance());
+    }
+
+    // 4. An instant affirmation that isn't the last pending one: the chain refuses it with
+    // `NotLastPendingAffirmation`. A refusal is `TransactionRefused`, never `Chain`, so
+    // submitAndCommit discards the pending update and the state is as it was.
+    {
+        const { settlementRef, leg } = await createSettlement('Refused instant', 50n);
+        const balance = investorState.balance();
+        const instant = investorState.instantReceiverAffirmationProof(investorKeys, await pathOf(investorState), { settlementRef, legId: 0 }, leg, { assetId });
+        /** @type {any} */
+        let refusal;
+        try {
+            await submitAndCommit(investorState, () => investor.instantReceiverAffirmation(instant));
+        } catch (e) {
+            refusal = e;
+        }
+        if (refusal?.code !== 'TransactionRefused' || refusal.dispatchError !== 'ConfidentialAssets.NotLastPendingAffirmation') {
+            throw new Error(`Expected a NotLastPendingAffirmation refusal, got ${refusal}`);
+        }
+        if (investorState.hasPendingState() || investorState.balance() !== balance) {
+            throw new Error('The refused update was not discarded');
+        }
+        console.log('4. Refused instant affirmation -', refusal.dispatchError, '- pending update discarded');
     }
 
     // Persist the states with toBytes() (AccountAssetState.fromBytes restores them).

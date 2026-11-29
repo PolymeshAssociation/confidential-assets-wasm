@@ -32,8 +32,8 @@ function printLeg(leg) {
     } else {
         console.log('   ✓ Decrypted leg:');
         console.log('     Role:', leg.role, leg.roleIndex === undefined ? '' : `(index ${leg.roleIndex})`);
-        console.log('     Sender encryption key:', leg.sender?.toJson() ?? '(hidden)');
-        console.log('     Receiver encryption key:', leg.receiver?.toJson() ?? '(hidden)');
+        console.log('     Sender encryption key:', leg.sender?.toHex() ?? '(hidden)');
+        console.log('     Receiver encryption key:', leg.receiver?.toHex() ?? '(hidden)');
         console.log('     Asset ID:', leg.assetId);
         console.log('     Amount:', leg.amount.toString());
     }
@@ -74,13 +74,15 @@ async function submitAndCommit(state, submit) {
     try {
         results = await submit();
     } catch (e) {
-        // A transaction the chain refused changed nothing on chain: drop the pending update.
-        // This example treats every failure as a refusal. When the outcome is unknown (a
-        // client-side failure after the transaction may have landed), keep the pending update
-        // instead: look up the proof's `nullifier()` on chain, and resync the state with
+        // A transaction the chain refused (`TransactionRefused`, the dispatch error in
+        // `e.dispatchError`) changed nothing on chain: drop the pending update. A `Chain` error
+        // is an unknown outcome (the transaction may have landed): keep the pending update, look
+        // up the proof's `nullifier()` on chain, and resync the state with
         // `applyObservedTransition` if it landed, or call `discardPendingState()` once you know
-        // it didn't.
-        state.discardPendingState();
+        // it didn't. This example only reports it.
+        if (e instanceof Error && 'code' in e && e.code === 'TransactionRefused') {
+            state.discardPendingState();
+        }
         throw e;
     }
     state.commitPendingState(results.leafIndex());
@@ -170,7 +172,7 @@ async function main() {
     if (issuerAccountDid === null) {
         console.log('   No account identity found for issuer keys, registering account keys...');
         const timed_registration_proof = Date.now();
-        const issuerRegistrationProof = issuerKeys.registerAccountProof(issuer_did);
+        const issuerRegistrationProof = issuerKeys.accountRegistrationProof(issuer_did);
         console.log('   Registration proof generation took', Date.now() - timed_registration_proof, 'ms');
         console.log('   Registration proof bytes length:', issuerRegistrationProof.toBytes().length);
         const txHash = await issuer.registerAccount(issuerRegistrationProof);
@@ -192,7 +194,7 @@ async function main() {
     if (investorAccountDid === null) {
         console.log('   No account identity found for investor keys, registering account keys...');
         const timed_registration_proof = Date.now();
-        const investorRegistrationProof = investorKeys.registerAccountProof(investor_did);
+        const investorRegistrationProof = investorKeys.accountRegistrationProof(investor_did);
         console.log('   Registration proof generation took', Date.now() - timed_registration_proof, 'ms');
         console.log('   Registration proof bytes length:', investorRegistrationProof.toBytes().length);
         const txHash = await investor.registerAccount(investorRegistrationProof);
@@ -217,7 +219,7 @@ async function main() {
     if (mediatorAccountDid === null) {
         console.log('   No account identity found for mediator keys, registering account keys...');
         const timed_registration_proof = Date.now();
-        const mediatorRegistrationProof = mediatorKeys.registerAccountProof(mediator_did);
+        const mediatorRegistrationProof = mediatorKeys.accountRegistrationProof(mediator_did);
         console.log('   Registration proof generation took', Date.now() - timed_registration_proof, 'ms');
         console.log('   Registration proof bytes length:', mediatorRegistrationProof.toBytes().length);
         const txHash = await mediator.registerAccount(mediatorRegistrationProof);
@@ -241,7 +243,7 @@ async function main() {
         console.log('   ✓ Asset state created block hash:', results.blockHash());
         console.log('   Asset ID:', assetState.assetId());
         console.log('   Mediators:', assetState.mediatorCount());
-        console.log('   Auditors:', assetState.auditorCount());
+        console.log('   Encryption keys (auditors and mediators):', assetState.encryptionKeyCount());
         console.log('');
     } catch (e) {
         console.error('   ✗ Error creating confidential asset:', e);
@@ -250,17 +252,17 @@ async function main() {
 
     // Warm-up the curve tree parameters data in memory by generate one proof.
     // Need to do this before generating the account registration proof to get a more accurate time for the proof generation.
-    const assetRegistrationWarmup = issuerKeys.registerAccountAssetProof(assetId, issuer_did);
+    const assetRegistrationWarmup = issuerKeys.accountAssetRegistration(assetId, issuer_did);
 
     // Register the issuer's account with the new asset.
     console.log('Registering issuer account with the new asset...');
     const timed_registration_proof = Date.now();
-    const assetRegistration = issuerKeys.registerAccountAssetProof(assetId, issuer_did);
+    const assetRegistration = issuerKeys.accountAssetRegistration(assetId, issuer_did);
     console.log('   Registration proof generation took', Date.now() - timed_registration_proof, 'ms');
-    var issuerAccountState = assetRegistration.getAccountAssetState();
-    console.log('   Account asset registration proof bytes length:', assetRegistration.getProofBytes().length);
+    var issuerAccountState = assetRegistration.accountAssetState();
+    console.log('   Account asset registration proof bytes length:', assetRegistration.proof().toBytes().length);
     try {
-        const results = await issuer.registerAccountAsset(assetRegistration.getProof());
+        const results = await issuer.registerAccountAsset(assetRegistration.proof());
         // a registration has no pending state: just record the leaf index
         const leaf = results.leafIndex();
         console.log('  Account leaf index from tx results:', leaf);
@@ -325,12 +327,12 @@ async function main() {
     // Register the investor's account with the new asset.
     console.log('Registering investor account with the new asset...');
     const timed_registration2_proof = Date.now();
-    const investorAssetRegistration = investorKeys.registerAccountAssetProof(assetId, investor_did);
+    const investorAssetRegistration = investorKeys.accountAssetRegistration(assetId, investor_did);
     console.log('   Registration proof generation took', Date.now() - timed_registration2_proof, 'ms');
-    var investorAccountState = investorAssetRegistration.getAccountAssetState();
-    console.log('   Account asset registration proof bytes length:', investorAssetRegistration.getProofBytes().length);
+    var investorAccountState = investorAssetRegistration.accountAssetState();
+    console.log('   Account asset registration proof bytes length:', investorAssetRegistration.proof().toBytes().length);
     try {
-        const results = await investor.registerAccountAsset(investorAssetRegistration.getProof());
+        const results = await investor.registerAccountAsset(investorAssetRegistration.proof());
         // a registration has no pending state: just record the leaf index
         const leaf = results.leafIndex();
         console.log('  Account leaf index from tx results:', leaf);
@@ -350,13 +352,7 @@ async function main() {
     console.log('   Asset Curve Tree:', assetCurveTree);
     console.log('');
 
-    // Get the last block number and root from the asset curve tree.
-    const blockNumber = await assetCurveTree.getLastBlockNumber();
-    const timed_root = Date.now();
-    const assetTreeRoot = await assetCurveTree.getRoot(blockNumber);
-    console.log('   Asset curve tree root retrieval took', Date.now() - timed_root, 'ms');
-
-    // Get the asset state and asset path.
+    // Get the asset state, then the asset path and the tree root, both at one block.
     const timed_asset_state = Date.now();
     const assetState = await client.getAssetState(assetId); // Using the Rust client here to create the `AssetState` object from on-chain data.
     console.log('   Asset state retrieval took', Date.now() - timed_asset_state, 'ms');
@@ -366,7 +362,9 @@ async function main() {
     // const assetState = new AssetState(assetId, assetKeys.unwrap().toU8a(), frozen.isSome);
     const assetLeafIndex = assetState.leafIndex();
     const timed_asset_path = Date.now();
-    const assetPath = await assetCurveTree.getLeafPath(assetLeafIndex, blockNumber); // the same block as the root
+    // With no block number, the path is read at the tree's last update; a settlement with several
+    // assets passes one `getLastBlockNumber()` to each asset's `getLeafPathAndRoot` instead.
+    const assetPath = await assetCurveTree.getLeafPathAndRoot(assetLeafIndex);
     console.log('   Asset path retrieval took', Date.now() - timed_asset_path, 'ms');
 
     // Build a settlement proof to transfer some asset from issuer to investor.
@@ -374,10 +372,10 @@ async function main() {
 
     // Create a settlement builder
     const timed_settlement_build = Date.now();
-    const settlementBuilder = new SettlementBuilder("Test memo", blockNumber, assetTreeRoot);
+    const settlementBuilder = new SettlementBuilder("Test memo", assetPath.rootBlock(), assetPath.root());
 
     // Add the asset path to the settlement builder
-    settlementBuilder.addAssetPath(assetId, assetPath); // If the same asset is used in multiple legs, only need to add the asset path once.
+    settlementBuilder.addAssetPath(assetId, assetPath.path()); // If the same asset is used in multiple legs, only need to add the asset path once.
 
     // Add a leg to transfer asset from issuer to investor
     const transferAmount = 250n;
@@ -398,7 +396,7 @@ async function main() {
     let settlementRef;
     try {
         const results = await issuer.createSettlement(settlementProof);
-        settlementRef = required(results.settlementRef(), 'The settlement reference');
+        settlementRef = results.settlementRef();
         console.log('   ✓ Settlement created with tx hash:', results.blockHash());
         console.log('');
     } catch (e) {
@@ -454,21 +452,20 @@ async function main() {
         // Generate sender affirmation proof
         console.log('Generating sender affirmation proof for issuer account...');
         const timed_proof = Date.now();
-        const senderAffirmProof = issuerAccountState.senderAffirmProof(
+        const senderAffirmationProof = issuerAccountState.senderAffirmationProof(
             issuerKeys,
             issuerAccountLeafPath,
-            settlementRef,
-            0,
+            { settlementRef, legId: 0 },
             encryptedLeg,
-            assetId,
+            { assetId },
         );
         console.log('   Proof generation took', Date.now() - timed_proof, 'ms');
         console.log('   ✓ Generated sender affirmation proof');
-        console.log('   Sender affirmation Proof Bytes Length:', senderAffirmProof.toBytes().length);
+        console.log('   Sender affirmation Proof Bytes Length:', senderAffirmationProof.toBytes().length);
 
         // Affirm the settlement leg as the sender
         console.log('Affirming settlement leg as sender...');
-        const results = await submitAndCommit(issuerAccountState, () => issuer.senderAffirmation(senderAffirmProof));
+        const results = await submitAndCommit(issuerAccountState, () => issuer.senderAffirmation(senderAffirmationProof));
         console.log('  New Account leaf index from tx results:', results.leafIndex());
 
         // The issuer's account balance after affirming
@@ -496,21 +493,20 @@ async function main() {
         // Generate receiver affirmation proof
         console.log('Generating receiver affirmation proof for investor account...');
         const timed_proof = Date.now();
-        const receiverAffirmProof = investorAccountState.receiverAffirmProof(
+        const receiverAffirmationProof = investorAccountState.receiverAffirmationProof(
             investorKeys,
             investorAccountLeafPath,
-            settlementRef,
-            0,
+            { settlementRef, legId: 0 },
             encryptedLeg,
-            assetId,
+            { assetId },
         );
         console.log('   Proof generation took', Date.now() - timed_proof, 'ms');
         console.log('   ✓ Generated receiver affirmation proof');
-        console.log('   Receiver affirmation Proof Bytes Length:', receiverAffirmProof.toBytes().length);
+        console.log('   Receiver affirmation Proof Bytes Length:', receiverAffirmationProof.toBytes().length);
 
         // Affirm the settlement leg as the receiver
         console.log('Affirming settlement leg as receiver...');
-        const results = await submitAndCommit(investorAccountState, () => investor.receiverAffirmation(receiverAffirmProof));
+        const results = await submitAndCommit(investorAccountState, () => investor.receiverAffirmation(receiverAffirmationProof));
         console.log('  New Account leaf index from tx results:', results.leafIndex());
 
         // The investor's account balance after affirming
@@ -545,10 +541,9 @@ async function main() {
         const claimProof = investorAccountState.receiverClaimProof(
             investorKeys,
             investorAccountLeafPath,
-            settlementRef,
-            0,
+            { settlementRef, legId: 0 },
             encryptedLeg,
-            assetId,
+            { assetId },
         );
         console.log('   Proof generation took', Date.now() - timed_proof, 'ms');
         console.log('   ✓ Generated claim proof');
@@ -580,10 +575,9 @@ async function main() {
         const counterUpdateProof = issuerAccountState.senderCounterUpdateProof(
             issuerKeys,
             issuerAccountLeafPath,
-            settlementRef,
-            0,
+            { settlementRef, legId: 0 },
             encryptedLeg,
-            assetId,
+            { assetId },
         );
         const results = await submitAndCommit(issuerAccountState, () => issuer.senderCounterUpdate(counterUpdateProof));
         console.log('   Issuer counter after the update:', issuerAccountState.counter()); // back to 0

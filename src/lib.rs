@@ -19,13 +19,13 @@ use wasm_bindgen::prelude::*;
 #[cfg(feature = "polymesh-client")]
 extern crate alloc;
 
-#[cfg(feature = "polymesh-client")]
-use polymesh_api_client::IdentityId;
-
-#[cfg(not(feature = "polymesh-client"))]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+/// A Polymesh identity (DID): its 32 bytes. The same type with or without the `polymesh-client`
+/// feature; the client converts it to and from the chain's type.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IdentityId(pub [u8; 32]);
 
+#[macro_use]
+mod string_enum;
 pub mod error;
 pub use error::*;
 
@@ -65,20 +65,6 @@ pub use keys::*;
 pub use recovery::bindings::nullifier_prefix;
 pub use settlement::*;
 
-/// Converts between two types with the same SCALE encoding. `T2` must decode all of `t1`'s
-/// bytes: a value with bytes left over (such as a chain struct with more fields than the native
-/// type) has a different encoding, and fails like one that doesn't decode.
-pub fn scale_convert<T1: codec::Encode, T2: codec::Decode>(t1: &T1) -> WasmResult<T2> {
-    let buf = t1.encode();
-    crate::core::codec::decode_exact_with(&buf, |cause| {
-        format!(
-            "The two types don't have compatible SCALE encoding: {}",
-            cause
-        )
-    })
-    .map_err(|e| WasmError::internal(e.message))
-}
-
 /// Initialize the WASM module: sets up the console logger and the panic hook for better
 /// error messages in the browser console.
 ///
@@ -108,4 +94,82 @@ fn set_panic_hook() {
 #[wasm_bindgen]
 pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Rust API reports failures as `WasmError`s, with the code JavaScript would see. It used
+    /// to return `JsValue` errors, which panic off wasm when they are built.
+    #[test]
+    fn rust_api_failures_are_wasm_errors_off_wasm() {
+        let code = |e: WasmError| e.code;
+        assert_eq!(
+            MasterSeed::from_mnemonic("not a mnemonic".into(), None)
+                .map_err(code)
+                .err(),
+            Some(ErrorCode::InvalidInput)
+        );
+        assert_eq!(
+            MasterSeed::from_bytes(vec![1, 2, 3]).map_err(code).err(),
+            Some(ErrorCode::InvalidInput)
+        );
+        assert_eq!(
+            AccountKeys::from_secret_key_hex("0xzz".into())
+                .map_err(code)
+                .err(),
+            Some(ErrorCode::InvalidInput)
+        );
+        assert_eq!(
+            AccountAssetState::from_bytes(&[1, 2, 3])
+                .map_err(code)
+                .err(),
+            Some(ErrorCode::UnsupportedStateVersion)
+        );
+        assert_eq!(
+            AccountPublicKey::from_hex("0xzz").map_err(code).err(),
+            Some(ErrorCode::InvalidInput)
+        );
+        assert_eq!(
+            AccountPublicKey::from_bytes(&[1, 2, 3]).map_err(code).err(),
+            Some(ErrorCode::DecodeFailed)
+        );
+        assert_eq!(
+            SettlementLegEncrypted::from_bare_hex("0xzz")
+                .map_err(code)
+                .err(),
+            Some(ErrorCode::InvalidInput)
+        );
+        assert_eq!(
+            decrypt_key_file("{".into(), "pw".into())
+                .map_err(code)
+                .err(),
+            Some(ErrorCode::InvalidInput)
+        );
+        // A key file round trip runs natively too.
+        let keys = MasterSeed::from_bytes(vec![7; 32])
+            .unwrap()
+            .derive_account_keys_at(0)
+            .unwrap();
+        let file = encrypt_key_file(&keys, "pw".into(), "n".into(), None).unwrap();
+        assert_eq!(
+            decrypt_key_file(file.clone(), "wrong".into())
+                .map_err(code)
+                .err(),
+            Some(ErrorCode::InvalidPassword)
+        );
+        assert!(decrypt_key_file(file, "pw".into()).is_ok());
+        // Its constructor parses JavaScript values; the builder is assembled from its parts.
+        let mut builder = AssetLeafPathBuilder {
+            tree: polymesh_dart::curve_tree::CurveTreeWithBackend::new_with_backend(
+                LeafPathBuilder::new(0, 1, 1).unwrap(),
+            )
+            .unwrap(),
+        };
+        assert_eq!(
+            builder.set_root(&[1, 2, 3]).map_err(code).err(),
+            Some(ErrorCode::DecodeFailed)
+        );
+    }
 }

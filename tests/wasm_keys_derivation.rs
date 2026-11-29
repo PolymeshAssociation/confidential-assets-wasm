@@ -5,7 +5,7 @@
 
 use polymesh_dart_wasm::*;
 use serde::{Deserialize, Serialize};
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::JsValue;
 use wasm_bindgen_test::*;
 
 const VECTORS: &str = include_str!("vectors/derivation-v1.json");
@@ -139,7 +139,7 @@ fn generate_derivation_vectors() {
         }
     }
     // The initial account asset states of the first key entry's account: DART's
-    // `init_asset_state(assetId, counter, did)`, the state `registerAccountAssetProof` creates
+    // `init_asset_state(assetId, counter, did)`, the state `accountAssetRegistration` creates
     // (with counter 0), for two assets, two counters and two identities.
     let first = &vectors[0];
     let native = polymesh_dart::MasterSeed::from_seed(&first.seed)
@@ -609,9 +609,7 @@ fn edited_secret_hex(hex: &str, edit: impl FnOnce(&mut Vec<u8>)) -> String {
 fn import_err(hex: String) -> String {
     AccountKeys::from_secret_key_hex(hex)
         .expect_err("must be rejected")
-        .dyn_into::<js_sys::Error>()
-        .map(|e| String::from(e.message()))
-        .expect("errors are Error objects")
+        .message
 }
 
 /// Section 3.2: an imported secret key must be consistent, whatever its source.
@@ -686,7 +684,8 @@ fn lone_surrogate_passphrase_is_replacement_character() {
 }
 
 /// The `code` of a thrown `DartWasmError`.
-fn thrown_code(err: JsValue) -> String {
+fn thrown_code(err: impl Into<JsValue>) -> String {
+    let err = err.into();
     js_sys::Reflect::get(&err, &JsValue::from_str("code"))
         .unwrap()
         .as_string()
@@ -748,6 +747,47 @@ fn number_arguments_are_not_coerced() {
             "InvalidInput",
             "generateMnemonic({})",
             expr
+        );
+    }
+}
+
+/// The account index and word count are read by the shared integer parsers, so their messages
+/// have the shape of every other integer argument's: `Invalid {name}: expected …, not …`.
+#[wasm_bindgen_test]
+fn account_index_and_word_count_messages() {
+    let message = |err: JsValue| -> String {
+        js_sys::Reflect::get(&err, &JsValue::from_str("message"))
+            .unwrap()
+            .as_string()
+            .unwrap()
+    };
+    let seed = from_mnemonic(ABANDON_ABOUT, "");
+    for (account, shown) in [
+        (JsValue::from(2147483648.0), "2147483648"),
+        (JsValue::from(0.5), "0.5"),
+        (JsValue::from_str("0"), "\"0\""),
+    ] {
+        let err = seed.derive_account_keys(account).err().unwrap();
+        assert_eq!(
+            message(err),
+            format!(
+                "Invalid account: expected an integer from 0 to 2^31 - 1, not {}",
+                shown
+            )
+        );
+    }
+    for (words, shown) in [
+        (JsValue::from(13), "13"),
+        (JsValue::NULL, "null"),
+        (JsValue::from_str("12"), "\"12\""),
+    ] {
+        let err = generate_mnemonic(words).err().unwrap();
+        assert_eq!(
+            message(err),
+            format!(
+                "Invalid words: expected 12, 15, 18, 21 or 24, not {}",
+                shown
+            )
         );
     }
 }

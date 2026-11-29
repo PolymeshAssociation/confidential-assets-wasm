@@ -259,11 +259,11 @@ fn section_2_loop_over_real_proofs() {
     let (leg3_ref, leg3) = settle(&ledger, &issuer, &investor, &asset, 7);
     assert_eq!(
         identify_role(&leg3, &investor.keys).unwrap(),
-        Some(ROLE_RECEIVER)
+        Some(Role::Receiver)
     );
     assert_eq!(
         identify_role(&leg3, &issuer.keys).unwrap(),
-        Some(ROLE_SENDER)
+        Some(Role::Sender)
     );
 
     // The chain's account leaves by index, and its spent nullifiers.

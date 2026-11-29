@@ -21,17 +21,18 @@ fn registration_state() -> AccountAssetState {
         .unwrap()
         .derive_account_keys(JsValue::from(0.0))
         .unwrap();
-    keys.register_account_asset_proof(
+    keys.account_asset_registration(
         JsValue::from(1),
         JsValue::from_str(VALID_DID).unchecked_into(),
         JsValue::UNDEFINED,
     )
     .unwrap()
-    .get_account_asset_state()
+    .account_asset_state()
 }
 
 /// The `code` property of a thrown `DartWasmError`.
-fn code(err: JsValue) -> String {
+fn code(err: impl Into<JsValue>) -> String {
+    let err = err.into();
     let err: js_sys::Error = err.dyn_into().expect("errors are Error objects");
     assert_eq!(String::from(err.name()), "DartWasmError");
     js_sys::Reflect::get(&err, &JsValue::from_str("code"))
@@ -77,6 +78,52 @@ fn set_leaf_index_after_registration() {
     assert_eq!(state.leaf_index(), Some(u64::MAX));
 }
 
+/// `setLeafIndex` and `commitPendingState` take only a `bigint` from 0 to 2^64 - 1. wasm-bindgen's
+/// `u64` glue wrapped `-1n` to 2^64 - 1 and `2n ** 64n` to 0, and read `"7"` as 7 and `true` as
+/// 1. A bad leaf index is `InvalidInput` naming `leafIndex`, before anything else is checked, and
+/// changes nothing.
+#[wasm_bindgen_test]
+fn leaf_index_params_are_strict_bigints() {
+    let js = |expr: &str| js_sys::eval(expr).unwrap();
+    let message = |err: JsValue| {
+        assert_eq!(code(err.clone()), "InvalidInput");
+        String::from(err.unchecked_into::<js_sys::Error>().message())
+    };
+    let mut state: AccountAssetState = registration_state();
+    state.set_leaf_index_js(js("9n")).unwrap();
+    for (expr, shown) in [
+        ("-1n", "-1n"),
+        ("2n ** 64n", "18446744073709551616n"),
+        ("\"7\"", "\"7\""),
+        ("7", "7"),
+        ("1.5", "1.5"),
+        ("true", "true"),
+        ("null", "null"),
+        ("undefined", "undefined"),
+    ] {
+        let expected = format!(
+            "Invalid leafIndex: expected a bigint from 0 to 2^64 - 1, not {}",
+            shown
+        );
+        let err = state.set_leaf_index_js(js(expr)).unwrap_err();
+        assert_eq!(message(err), expected, "setLeafIndex({})", expr);
+        // The leaf index is read before the pending state is looked at: `InvalidInput`, not
+        // `NoPendingState`.
+        let err = state.commit_pending_state_js(js(expr)).unwrap_err();
+        assert_eq!(message(err), expected, "commitPendingState({})", expr);
+        assert_eq!(state.leaf_index(), Some(9), "{}", expr);
+    }
+    // In range, every value is a leaf index, including 0 and 2^64 - 1.
+    for (expr, expected) in [("0n", 0), ("2n ** 64n - 1n", u64::MAX)] {
+        state.set_leaf_index_js(js(expr)).unwrap();
+        assert_eq!(state.leaf_index(), Some(expected), "{}", expr);
+    }
+    // A valid leaf index with no pending state is still `NoPendingState`.
+    let err = state.commit_pending_state_js(js("5n")).unwrap_err();
+    assert_eq!(code(err), "NoPendingState");
+    assert_eq!(state.leaf_index(), Some(u64::MAX));
+}
+
 #[wasm_bindgen_test]
 fn to_bytes_from_bytes_round_trips() {
     for leaf_index in [None, Some(9), Some(u64::MAX)] {
@@ -105,11 +152,7 @@ fn from_bytes_rejects_legacy_blobs() {
     for legacy in [unversioned, v0_1] {
         let err = AccountAssetState::from_bytes(&legacy).expect_err("legacy bytes are rejected");
         assert_eq!(code(err.clone()), "UnsupportedStateVersion");
-        let err: js_sys::Error = err.dyn_into().unwrap();
-        assert_eq!(
-            String::from(err.message()),
-            "state saved by a pre-v1 build; run recovery"
-        );
+        assert_eq!(err.message, "state saved by a pre-v1 build; run recovery");
     }
 }
 
