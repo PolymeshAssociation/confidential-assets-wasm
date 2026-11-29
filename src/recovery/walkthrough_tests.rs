@@ -1,9 +1,9 @@
-//! The recovery design's section 2 loop (`ACCOUNT_STATE_RECOVERY.md`), end to end, over real
-//! ledger proofs that the test ledger verifies: derive the initial state, compare it with the
-//! registration leaf, compute upcoming nullifiers in batches, look the updates up by nullifier
-//! prefix bucket, replay them with `apply_observed`, check the final nullifier is unspent and the
-//! chain leaf at the recovered leaf index, and find an untouched incoming leg with
-//! `identify_role`.
+//! The loop of `docs/RECOVERY.md` (the recovery design's section 2, `ACCOUNT_STATE_RECOVERY.md`),
+//! with the guide's step numbers, end to end, over real ledger proofs that the test ledger
+//! verifies: derive the initial state, compare it with the registration leaf, compute upcoming
+//! nullifiers in batches, look the updates up by nullifier prefix bucket, replay them with
+//! `apply_observed`, check the final nullifier is unspent and the chain leaf at the recovered leaf
+//! index, and find an untouched incoming leg with `identify_role`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,7 +45,7 @@ fn row(
     }
 }
 
-/// The host's loop (steps 3 and 4), computing `batch` upcoming nullifiers at a time and fetching
+/// The host's loop (steps 1 and 2), computing `batch` upcoming nullifiers at a time and fetching
 /// whole prefix buckets from the "indexer" `rows`. Returns the recovered state and the number of
 /// updates applied.
 fn recover(
@@ -55,13 +55,13 @@ fn recover(
     rows: &[Row],
     batch: usize,
 ) -> (AccountAssetState, usize) {
-    // Step 3: the derived initial state is the registration leaf.
+    // Step 1: the derived initial state is the registration leaf.
     let s0 = derive_initial_state(keys, asset_id, &IdentityId(DID), 0).unwrap();
     let mut state = AccountAssetState::new(s0);
     assert_eq!(state.commitment_hex().unwrap(), registration_leaf.0);
     state.set_leaf_index(registration_leaf.1);
 
-    // Step 4: replay the updates found under the upcoming nullifiers, in order.
+    // Step 2: replay the updates found under the upcoming nullifiers, in order.
     let mut applied = 0;
     'outer: loop {
         let upcoming = upcoming_nullifiers(&state.inner.current_state, batch).unwrap();
@@ -254,7 +254,7 @@ fn section_2_loop_over_real_proofs() {
         Some(&leg),
     ));
 
-    // Leg 3, 7: the investor receives it but hasn't affirmed, so no update carries it. Step 6
+    // Leg 3, 7: the investor receives it but hasn't affirmed, so no update carries it. Step 4
     // finds it with `identify_role`.
     let (leg3_ref, leg3) = settle(&ledger, &issuer, &investor, &asset, 7);
     assert_eq!(
@@ -275,9 +275,9 @@ fn section_2_loop_over_real_proofs() {
     chain_leaves.insert(investor_reg.1, investor_reg.0.clone());
     let spent: BTreeSet<String> = rows.iter().map(|r| r.nullifier_hex.clone()).collect();
 
-    // Step 5 for a recovered state: its next nullifier is unspent, and the chain leaf at its leaf
+    // Step 3 for a recovered state: its next nullifier is unspent, and the chain leaf at its leaf
     // index is its commitment.
-    let check_step_5 = |s: &AccountAssetState| {
+    let check_step_3 = |s: &AccountAssetState| {
         assert!(!spent.contains(&s.nullifier_hex().unwrap()));
         let leaf_index = s.leaf_index().unwrap();
         assert_eq!(chain_leaves[&leaf_index], s.commitment_hex().unwrap());
@@ -295,7 +295,7 @@ fn section_2_loop_over_real_proofs() {
         assert_eq!(s.inner.current_state, issuer.state.current_state);
         assert_eq!(s.leaf_index(), Some(issuer.leaf_index));
         assert_eq!(s.inner.current_state.balance, 600);
-        check_step_5(&s);
+        check_step_3(&s);
 
         let (s, n) = recover(
             &investor.keys,
@@ -308,7 +308,7 @@ fn section_2_loop_over_real_proofs() {
         assert_eq!(s.inner.current_state, investor.state.current_state);
         assert_eq!(s.leaf_index(), Some(investor.leaf_index));
         assert_eq!(s.inner.current_state.balance, 400);
-        check_step_5(&s);
+        check_step_3(&s);
     }
 
     // The recovered state keeps transacting: a proof built from it verifies.

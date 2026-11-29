@@ -21,27 +21,39 @@ The `polymesh-dart-wasm` package provides WebAssembly bindings for the Polymesh 
 ```
 polymesh-dart-wasm/
 ├── src/
-│   ├── lib.rs           # Main entry point and module exports
-│   ├── utils.rs         # Utility functions and error handling
-│   ├── keys.rs          # Account and encryption key management
-│   ├── account.rs       # Account state and proofs
-│   ├── asset.rs         # Asset state management
-│   ├── settlement.rs    # Settlement operations and proofs
-│   ├── curve_tree.rs    # Curve tree operations
-│   ├── client.rs        # Optional PolymeshClient integration
-│   └── error.rs         # Error types
-├── examples/            # Example HTML and Node.js applications
-├── tests/               # WASM-specific tests
-├── Cargo.toml          # Rust dependencies and configuration
-├── package.json        # NPM package metadata
-└── build.sh            # Build script for all targets
+│   ├── lib.rs             # Entry point, init(), version(), module exports
+│   ├── error.rs           # DartWasmError and its stable error codes
+│   ├── keys.rs            # MasterSeed, AccountKeys, public keys, mediator affirmation proofs
+│   ├── key_file.rs        # Encrypted key files (encryptKeyFile, decryptKeyFile)
+│   ├── account.rs         # AccountAssetState and the proofs that update it
+│   ├── asset.rs           # AssetState
+│   ├── settlement.rs      # SettlementBuilder, LegBuilder, encrypted and decrypted legs
+│   ├── settlement/leg.rs  # Leg checks shared by the leg proofs
+│   ├── curve_tree.rs      # Curve tree paths, roots and the leaf path builders
+│   ├── proof_accessors.rs # nullifier(), updatedCommitment(), legRef(), ... on state proofs
+│   ├── convert.rs         # Conversion of JavaScript arguments (BalanceLike, BytesLike, keys)
+│   ├── ts_types.rs        # TypeScript types added to the generated .d.ts
+│   ├── core/              # Pure Rust helpers: codecs, strict parsing, decryption, state format
+│   ├── recovery/          # Account state recovery (derive, upcoming nullifiers, replay)
+│   ├── client.rs          # Optional PolymeshClient (polymesh-client feature)
+│   ├── client/            # PolymeshSigner and the client's curve trees
+│   ├── polymesh_api.rs    # The chain API, generated from metadata/polymesh-v8.2.1.v14.scale
+│   └── test_support/      # Native test ledger and fixture generation
+├── examples/              # Browser and Node.js examples, checked by `npm run examples:check`
+├── tests/                 # wasm-bindgen tests, fixtures and shared test vectors
+├── docs/                  # Key file format, state recovery walkthrough
+├── scripts/               # Binding coverage, type and example checks, metadata tool
+├── metadata/              # Checked-in Polymesh v8.2.1 runtime metadata
+├── Cargo.toml             # Rust dependencies and features
+├── package.json           # npm scripts
+└── build.sh               # Build script for all targets
 ```
 
 ### Data Flow
 
-1. **Key Generation**: JavaScript → WASM → Rust crypto primitives → WASM → JavaScript
-2. **Proof Generation**: Keys + State → WASM → Zero-knowledge proof → WASM → Serialized proof
-3. **Proof Verification**: Serialized proof → WASM → Verification → Boolean result
+1. **Key Derivation**: BIP-39 mnemonic → `MasterSeed` → `m/44'/595'/{account}'/0/0` → `AccountKeys`
+2. **Proof Generation**: Keys + state + curve tree path → WASM → zero-knowledge proof → serialized proof (`toBytes()` / `toHex()`), which the chain verifies
+3. **State Update**: the proof leaves a pending `AccountAssetState`; the host commits it at the leaf the transaction inserted, or discards it (see [Pending state](README.md#pending-state-commit-or-discard))
 
 ## Key Concepts
 
@@ -86,7 +98,7 @@ dev-helpers = ["polymesh-client"]  # onboardSigner, onboardConfidentialRoles
 | AccountKeys, AssetState, proofs | ✓ | ✓ |
 | PolymeshClient | ✗ | ✓ |
 | PolymeshSigner | ✗ | ✓ |
-| Bundle size | ~1 MB | ~3 MB |
+| WASM size (uncompressed / gzip) | ~2.2 MB / ~0.8 MB | ~4.4 MB / ~1.7 MB |
 | Use case | Production | Testing/Development |
 | Dependencies | Minimal | Polymesh chain types |
 
@@ -99,15 +111,16 @@ You only need PolymeshClient if you want to use the convenience wrapper for Poly
 Install the required tools:
 
 ```bash
-# Install Rust
+# Install rustup. The toolchain pinned in rust-toolchain.toml (nightly-2026-09-01, with the
+# wasm32-unknown-unknown target and clippy) is installed on the first cargo command here.
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+rustup toolchain install   # optional: install the pinned toolchain now
 
-# Install wasm-pack
-cargo install wasm-pack
-
-# Add wasm32 target
-rustup target add wasm32-unknown-unknown
+# Install wasm-pack, the version CI uses
+cargo install wasm-pack --version 0.15.1 --locked
 ```
+
+CI also uses Node.js 22.
 
 See [Testing](README.md#testing) in the README for running the browser tests and the examples against a local chain.
 
@@ -196,10 +209,11 @@ async function main() {
   const dartKeys = masterSeed.deriveAccountKeys(0);
   const publicKeys = dartKeys.publicKeys();
 
-  // 3. Query asset state from chain
+  // 3. Query asset state from chain (frozen must be a boolean, not the Codec)
   const assetId = 1;
   const assetKeys = await api.query.confidentialAssets.keys(assetId);
-  const assetState = new AssetState(assetId, assetKeys.unwrap().toU8a());
+  const frozen = await api.query.confidentialAssets.assetFrozen(assetId);
+  const assetState = new AssetState(assetId, assetKeys.unwrap().toU8a(), frozen.isSome);
 
   // 4. Generate proof (pure computation, no chain needed)
   const accountDid = '0x1234...'; // Your account DID
@@ -218,8 +232,11 @@ async function main() {
 
   // 6. Track account state after transaction
   const accountState = registration.getAccountAssetState();
-  // ... later after transaction is finalized
-  // accountState.setLeafIndex(newLeafIndex);
+  // Once the transaction is in a block, read the leaf index from its
+  // `confidentialAssets.AccountStateUpdated` event. A registration has no pending state, so:
+  // accountState.setLeafIndex(BigInt(event.leafIndex.toString()));
+  // Later proofs leave a pending state: commitPendingState(leafIndex) on success,
+  // discardPendingState() if the chain refuses the transaction.
 }
 
 main().catch(console.error);
@@ -309,7 +326,7 @@ main().catch(console.error);
 ```
 
 **Requirements:**
-- Build with: `./build_with_rust_client.sh`
+- Build with: `./build_with_rust_client.sh` (`FEATURES=dev-helpers` for `onboardSigner` and `onboardConfidentialRoles`), or `npm run build:node:client` for a Node.js build with both in `pkg-node-client/`
 - Only available in that special build
 - Larger bundle size than default build
 
@@ -483,36 +500,41 @@ const json: string = pubKeys.accountPublicKey().toJson();
 
 ### Error Handling
 
-All WASM functions that can fail return a `Result<T, JsValue>` or throw errors:
+Every error the library raises is a `DartWasmError`, an `Error` with a stable `code` (the codes are in [Errors](README.md#errors)). Async methods reject with the same errors. Match on `code`, never on `message`:
 
 ```typescript
-// Try-catch for synchronous operations
+import type { DartWasmError } from '@polymesh/dart-wasm';
+
 try {
-  const masterSeed = MasterSeed.fromMnemonic(invalidMnemonic);
+  const masterSeed = MasterSeed.fromMnemonic(userInput);
 } catch (error) {
-  console.error('Failed to create keys:', error);
+  const e = error as DartWasmError;
+  if (e.code === 'InvalidInput') showError('That is not a valid recovery phrase');
+  else throw error;
 }
 
-// Async/await for async operations
 try {
   await PolymeshClient.connect(url);
 } catch (error) {
-  console.error('Connection failed:', error);
+  console.error('Connection failed:', (error as DartWasmError).code); // 'Chain' or 'InvalidInput'
 }
 ```
 
+An error without a `code` comes from the wasm-bindgen glue (a `number` passed for a `bigint`, an object of the wrong class, an object used after `free()` or `clear()`) and is a programming error.
+
 ### Memory Management
 
-WASM objects are automatically garbage collected by JavaScript. For most use cases, no manual cleanup is needed. For very large objects or tight loops, JavaScript's GC will handle cleanup automatically.
+Each WASM object owns memory inside the WASM instance. The JavaScript garbage collector frees it eventually, through a `FinalizationRegistry`, but not at a predictable time. Call `free()` on objects you are done with in long-running code, and `clear()` on secrets (`MasterSeed`, `AccountKeys`, `EncryptionKeyPair`), which zeroes them before freeing. Calling any method on an object after `free()` or `clear()` throws.
 
 ```typescript
-// Create and use keys
-const keys = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0);
+const seed = MasterSeed.fromMnemonic(mnemonic);
+const keys = seed.deriveAccountKeys(0);
+seed.clear(); // the seed is no longer needed: zero it now
+
 const pubKeys = keys.publicKeys();
-
-// Use pubKeys...
-
-// When keys and pubKeys go out of scope, JS GC will clean them up
+// ... use keys and pubKeys ...
+keys.clear();
+pubKeys.free();
 ```
 
 ## Performance Considerations
@@ -617,12 +639,12 @@ const proof = await generateProofInWorker(myKeys.toSecretKeyHex(), myDid);
 The WASM binary size depends on which build you use:
 
 **Default build** (`./build.sh`):
-- ~2-3 MB WASM binary
+- ~2.2 MB WASM binary (~0.8 MB gzipped)
 - Just proof generation APIs
 - Recommended for production
 
 **With PolymeshClient** (`./build_with_rust_client.sh`):
-- ~3-5 MB WASM binary
+- ~4.4 MB WASM binary (~1.7 MB gzipped)
 - Includes PolymeshClient and signers
 - For testing and development
 
@@ -676,26 +698,24 @@ const keys = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0);
 
 **Solution**: Update bundler configuration (see Integration Guide above).
 
-#### 3. "Memory access out of bounds"
+#### 3. `InvalidInput` errors
 
-**Problem**: Passing invalid data to WASM functions.
+**Problem**: An argument has the wrong type or is out of range. The library coerces nothing.
 
-**Solution**: Validate input data before passing to WASM:
+**Solution**: Pass the types the `.d.ts` names:
 ```typescript
-// Validate hex string length
-if (seedHex.length !== 64) {
-  throw new Error('Seed must be 64 hex characters (32 bytes)');
-}
+// 64-bit values are bigints: leaf indices and amounts
+state.setLeafIndex(BigInt(indexerRow.leafIndex)); // not a string or a number
+const proof = state.assetMintingProof(keys, path, did, 1000n);
 
-// Validate DID length
-if (did.replace('0x', '').length !== 64) {
-  throw new Error('DID must be 32 bytes (64 hex characters)');
-}
+// 32-bit values are integer numbers: asset IDs, leg IDs, block numbers
+const blockNumber = header.number.toNumber(); // not the Polkadot.js Codec
 
-// Validate amount
-if (amount <= 0n) {
-  throw new Error('Amount must be positive');
-}
+// Booleans are booleans
+const assetState = new AssetState(assetId, keys, frozen.isSome); // not the Option Codec
+
+// DIDs and settlement references are 32 bytes, as a Uint8Array or hex (0x optional)
+const did = identityId.toHex();
 ```
 
 #### 4. "PolymeshClient is not defined"
@@ -733,9 +753,9 @@ import { AccountKeys } from './pkg-web/polymesh_dart_wasm.js';
 // TypeScript types are included in the package
 ```
 
-#### 7. "Failed to decode" errors
+#### 7. "Failed to decode" errors (`DecodeFailed`, `TrailingBytes`, `UnsupportedStateVersion`)
 
-**Problem**: Invalid serialized data or format mismatch.
+**Problem**: Invalid serialized data or format mismatch. `TrailingBytes` means extra data follows the value, such as an `Option`-wrapped Polkadot.js `toU8a()`: pass `codec.unwrap().toU8a()`. `UnsupportedStateVersion` means an `AccountAssetState` saved by a pre-v1 build: recover it ([docs/RECOVERY.md](docs/RECOVERY.md)).
 
 **Solution**: Ensure data was serialized with the same version of the library:
 ```typescript
@@ -779,9 +799,30 @@ const res = await extrinsic.dryRun(signer);
 console.log('Dry run result:', res);
 ```
 
+## Checking the Examples
+
+`npm run examples:check` runs `node --check` on every `examples/*.js` and `examples/web/*.js`, and type-checks them and `examples/*.ts` with `tsc --allowJs --checkJs --noEmit` (`scripts/tsconfig.examples-check.json`, strict) against the built `.d.ts` files, so build first:
+
+```bash
+./build.sh                  # pkg-web (web/basic-keys.js) and pkg-node (node-example-keys.js)
+npm run build:node:client   # pkg-node-client: the client examples
+npm run examples:check
+```
+
+The client examples are the main type check of the `PolymeshClient` and `PolymeshSigner` API, so a client method an example doesn't call is type-checked only if `scripts/types-check-client.ts` names it (`npm run types-check` checks `scripts/types-check.ts` against `pkg-node/` and that file against `pkg-node-client/`, so it needs both builds). CI runs the check in its `build` job. The browser script is in `examples/web/`, whose `package.json` sets `"type": "module"`, so Node and tsc read it as an ES module on every Node version, without relying on Node's module syntax detection. `scripts/examples-env.d.ts` declares the few Node.js globals the examples use, so the check needs no `@types/node`.
+
+## Upgrading DART
+
+When `Cargo.toml` moves to a new `polymesh-dart` tag:
+
+- Re-check `src/core/decrypt.rs` against DART's own mediator and auditor decryption: it reimplements part of it (the mediator lookup with `affirmationKey`, the `maxAssetId` / `maxAmount` bounds), so a change in DART's leg encryption isn't caught by the compiler.
+- Regenerate the fixtures (`cargo test --lib dump_fixtures -- --ignored`, and the receiver fixtures with `dump_receiver_fixtures`) and the test vectors in `tests/vectors/` only for a deliberate format change, and record it in MIGRATION.md.
+- Check the chain's runtime: the client's API is generated from `metadata/polymesh-v8.2.1.v14.scale` (see [`metadata/README.md`](metadata/README.md)).
+
 ## Additional Resources
 
 - [wasm-bindgen Documentation](https://rustwasm.github.io/wasm-bindgen/)
 - [WASM Pack Guide](https://rustwasm.github.io/wasm-pack/)
 - [Polymesh DART Paper](https://assets.polymesh.network/P-DART-v1.pdf)
-- [GitHub Repository](https://github.com/PolymeshAssociation/polymesh-dart)
+- [GitHub Repository](https://github.com/PolymeshAssociation/confidential-assets-wasm)
+- [polymesh-dart](https://github.com/PolymeshAssociation/polymesh-dart) (the DART library)

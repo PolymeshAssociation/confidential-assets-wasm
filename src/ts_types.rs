@@ -2,10 +2,12 @@
 //!
 //! A binding parameter typed [`BalanceLike`], [`BytesLike`], [`DidLike`] or [`TextOrBytes`] is a
 //! `JsValue` that `crate::convert` parses; the type only changes what the `.d.ts` says, so it
-//! stops saying `any`. `AccountPublicKeyLike`, `EncryptionPublicKeyLike` and
-//! `AccountPublicKeysLike` are only declared here: the key parameters are `JsValue`s given those
-//! types with `unchecked_param_type`, and parsed with `crate::convert::parse_account_public_key`
-//! and its siblings.
+//! stops saying `any`. `AccountPublicKeyLike`, `EncryptionPublicKeyLike`,
+//! `AccountPublicKeysLike` and `AssetKeysLike` are only declared here: the key parameters are
+//! `JsValue`s given those types with `unchecked_param_type`, and parsed with
+//! `crate::convert::parse_account_public_key` and its siblings (`AssetKeysLike` by `new
+//! AssetState`, in `crate::asset`). The three key classes are branded here with a type-only property, so the
+//! `.d.ts` doesn't accept one key class where another is expected; the runtime is unchanged.
 
 use wasm_bindgen::prelude::*;
 
@@ -29,6 +31,15 @@ export type AccountPublicKeyLike = AccountPublicKey | BytesLike | ArrayBuffer | 
 export type EncryptionPublicKeyLike = EncryptionPublicKey | BytesLike | ArrayBuffer | ToU8a;
 /** An account's two public keys: an `AccountPublicKeys`, their 64-byte SCALE encoding (`BytesLike` or an `ArrayBuffer`), a `Codec` of it, or the `toJs()` object. */
 export type AccountPublicKeysLike = AccountPublicKeys | BytesLike | ArrayBuffer | ToU8a | { accountPublicKey: AccountPublicKeyLike; encryptionPublicKey: EncryptionPublicKeyLike };
+/** An asset's keys, as `new AssetState` takes them: the SCALE encoding of the chain's `confidentialAssets.keys(assetId)` value (`BytesLike`, an `ArrayBuffer`, or a number array of bytes from 0 to 255), or an object of hex-string keys (`0x`, `0X` or no prefix): `encKeys` (or the chain's name, `enc_keys`), the auditor and mediator encryption public keys, and `mediators`, the mediator account public keys. */
+export type AssetKeysLike = BytesLike | ArrayBuffer | readonly number[] | { encKeys: readonly string[]; mediators: readonly string[] } | { enc_keys: readonly string[]; mediators: readonly string[] };
+/** A type-only brand: without it the key classes are structurally alike, so TypeScript would accept one for another (an `AccountPublicKeys` or an `EncryptionPublicKey` as an `AccountPublicKeyLike`), which throws `InvalidInput` at runtime. The symbol isn't exported and the property doesn't exist at runtime. */
+declare const keyClass: unique symbol;
+export interface AccountPublicKey { readonly [keyClass]: 'AccountPublicKey'; }
+export interface EncryptionPublicKey { readonly [keyClass]: 'EncryptionPublicKey'; }
+export interface AccountPublicKeys { readonly [keyClass]: 'AccountPublicKeys'; }
+/** Keeps `keyClass` private: a `.d.ts` module with an `export {}` exports only what is marked `export`. */
+export {};
 /** The stable `code` of a `DartWasmError`. */
 export type DartErrorCode = 'InvalidInput' | 'DecodeFailed' | 'TrailingBytes' | 'UnsupportedStateVersion' | 'DecryptFailed' | 'AssetMismatch' | 'AmountMismatch' | 'NotMediator' | 'NoPendingState' | 'CommitmentMismatch' | 'ProofFailed' | 'UnknownTransitionKind' | 'Chain' | 'InvalidPassword' | 'UnsupportedFormat' | 'KeyMismatch' | 'Internal';
 /** Every error raised by the library's own code: an `Error` with `name` `"DartWasmError"` and a `code`. Errors raised by the wasm-bindgen glue are plain `Error`s or `TypeError`s without a `code`: argument-type and object-lifetime errors (a `number` for a `bigint` parameter, an object of the wrong class, an object used after `free()` or `clear()`, or reentrant use of an object), and the generated `toString()` of `LegBuilder` and `SettlementLeg`, which cannot serialize their `bigint` amount. Treat them as programming errors. */
@@ -44,6 +55,15 @@ export interface LegRef {
     settlementRef: string;
     /** The leg's index in the settlement. */
     legId: number;
+}
+/** The options of `tryDecryptAsMediatorOrAuditor`, on `SettlementLegEncrypted` and `SettlementLegsEncrypted`. It must be a plain object. `null` and `undefined`, for the object or any field, mean the option is absent; other properties are ignored. */
+export interface DecryptOptions {
+    /** The mediator's account (affirmation) public key. With it a leg the account mediates reports the `Mediator` role and the mediator's index; without it every decrypted leg reports `Auditor`. */
+    affirmationKey?: AccountPublicKeyLike | null;
+    /** The largest asset ID to accept, an integer from 0 to 2^32 - 1. A leg the key decrypts with a larger asset ID throws `AssetMismatch`. It is a validity bound, not a speed-up: it does not shorten decryption of legs the key can't decrypt, which are searched over every asset ID to tell `AssetMismatch` from not a party. On `SettlementLegsEncrypted` it applies to every leg. */
+    maxAssetId?: number | null;
+    /** The largest amount to accept. It bounds the amount search, whose time grows with it: pass the asset's total supply. A leg the key decrypts with a larger amount throws `AmountMismatch`. On `SettlementLegsEncrypted` it applies to every leg, whatever its asset: for legs of several assets pass the largest total supply among them, or leave it out. */
+    maxAmount?: BalanceLike | null;
 }
 /** One account state update observed on chain, for `AccountAssetState.applyObservedTransition`. */
 export interface ObservedTransition {

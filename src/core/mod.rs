@@ -4,5 +4,6 @@
 //! and convert the results back.
 
 pub mod codec;
+pub mod decrypt;
 pub mod parse;
 pub mod state_format;

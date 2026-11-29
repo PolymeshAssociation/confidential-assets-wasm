@@ -35,6 +35,14 @@ const EXPECTED_SPEC_NAME: &str = "polymesh_dev";
 /// The `spec_version` of Polymesh v8.2.1 (`8_002_010`).
 const EXPECTED_SPEC_VERSION: u32 = 8_002_010;
 
+/// The storage entries whose value or key is a `Compact` integer, as `Pallet.Entry`.
+///
+/// polymesh-api's codegen (3.8 and 3.9) drops the `Compact` wrapper from storage value and key
+/// types, so its generated query for such an entry decodes (or hashes) a plain integer, which is
+/// wrong. The client reads each entry listed here without the generated query (see
+/// `SettlementLegCountValue` in `src/client.rs`). Conversion fails if the metadata has any other.
+const KNOWN_COMPACT_STORAGE: &[&str] = &["ConfidentialAssets.SettlementLegCount"];
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -202,7 +210,62 @@ fn find_type(types: &PortableRegistry, path: &[String], params: &[Option<u32>]) 
     }
 }
 
+/// The storage entries whose value, or one of whose keys, is a `Compact` integer, as
+/// `Pallet.Entry`, in metadata order.
+fn compact_storage(m: &v16::RuntimeMetadataV16) -> Vec<String> {
+    let is_compact = |id: u32| {
+        matches!(
+            m.types.resolve(id).map(|t| &t.type_def),
+            Some(scale_info::TypeDef::Compact(_))
+        )
+    };
+    let mut found = Vec::new();
+    for p in &m.pallets {
+        for e in p.storage.iter().flat_map(|s| &s.entries) {
+            let compact = match &e.ty {
+                v14::StorageEntryType::Plain(value) => is_compact(value.id),
+                v14::StorageEntryType::Map {
+                    hashers,
+                    key,
+                    value,
+                } => {
+                    // Several keys are one tuple type, one field per hasher.
+                    let keys = match m.types.resolve(key.id).map(|t| &t.type_def) {
+                        Some(scale_info::TypeDef::Tuple(t)) if hashers.len() > 1 => {
+                            t.fields.iter().map(|f| f.id).collect()
+                        }
+                        _ => vec![key.id],
+                    };
+                    is_compact(value.id) || keys.into_iter().any(is_compact)
+                }
+            };
+            if compact {
+                found.push(format!("{}.{}", p.name, e.name));
+            }
+        }
+    }
+    found
+}
+
+/// Fails unless the compact storage entries are exactly [`KNOWN_COMPACT_STORAGE`].
+fn check_compact_storage(found: &[String]) -> Result<()> {
+    if found
+        .iter()
+        .map(String::as_str)
+        .ne(KNOWN_COMPACT_STORAGE.iter().copied())
+    {
+        return Err(format!(
+            "the storage entries with a Compact value or key are {found:?}, not \
+             {KNOWN_COMPACT_STORAGE:?}. polymesh-api's codegen generates a wrong query for \
+             them: read each one without it in the client (as src/client.rs reads \
+             SettlementLegCount), then update KNOWN_COMPACT_STORAGE"
+        ));
+    }
+    Ok(())
+}
+
 fn to_v14(m: v16::RuntimeMetadataV16) -> Result<v14::RuntimeMetadataV14> {
+    check_compact_storage(&compact_storage(&m))?;
     let ext = &m.extrinsic;
     if !ext.versions.contains(&4) {
         return Err(format!(
@@ -327,6 +390,26 @@ mod tests {
     #[test]
     fn baseline_version_passes() {
         assert_eq!(check_version("polymesh_dev", 8_002_010), Ok(()));
+    }
+
+    #[test]
+    fn baseline_compact_storage_is_known() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../metadata/polymesh-v8.2.1.scale"
+        );
+        let found = compact_storage(&v16_of(path).unwrap());
+        assert_eq!(found, KNOWN_COMPACT_STORAGE);
+        assert_eq!(check_compact_storage(&found), Ok(()));
+    }
+
+    #[test]
+    fn unknown_compact_storage_fails() {
+        let e = check_compact_storage(&[]).unwrap_err();
+        assert!(e.contains("are []"), "{e}");
+        let found = ["ConfidentialAssets.SettlementLegCount", "Other.Entry"].map(String::from);
+        let e = check_compact_storage(&found).unwrap_err();
+        assert!(e.contains("Other.Entry"), "{e}");
     }
 
     #[test]

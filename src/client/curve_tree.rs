@@ -168,8 +168,9 @@ impl AsyncCurveTreeBackend<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>
                 .asset_curve_tree_current_root()
                 .await?
         };
+        // The storage value is a `TimestampedTreeRoot`: the root, then its timestamp.
         if let Some(root) = root {
-            Ok(from_chain(&root)?)
+            Ok(from_chain(&root.root)?)
         } else {
             Err(Error::Other(format!(
                 "Root not found for block number {:?}",
@@ -367,8 +368,9 @@ impl AsyncCurveTreeBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>
                 .account_curve_tree_current_root()
                 .await?
         };
+        // The storage value is a `TimestampedTreeRoot`: the root, then its timestamp.
         if let Some(root) = root {
-            Ok(from_chain(&root)?)
+            Ok(from_chain(&root.root)?)
         } else {
             Err(Error::Other(format!(
                 "Root not found for block number {:?}",
@@ -606,8 +608,9 @@ impl AsyncCurveTreeBackend<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTre
                 .fee_account_curve_tree_current_root()
                 .await?
         };
+        // The storage value is a `TimestampedTreeRoot`: the root, then its timestamp.
         if let Some(root) = root {
-            Ok(from_chain(&root)?)
+            Ok(from_chain(&root.root)?)
         } else {
             Err(Error::Other(format!(
                 "Root not found for block number {:?}",

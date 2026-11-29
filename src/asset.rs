@@ -6,7 +6,9 @@ use polymesh_dart::{
 };
 use wasm_bindgen::prelude::*;
 
-use crate::convert::{array_buffer_bytes, is_array, uint8_array_bytes};
+use crate::convert::{
+    array_buffer_bytes, is_array, parse_optional_bool, parse_u32, uint8_array_bytes,
+};
 use crate::core::codec::{decode_exact, hex_decode, lower_hex_prefix};
 use crate::keys::{check_account_public_key, check_encryption_public_key, hex_key_error_code};
 
@@ -91,11 +93,57 @@ struct AssetKeysObject {
     mediators: Vec<String>,
 }
 
+/// A plain copy of the keys object's fields for serde to read, made with `Reflect`, so that a
+/// getter or `Proxy` trap that throws is `InvalidInput` `Asset keys could not be read` instead of
+/// an exception through serde's reads, which aren't `catch` imports. Each field serde reads
+/// (`enc_keys`, `encKeys`, `mediators`) is copied if the object has it (`in`, as serde checks), an
+/// array field element by element; any other value is copied as is, as serde reads it only through
+/// catching imports. serde then sees the same data, so its messages are unchanged. A value that
+/// isn't an object is returned as is, for serde's `invalid type` error.
+fn plain_asset_keys_object(keys: JsValue) -> WasmResult<JsValue> {
+    if !keys.is_object() {
+        return Ok(keys);
+    }
+    let unreadable = || WasmError::invalid_input("Asset keys could not be read");
+    let copy = js_sys::Object::new();
+    for name in ["enc_keys", "encKeys", "mediators"] {
+        let name = JsValue::from_str(name);
+        let value = js_sys::Reflect::get(&keys, &name).map_err(|_| unreadable())?;
+        if value.is_undefined() && !js_sys::Reflect::has(&keys, &name).map_err(|_| unreadable())? {
+            continue;
+        }
+        let value = match is_array(&value) {
+            Some(true) => plain_array(&value).ok_or_else(unreadable)?,
+            Some(false) => value,
+            None => return Err(unreadable()),
+        };
+        js_sys::Reflect::set(&copy, &name, &value)
+            .map_err(|_| WasmError::internal("Failed to copy the asset keys"))?;
+    }
+    Ok(copy.into())
+}
+
+/// A plain copy of `array`, read through `Reflect`: `None` if a read throws or its `length` isn't
+/// an array length.
+fn plain_array(array: &JsValue) -> Option<JsValue> {
+    let length = js_sys::Reflect::get(array, &JsValue::from_str("length"))
+        .ok()?
+        .as_f64()
+        .filter(|n| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n))?;
+    let copy = js_sys::Array::new();
+    for i in 0..length as u32 {
+        copy.push(&js_sys::Reflect::get_u32(array, i).ok()?);
+    }
+    Some(copy.into())
+}
+
 /// Converts `{ enc_keys | encKeys, mediators }` with hex-string keys (`0x`, `0X` or no prefix).
 /// A wrong shape is `DecodeFailed`; a key that isn't hex is `InvalidInput`, and hex that isn't a
 /// key, a point off the curve or the identity is `DecodeFailed`, as in the `AccountPublicKey` and
-/// `EncryptionPublicKey` constructors.
+/// `EncryptionPublicKey` constructors. A getter or `Proxy` trap that throws is `InvalidInput`
+/// (see [`plain_asset_keys_object`]).
 fn convert_asset_keys_object(keys: JsValue) -> WasmResult<NativeAssetKeys> {
+    let keys = plain_asset_keys_object(keys)?;
     let object: AssetKeysObject = serde_wasm_bindgen::from_value(keys).map_err(|e| {
         WasmError::decode_failed(format!("Failed to decode asset keys from object: {}", e))
     })?;
@@ -164,16 +212,21 @@ impl AssetState {
     ///
     /// # Arguments
     /// * `asset_id` - The unique identifier for this confidential asset (as a number).
-    /// * `asset_keys` - Either the SCALE-encoded `AssetKeys` as a `Uint8Array` or hex string, or an object
+    /// * `asset_keys` - An `AssetKeysLike`: either the SCALE-encoded `AssetKeys` as a
+    ///   `Uint8Array`, an `ArrayBuffer`, a number array or a hex string, or an object
     ///   `{ encKeys, mediators }` where `encKeys` are the auditor and mediator encryption public keys
     ///   and `mediators` are the mediator account public keys, each as a hex string.
-    /// * `frozen` - Whether the asset is frozen. Defaults to `false`.
+    /// * `frozen` - Whether the asset is frozen: `true` or `false`. `null` or `undefined` means
+    ///   `false`. Pass a boolean, such as the chain's `assetFrozen(assetId).isSome`, not the
+    ///   Codec itself.
     ///
     /// # Returns
     /// A new `AssetState` object.
     ///
     /// # Errors
     /// * Throws an error if any key cannot be decoded or is invalid, or the bytes have trailing data.
+    /// * `InvalidInput` if `frozen` is not a boolean, `null` or `undefined` (`"false"`, `1` or a
+    ///   Codec is not coerced).
     ///
     /// # Examples
     /// ```javascript
@@ -187,15 +240,18 @@ impl AssetState {
     /// ```
     #[wasm_bindgen(constructor)]
     pub fn new(
-        asset_id: AssetId,
-        asset_keys: JsValue,
-        frozen: Option<bool>,
+        #[wasm_bindgen(unchecked_param_type = "number")] asset_id: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "AssetKeysLike")] asset_keys: JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "boolean | null")] frozen: Option<JsValue>,
     ) -> Result<AssetState, JsValue> {
+        let asset_id = parse_u32(&asset_id, "assetId")?;
+        let keys = convert_chain_asset_keys(asset_keys)?;
+        let frozen = parse_optional_bool(frozen, "frozen")?.unwrap_or(false);
         Ok(AssetState {
             inner: NativeAssetState {
                 asset_id,
-                frozen: frozen.unwrap_or(false),
-                keys: convert_chain_asset_keys(asset_keys)?,
+                frozen,
+                keys,
             },
         })
     }

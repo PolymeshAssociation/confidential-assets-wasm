@@ -36,6 +36,7 @@ test('covers exactly the bindings a wasm test or script calls', () => {
     'Gadget.render', // scripts/demo.mjs
     'Gadget.reset', // the wasm test module of src/lib.rs
     'Widget.commitPendingState', // tests/wasm_widget.rs, which names Widget
+    'Widget.rotate', // tests/wasm_receivers.rs and scripts/demo.mjs, on a Widget
     'makeWidget()', // tests/wasm_widget.rs, as make_widget
     'ping()', // scripts/demo.mjs, as dart.ping
   ]);
@@ -56,6 +57,22 @@ test('a name used only in a non-wasm #[cfg(test)] module or test file is not cov
 test('a method is covered only where its class is named', () => {
   const { untested } = check({ dts, root: fixtures, allow: [] });
   assert.ok(untested.includes('Gadget.commitPendingState'));
+});
+
+test('a method called on a receiver of another class is not covered', () => {
+  const { untested } = check({ dts, root: fixtures, allow: [] });
+  assert.ok(untested.includes('Gadget.commitPendingState')); // Rust: `w: Widget`
+  assert.ok(untested.includes('Gadget.rotate')); // Rust `make_widget().rotate()`, JS `new dart.Widget()`
+});
+
+test('a method is covered only when called, not when only read', () => {
+  const { untested } = check({ dts, root: fixtures, allow: [] });
+  assert.ok(untested.includes('Widget.flip'));
+});
+
+test('a function definition is not a call', () => {
+  const { untested } = check({ dts, root: fixtures, allow: [] });
+  assert.ok(untested.includes('tick()'));
 });
 
 test('a member is covered only when accessed, not by a variable of the same name', () => {
@@ -87,7 +104,7 @@ test('#[cfg(test)] mod x; has no body', () => {
 test('the exact allow-list passes', () => {
   const r = run('allow.json');
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /14 exported bindings, 5 tested, 9 allow-listed/);
+  assert.match(r.stdout, /18 exported bindings, 6 tested, 12 allow-listed/);
 });
 
 test('stale allow-list entries fail', () => {
@@ -129,7 +146,7 @@ test('an allow-list object with unsorted keys fails', () => {
 test('several allow-lists: their union, each binding in one', () => {
   const r = run('allow-split-array.json', 'allow-split-reasons.json');
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /14 exported bindings, 5 tested, 9 allow-listed/);
+  assert.match(r.stdout, /18 exported bindings, 6 tested, 12 allow-listed/);
 
   const both = run('allow.json', 'allow-split-reasons.json');
   assert.equal(both.status, 1);

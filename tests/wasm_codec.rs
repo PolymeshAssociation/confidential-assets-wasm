@@ -104,7 +104,7 @@ roundtrip!(
     account_asset_registration_proof,
     AccountAssetRegistrationProof,
     issuer_keys()
-        .register_account_asset_proof(1, did(), JsValue::UNDEFINED)
+        .register_account_asset_proof(JsValue::from(1), did(), JsValue::UNDEFINED)
         .unwrap()
         .get_proof()
 );
@@ -112,7 +112,7 @@ roundtrip!(
     batched_account_asset_registration_proof,
     BatchedAccountAssetRegistrationProof,
     issuer_keys()
-        .register_account_asset_proof(1, did(), JsValue::UNDEFINED)
+        .register_account_asset_proof(JsValue::from(1), did(), JsValue::UNDEFINED)
         .unwrap()
         .get_batched_proof()
 );
@@ -168,7 +168,11 @@ roundtrip!(
 roundtrip!(
     settlement_leg_encrypted,
     SettlementLegEncrypted,
-    settlement_proof().get_encrypted_legs().get_leg(0).unwrap()
+    settlement_proof()
+        .get_encrypted_legs()
+        .get_leg(JsValue::from(0))
+        .unwrap()
+        .unwrap()
 );
 roundtrip!(
     asset_state,
@@ -226,7 +230,11 @@ fn settlement_proof_block_is_the_asset_path_block() {
 /// `SettlementLegEncrypted.fromBareHex` takes the payload without its SCALE length prefix.
 #[wasm_bindgen_test]
 fn settlement_leg_encrypted_from_bare_hex() {
-    let leg = settlement_proof().get_encrypted_legs().get_leg(0).unwrap();
+    let leg = settlement_proof()
+        .get_encrypted_legs()
+        .get_leg(JsValue::from(0))
+        .unwrap()
+        .unwrap();
     let bytes = leg.to_bytes();
     let bare = SettlementLegEncrypted::from_bare_hex(&leg.to_hex()).err();
     assert!(bare.is_some(), "the prefixed hex is not a bare payload");
@@ -262,21 +270,31 @@ fn account_path_from_bytes_returns_account_type() {
 /// is `InvalidInput`, and the builder stays usable.
 #[wasm_bindgen_test]
 fn set_node_at_index_out_of_range_errors() {
-    let mut builder = AssetLeafPathBuilder::new(0, 2, 1).unwrap();
+    let mut builder = AssetLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
     let len = builder.get_node_locations().len();
     assert!(len > 0);
     let node = || Some(JsValue::from(js_sys::Uint8Array::from(&[1u8, 2, 3][..])));
     assert_eq!(
-        code(builder.set_node_at_index(len, node()).err().unwrap()),
+        code(
+            builder
+                .set_node_at_index(JsValue::from(len), node())
+                .err()
+                .unwrap()
+        ),
         "InvalidInput"
     );
     // Still usable: the last valid index is checked (and fails only on the bytes), and a node
     // can be removed.
     assert_eq!(
-        code(builder.set_node_at_index(len - 1, node()).err().unwrap()),
+        code(
+            builder
+                .set_node_at_index(JsValue::from(len - 1), node())
+                .err()
+                .unwrap()
+        ),
         "DecodeFailed"
     );
-    assert!(builder.set_node_at_index(0, None).is_ok());
+    assert!(builder.set_node_at_index(JsValue::from(0), None).is_ok());
     assert_eq!(builder.get_node_locations().len(), len);
 }
 
@@ -292,15 +310,20 @@ fn not_bytes() -> Vec<JsValue> {
 
 #[wasm_bindgen_test]
 fn leaf_path_builder_setters_reject_non_bytes() {
-    let mut asset = AssetLeafPathBuilder::new(0, 2, 1).unwrap();
-    let mut account = AccountLeafPathBuilder::new(0, 2, 1).unwrap();
+    let mut asset = AssetLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
+    let mut account = AccountLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
     for v in not_bytes() {
         assert_eq!(
             code(asset.set_leaf(0, Some(v.clone())).err().unwrap()),
             "InvalidInput"
         );
         assert_eq!(
-            code(asset.set_node_at_index(0, Some(v.clone())).err().unwrap()),
+            code(
+                asset
+                    .set_node_at_index(JsValue::from(0), Some(v.clone()))
+                    .err()
+                    .unwrap()
+            ),
             "InvalidInput"
         );
         assert_eq!(
@@ -308,7 +331,12 @@ fn leaf_path_builder_setters_reject_non_bytes() {
             "InvalidInput"
         );
         assert_eq!(
-            code(account.set_node_at_index(0, Some(v)).err().unwrap()),
+            code(
+                account
+                    .set_node_at_index(JsValue::from(0), Some(v))
+                    .err()
+                    .unwrap()
+            ),
             "InvalidInput"
         );
     }
@@ -321,7 +349,7 @@ fn leaf_path_builder_setters_reject_trailing_bytes() {
     let path_bytes = path.to_bytes();
     // An `AssetLeafPathAndRoot` starts with its 32-byte leaf.
     let mut leaf = path_bytes[..32].to_vec();
-    let mut builder = AssetLeafPathBuilder::new(0, 2, 1).unwrap();
+    let mut builder = AssetLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
     let as_js = |b: &[u8]| Some(JsValue::from(js_sys::Uint8Array::from(b)));
     assert!(builder.set_leaf(0, as_js(&leaf)).is_ok());
     leaf.push(0x00);
@@ -411,18 +439,23 @@ fn array_buffer_arguments_are_left_unchanged() {
         AccountPublicKeys::new(object(acct_hex.clone(), b)).unwrap();
     });
     let legs = settlement_proof().get_encrypted_legs();
-    let leg = legs.get_leg(0).unwrap();
+    let leg = legs.get_leg(JsValue::from(0)).unwrap().unwrap();
     let pair = keys.encryption_key_pair();
+    let options = |b: JsValue| {
+        let options = js_sys::Object::new();
+        js_sys::Reflect::set(&options, &"affirmationKey".into(), &b).unwrap();
+        Some(JsValue::from(options))
+    };
     unchanged(&acct, "SettlementLegsEncrypted affirmationKey", &|b| {
-        legs.try_decrypt_as_mediator_or_auditor(&pair, Some(b), None)
+        legs.try_decrypt_as_mediator_or_auditor(&pair, options(b))
             .unwrap();
     });
     unchanged(&acct, "SettlementLegEncrypted affirmationKey", &|b| {
-        leg.try_decrypt_as_mediator_or_auditor(&pair, None, Some(b), None)
+        leg.try_decrypt_as_mediator_or_auditor(&pair, options(b))
             .unwrap();
     });
     unchanged(&asset_keys, "new AssetState", &|b| {
-        AssetState::new(1, b, None).unwrap();
+        AssetState::new(JsValue::from(1), b, None).unwrap();
     });
 }
 
@@ -465,4 +498,154 @@ fn string_arguments_reject_non_strings() {
             .to_hex(),
         root.to_hex()
     );
+}
+
+/// A leaf path fixture of `tests/fixtures/leaf_path/`, written by the native
+/// `dump_leaf_path_fixtures` test: what a host reads from the chain to build one leaf's path (the
+/// leaves and inner nodes the builder asks for, in its order, and the root), and the path the
+/// tree itself gives for that leaf.
+fn leaf_path_fixture(json: &str) -> serde_json::Value {
+    serde_json::from_str(json).unwrap()
+}
+
+/// A fixture's hex string as `BytesLike`, or `None` for `null` (a slot the tree has no value in).
+fn hex_or_none(value: &serde_json::Value) -> Option<JsValue> {
+    if value.is_null() {
+        None
+    } else {
+        Some(JsValue::from_str(value.as_str().expect("a hex string")))
+    }
+}
+
+/// Fills `$builder` from the fixture `$f` as a host fills it from the chain, after checking the
+/// leaves and nodes it asks for: `getLeafIndices()` is the fixture's leaves, `getMinLeafIndex()`
+/// and `getMaxLeafIndex()` their range (exclusive), and `getNodeLocations()` one per fixture node.
+macro_rules! fill_leaf_path_builder {
+    ($builder:expr, $f:expr) => {{
+        let builder = &mut $builder;
+        let f = &$f;
+        assert_eq!(builder.get_l(), 64);
+        assert_eq!(builder.get_m(), 1);
+        let indices = builder.get_leaf_indices();
+        let expected: Vec<u64> = f["leafIndices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i.as_u64().unwrap())
+            .collect();
+        assert_eq!(indices, expected);
+        assert_eq!(builder.get_min_leaf_index(), *indices.iter().min().unwrap());
+        // The maximum is exclusive: one past the largest index.
+        assert_eq!(
+            builder.get_max_leaf_index(),
+            *indices.iter().max().unwrap() + 1
+        );
+        let leaf_index = f["leafIndex"].as_u64().unwrap();
+        assert!(builder.get_min_leaf_index() <= leaf_index);
+        assert!(leaf_index < builder.get_max_leaf_index());
+
+        let leaves = f["leaves"].as_array().unwrap();
+        assert_eq!(leaves.len(), indices.len());
+        for (index, leaf) in indices.iter().zip(leaves) {
+            builder.set_leaf(*index, hex_or_none(leaf)).unwrap();
+        }
+        let nodes = f["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), builder.get_node_locations().len());
+        for (k, node) in nodes.iter().enumerate() {
+            builder
+                .set_node_at_index(JsValue::from(k as u32), hex_or_none(node))
+                .unwrap();
+        }
+        builder
+            .set_root_js(JsValue::from_str(f["root"].as_str().unwrap()))
+            .unwrap();
+    }};
+}
+
+/// A host that fills an `AssetLeafPathBuilder` with what the chain holds builds the path the tree
+/// itself gives, with or without the root.
+#[wasm_bindgen_test]
+fn asset_leaf_path_builder_builds_the_tree_path() {
+    let f = leaf_path_fixture(fixture!("leaf_path/asset.json"));
+    let mut builder = AssetLeafPathBuilder::new(
+        f["leafIndex"].as_u64().unwrap(),
+        JsValue::from(f["height"].as_u64().unwrap() as u32),
+        JsValue::from(f["blockNumber"].as_u64().unwrap() as u32),
+    )
+    .unwrap();
+    fill_leaf_path_builder!(builder, f);
+    let path = builder.build_leaf_path_with_root().unwrap();
+    assert_eq!(path.to_hex(), f["pathAndRoot"].as_str().unwrap());
+    assert_eq!(
+        path.get_block_number().unwrap() as u64,
+        f["blockNumber"].as_u64().unwrap()
+    );
+    let path = builder.build_leaf_path().unwrap();
+    assert_eq!(path.to_hex(), f["path"].as_str().unwrap());
+}
+
+/// The same for an `AccountLeafPathBuilder`, which builds only the path with its root.
+#[wasm_bindgen_test]
+fn account_leaf_path_builder_builds_the_tree_path() {
+    let f = leaf_path_fixture(fixture!("leaf_path/account.json"));
+    let mut builder = AccountLeafPathBuilder::new(
+        f["leafIndex"].as_u64().unwrap(),
+        JsValue::from(f["height"].as_u64().unwrap() as u32),
+        JsValue::from(f["blockNumber"].as_u64().unwrap() as u32),
+    )
+    .unwrap();
+    fill_leaf_path_builder!(builder, f);
+    let path = builder.build_leaf_path_with_root().unwrap();
+    assert_eq!(path.to_hex(), f["pathAndRoot"].as_str().unwrap());
+    assert_eq!(
+        path.get_block_number().unwrap() as u64,
+        f["blockNumber"].as_u64().unwrap()
+    );
+}
+
+/// An `AccountAssetRegistration` gives its proof four ways, all the same proof:
+/// `getProofBytes()` is `getProof().toBytes()`, and `getBatchedProofBytes()` is
+/// `getBatchedProof().toBytes()`, a SCALE vector holding that one proof (compact length 1, then
+/// the proof).
+#[wasm_bindgen_test]
+fn account_asset_registration_gives_one_proof() {
+    let registration: AccountAssetRegistration = issuer_keys()
+        .register_account_asset_proof(JsValue::from(1), did(), JsValue::UNDEFINED)
+        .unwrap();
+    let proof = registration.get_proof().to_bytes();
+    assert_eq!(registration.get_proof_bytes(), proof);
+    let batched = registration.get_batched_proof_bytes();
+    assert_eq!(registration.get_batched_proof().to_bytes(), batched);
+    assert_eq!(batched, [&[4u8][..], &proof].concat());
+}
+
+/// `AssetState`'s counts and JSON: the codec fixture's asset has two auditors and one mediator,
+/// and `toJson()` gives its ID, frozen flag and keys, each key as `0x` hex.
+#[wasm_bindgen_test]
+fn asset_state_counts_and_json() {
+    let asset = AssetState::from_hex(fixture!("codec/AssetState.hex")).unwrap();
+    assert_eq!(asset.auditor_count(), 2);
+    assert_eq!(asset.mediator_count(), 1);
+    let json: serde_json::Value = serde_json::from_str(&asset.to_json().unwrap()).unwrap();
+    assert_eq!(json["asset_id"], 0);
+    assert_eq!(json["frozen"], false);
+    let enc_keys = json["keys"]["enc_keys"].as_array().unwrap();
+    let mediators = json["keys"]["mediators"].as_array().unwrap();
+    assert_eq!(enc_keys.len(), 2);
+    assert_eq!(mediators.len(), 1);
+    for key in enc_keys.iter().chain(mediators) {
+        let key = key.as_str().unwrap();
+        assert!(key.starts_with("0x") && key.len() == 66, "{key}");
+    }
+}
+
+/// `SettlementLegs.legCount()` counts the decrypted legs: the codec fixture's settlement has one
+/// leg, which its sender (the issuer) decrypts.
+#[wasm_bindgen_test]
+fn decrypted_settlement_legs_count() {
+    let legs = settlement_proof().get_encrypted_legs();
+    assert_eq!(legs.leg_count(), 1);
+    let decrypted: SettlementLegs = legs.try_decrypt(&issuer_keys()).unwrap();
+    assert_eq!(decrypted.leg_count(), 1);
+    assert!(decrypted.get_leg(JsValue::from(0)).unwrap().is_some());
 }

@@ -52,12 +52,47 @@
 //! has affirmed it, so the sender's counter is 0. The files are named as in `receiver/`:
 //! `sender/state.hex` (after the mint is committed, with its leaf index set), `sender/path.hex`,
 //! `sender/leg.hex` and `sender/settlement_ref.hex`.
+//!
+//! The affirmed sender fixtures in `tests/fixtures/sender_affirmed/` are written the same way,
+//! from a third seed, by `dump_sender_affirmed_fixtures`:
+//!
+//! ```sh
+//! cargo test --lib dump_sender_affirmed_fixtures -- --ignored
+//! ```
+//!
+//! The sender is account 0 of `issuer_mnemonic.txt`, registered for asset 0, the only asset, with
+//! `SENDER_MINTED` (1000) minted; the asset has one mediator, account 2; the receiver is account
+//! 1, which is not registered. One settlement leg (leg 0) of `LEG_AMOUNT` (250) goes from the
+//! sender to the receiver, and the sender has affirmed it, so its balance is 750 and its counter
+//! is 1. The files are named as in `receiver/`: `sender_affirmed/state.hex` (after the affirmation
+//! is committed, with its new leaf index set), `sender_affirmed/path.hex`,
+//! `sender_affirmed/leg.hex` and `sender_affirmed/settlement_ref.hex`. They build the sender's
+//! counter update and revert, and account 2's mediator affirmation.
+//!
+//! The leaf path fixtures in `tests/fixtures/leaf_path/`, for the `AssetLeafPathBuilder` and
+//! `AccountLeafPathBuilder` tests in `tests/wasm_codec.rs`, are written by
+//! `dump_leaf_path_fixtures`, from a fourth seed:
+//!
+//! ```sh
+//! cargo test --lib dump_leaf_path_fixtures -- --ignored
+//! ```
+//!
+//! `asset.json` is asset 1's leaf in an asset tree of three assets with no keys, and
+//! `account.json` the second of three account registrations' leaves (accounts 0, 1 and 2 of
+//! `issuer_mnemonic.txt`, for asset 0). Each holds what a host reads from the chain to build that
+//! leaf's path with the builder: `leafIndex`, the tree's `height`, the `blockNumber`, the
+//! builder's `leafIndices` and the `leaves` at them, one `nodes` entry per builder node location
+//! (in the builder's order; `null` where the tree has none), the `root`, all as SCALE hex; and the
+//! tree's own path for the leaf: `pathAndRoot` (and, for the asset tree, `path`, the path alone).
 
 use std::path::{Path, PathBuf};
 
 use codec::Encode;
 use polymesh_dart::{
-    curve_tree::{CompressedLeafValue, CurveTreeWithBackend, FeeAccountTreeConfig},
+    curve_tree::{
+        CompressedLeafValue, CurveTreeBackend, CurveTreeConfig, CurveTreeWithBackend,
+        FeeAccountTreeConfig,
+    },
     AccountAssetRegistrationProof as NativeAccountAssetRegistrationProof, AccountStateUpdate,
     AssetMintingProof as NativeAssetMintingProof, LegBuilder, LegConfig, LegRef, LegRole,
     LegRoleKind, MediatorAffirmationProof as NativeMediatorAffirmationProof,
@@ -74,6 +109,7 @@ use rand_chacha::ChaCha20Rng;
 
 use super::{fixed_keys, mint, Holder, TestLedger, DID};
 use crate::core::codec::hex_encode;
+use crate::curve_tree::LeafPathBuilder;
 use crate::{AccountAssetState, MasterSeed};
 
 /// The issuer's mnemonic: the BIP-39 test vector, so the fixture is easy to recognise.
@@ -91,6 +127,12 @@ const RECEIVER_FIXTURES_SEED: u64 = u64::from_le_bytes(*b"receiver");
 
 /// The seed of the RNG that `dump_sender_fixtures` builds its proofs with.
 const SENDER_FIXTURES_SEED: u64 = u64::from_le_bytes(*b"sender\0\0");
+
+/// The seed of the RNG that `dump_sender_affirmed_fixtures` builds its proofs with.
+const SENDER_AFFIRMED_FIXTURES_SEED: u64 = u64::from_le_bytes(*b"affirmed");
+
+/// The seed of the RNG that `dump_leaf_path_fixtures` builds its registrations with.
+const LEAF_PATH_FIXTURES_SEED: u64 = u64::from_le_bytes(*b"leafpath");
 
 fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -492,4 +534,289 @@ fn dump_sender_fixtures() {
     ledger
         .verify_instant_sender_affirmation(&instant, &leg_enc)
         .expect("instant sender affirmation verifies");
+}
+
+#[test]
+#[ignore = "writes tests/fixtures/sender_affirmed/; run it by hand to regenerate them"]
+fn dump_sender_affirmed_fixtures() {
+    let mut rng = ChaCha20Rng::seed_from_u64(SENDER_AFFIRMED_FIXTURES_SEED);
+    let dir = fixtures_dir().join("sender_affirmed");
+    std::fs::create_dir_all(&dir).expect("create tests/fixtures/sender_affirmed");
+
+    let seed = MasterSeed::from_mnemonic(ISSUER_MNEMONIC.to_string(), None).unwrap();
+    let sender = seed.derive_account_keys_at(0).unwrap().inner.clone();
+    let receiver = seed.derive_account_keys_at(1).unwrap().inner.clone();
+    let mediator = seed.derive_account_keys_at(2).unwrap().inner.clone();
+
+    let mut ledger = TestLedger::new();
+    let asset = ledger.create_asset(&[mediator.public_keys()], &[]);
+
+    // Register the sender, and mint to it.
+    let (registration, mut state) = NativeAccountAssetRegistrationProof::<()>::new(
+        &mut rng,
+        &sender,
+        asset.asset_id,
+        0,
+        &DID,
+        polymesh_dart::curve_tree::get_account_curve_tree_parameters(),
+        None,
+    )
+    .expect("registration proof");
+    ledger
+        .verify_registration(&registration, &DID)
+        .expect("registration verifies");
+    let leaf_index = ledger.insert_account_leaf(&registration.account_state_commitment);
+    let path = ledger.account_path(leaf_index);
+    let minting =
+        NativeAssetMintingProof::new(&mut rng, &sender, &DID, &mut state, &path, SENDER_MINTED)
+            .expect("minting proof");
+    ledger
+        .verify_minting(&minting, &DID)
+        .expect("minting verifies");
+    state.commit_pending_state().expect("commit the mint");
+    let leaf_index = ledger.insert_account_leaf(&minting.account_state_commitment());
+
+    // One leg from the sender to the receiver, which the sender affirms.
+    let settlement = SettlementBuilder::<()>::new(b"sender affirmed fixture")
+        .leg(LegBuilder {
+            sender: sender.public_keys(),
+            receiver: receiver.public_keys(),
+            asset: asset.clone(),
+            amount: LEG_AMOUNT,
+            config: LegConfig::default(),
+            public_enc_keys: vec![],
+        })
+        .encrypt_and_prove(&mut rng, ledger.asset_tree())
+        .expect("settlement proof");
+    ledger
+        .verify_settlement(&settlement)
+        .expect("settlement verifies");
+    let leg_ref = LegRef::new(settlement.settlement_ref(), 0);
+    let leg_enc = settlement.legs[0].leg_enc().clone();
+
+    let path = ledger.account_path(leaf_index);
+    let affirmation = NativeSenderAffirmationProof::new(
+        &mut rng, &sender, &leg_ref, LEG_AMOUNT, &leg_enc, &mut state, &path,
+    )
+    .expect("sender affirmation proof");
+    ledger
+        .verify_sender_affirmation(&affirmation, &leg_enc)
+        .expect("sender affirmation verifies");
+    state
+        .commit_pending_state()
+        .expect("commit the affirmation");
+    let leaf_index = ledger.insert_account_leaf(&affirmation.account_state_commitment());
+    assert_eq!(state.current_state.counter, 1);
+    assert_eq!(state.current_state.balance, SENDER_MINTED - LEG_AMOUNT);
+
+    let state = AccountAssetState {
+        inner: state,
+        leaf_index: Some(leaf_index),
+    };
+    let path = ledger.account_path(leaf_index);
+    write_hex(&dir.join("state.hex"), &state.to_bytes());
+    write_hex(&dir.join("path.hex"), &path.encode());
+    write_hex(&dir.join("leg.hex"), &leg_enc.encode());
+    write_hex(&dir.join("settlement_ref.hex"), &leg_ref.settlement_ref().0);
+
+    // The fixtures are what the wasm tests need: a counter update, a sender revert (each an
+    // alternative to the other, from the same state) and a mediator affirmation built from them
+    // verify.
+    let mut restored = AccountAssetState::from_bytes(&state.to_bytes()).unwrap();
+    let update = NativeSenderCounterUpdateProof::<()>::new(
+        &mut rng,
+        &sender,
+        &leg_ref,
+        &leg_enc,
+        LEG_AMOUNT,
+        &mut restored.inner,
+        &path,
+    )
+    .expect("counter update proof");
+    ledger
+        .verify_counter_update(&update, &leg_enc)
+        .expect("counter update verifies");
+    let mut restored = AccountAssetState::from_bytes(&state.to_bytes()).unwrap();
+    let revert = NativeSenderRevertAffirmationProof::<()>::new(
+        &mut rng,
+        &sender,
+        &leg_ref,
+        LEG_AMOUNT,
+        &leg_enc,
+        &mut restored.inner,
+        &path,
+    )
+    .expect("sender revert proof");
+    ledger
+        .verify_sender_revert(&revert, &leg_enc)
+        .expect("sender revert verifies");
+    let (_, role) = leg_enc
+        .try_decrypt_with_key(&mediator.enc, None, Some(&mediator.acct.public), None, None)
+        .expect("the mediator decrypts the leg");
+    let LegRole {
+        kind: LegRoleKind::Mediator,
+        index: Some(key_index),
+    } = role
+    else {
+        panic!("not the mediator: {role:?}");
+    };
+    let med_enc = leg_enc
+        .mediator_encryption(key_index)
+        .expect("mediator encryption");
+    NativeMediatorAffirmationProof::<()>::new(
+        &mut rng, &leg_ref, &med_enc, &mediator, key_index, true,
+    )
+    .expect("mediator affirmation proof")
+    .verify(&med_enc)
+    .expect("mediator affirmation verifies");
+}
+
+/// `bytes` as a JSON string of `0x` hex, or `null`.
+fn json_hex(bytes: Option<Vec<u8>>) -> String {
+    match bytes {
+        Some(bytes) => format!("\"{}\"", hex_encode(&bytes)),
+        None => "null".to_string(),
+    }
+}
+
+/// The leaf path fixture of leaf `leaf_index` of `tree` at its current block, as JSON members
+/// (without the braces), and the path a builder filled from them builds, which must be the tree's
+/// own. `extra` adds members built from that builder's tree.
+fn leaf_path_fixture<const L: usize, const M: usize, C: CurveTreeConfig>(
+    tree: &CurveTreeWithBackend<L, M, C>,
+    leaf_index: u64,
+    height: u8,
+    extra: impl Fn(
+        &CurveTreeWithBackend<L, M, C, LeafPathBuilder<L, M, C>, crate::Error>,
+    ) -> Vec<String>,
+) -> String {
+    let block_number = tree.get_block_number().expect("the tree's block");
+    let mut builder =
+        LeafPathBuilder::<L, M, C>::new(leaf_index, height, block_number).expect("a builder");
+    let leaves: Vec<Option<Vec<u8>>> = builder
+        .get_leaf_indices()
+        .iter()
+        .map(|&index| {
+            tree.backend
+                .get_leaf(index, None)
+                .expect("read a leaf")
+                .map(|leaf| leaf.encode())
+        })
+        .collect();
+    let nodes: Vec<Option<Vec<u8>>> = builder
+        .get_locations()
+        .iter()
+        .map(|&location| {
+            tree.backend
+                .get_inner_node(location, None)
+                .expect("read a node")
+                .map(|node| node.encode())
+        })
+        .collect();
+    let root = tree.fetch_root(None).expect("the tree's root").encode();
+
+    // A builder filled with them builds the tree's own path.
+    for (index, leaf) in builder.get_leaf_indices().into_iter().zip(&leaves) {
+        builder
+            .set_leaf(index, leaf.as_deref())
+            .expect("set a leaf");
+    }
+    for (k, node) in nodes.iter().enumerate() {
+        builder
+            .set_node_at_index(k, node.as_deref())
+            .expect("set a node");
+    }
+    builder.set_root(&root).expect("set the root");
+    let indices = builder.get_leaf_indices();
+    let built =
+        CurveTreeWithBackend::<L, M, C, LeafPathBuilder<L, M, C>, crate::Error>::new_with_backend(
+            builder,
+        )
+        .expect("a builder tree");
+    let path = built
+        .get_path_and_root(leaf_index, None)
+        .expect("the builder builds the path")
+        .encode();
+    let expected = tree
+        .get_path_and_root(leaf_index, None)
+        .expect("the tree's path")
+        .encode();
+    assert_eq!(path, expected, "the builder's path is the tree's");
+
+    let list = |items: Vec<String>| format!("[{}]", items.join(", "));
+    let mut members = vec![
+        format!("\"leafIndex\": {leaf_index}"),
+        format!("\"height\": {height}"),
+        format!("\"blockNumber\": {block_number}"),
+        format!(
+            "\"leafIndices\": {}",
+            list(indices.iter().map(|i| i.to_string()).collect())
+        ),
+        format!(
+            "\"leaves\": {}",
+            list(leaves.into_iter().map(json_hex).collect())
+        ),
+        format!(
+            "\"nodes\": {}",
+            list(nodes.into_iter().map(json_hex).collect())
+        ),
+        format!("\"root\": {}", json_hex(Some(root))),
+        format!("\"pathAndRoot\": {}", json_hex(Some(path))),
+    ];
+    members.extend(extra(&built));
+    members.join(",\n  ")
+}
+
+#[test]
+#[ignore = "writes tests/fixtures/leaf_path/; run it by hand to regenerate them"]
+fn dump_leaf_path_fixtures() {
+    let mut rng = ChaCha20Rng::seed_from_u64(LEAF_PATH_FIXTURES_SEED);
+    let dir = fixtures_dir().join("leaf_path");
+    std::fs::create_dir_all(&dir).expect("create tests/fixtures/leaf_path");
+    let write_json = |name: &str, members: String| {
+        std::fs::write(dir.join(name), format!("{{\n  {members}\n}}\n")).expect("write the fixture")
+    };
+
+    let seed = MasterSeed::from_mnemonic(ISSUER_MNEMONIC.to_string(), None).unwrap();
+    let mut ledger = TestLedger::new();
+    for _ in 0..3 {
+        ledger.create_asset(&[], &[]);
+    }
+    let asset_leaf = *ledger.asset_leaves.get(&1).expect("asset 1");
+    let members = leaf_path_fixture(
+        &ledger.asset_tree.tree,
+        asset_leaf,
+        polymesh_dart::ASSET_TREE_HEIGHT,
+        |built| {
+            let path = built
+                .get_path_to_leaf(asset_leaf, 0, None)
+                .expect("the builder builds the path alone");
+            let path = polymesh_dart::WrappedCanonical::wrap(&path).expect("wrap the path");
+            vec![format!("\"path\": {}", json_hex(Some(path.encode())))]
+        },
+    );
+    write_json("asset.json", members);
+
+    let mut leaf_indices = vec![];
+    for account in 0..3 {
+        let keys = seed.derive_account_keys_at(account).unwrap().inner.clone();
+        let (registration, _) = NativeAccountAssetRegistrationProof::<()>::new(
+            &mut rng,
+            &keys,
+            0,
+            0,
+            &DID,
+            polymesh_dart::curve_tree::get_account_curve_tree_parameters(),
+            None,
+        )
+        .expect("registration proof");
+        leaf_indices.push(ledger.insert_account_leaf(&registration.account_state_commitment));
+    }
+    let members = leaf_path_fixture(
+        &ledger.account_tree,
+        leaf_indices[1],
+        polymesh_dart::ACCOUNT_TREE_HEIGHT,
+        |_| vec![],
+    );
+    write_json("account.json", members);
 }

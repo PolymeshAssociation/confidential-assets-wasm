@@ -22,7 +22,7 @@ fn registration_state() -> AccountAssetState {
         .derive_account_keys(JsValue::from(0.0))
         .unwrap();
     keys.register_account_asset_proof(
-        1,
+        JsValue::from(1),
         JsValue::from_str(VALID_DID).unchecked_into(),
         JsValue::UNDEFINED,
     )

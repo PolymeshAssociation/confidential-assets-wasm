@@ -13,3 +13,9 @@ const end = [1, 2];
 const file = { version: 1, parts: [...end], widget: new dart.Widget() };
 const ping = dart.ping;
 console.log(file, ping);
+
+// `w` is a Widget: `w.rotate()` doesn't cover Gadget.rotate, and reading `w.flip` doesn't call it.
+const w = new dart.Widget();
+w.rotate();
+const flip = w.flip;
+console.log(flip);

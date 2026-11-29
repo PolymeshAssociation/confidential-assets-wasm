@@ -48,8 +48,6 @@ mod keys;
 #[cfg(feature = "polymesh-client")]
 mod polymesh_api;
 mod recovery;
-// Its `getter_with_clone` structs get generated `.clone()` getters for their `Copy` fields too.
-#[allow(clippy::clone_on_copy)]
 mod settlement;
 #[cfg(test)]
 mod test_support;
@@ -67,15 +65,18 @@ pub use keys::*;
 pub use recovery::bindings::nullifier_prefix;
 pub use settlement::*;
 
-/// Converts between two types with the same SCALE encoding.
+/// Converts between two types with the same SCALE encoding. `T2` must decode all of `t1`'s
+/// bytes: a value with bytes left over (such as a chain struct with more fields than the native
+/// type) has a different encoding, and fails like one that doesn't decode.
 pub fn scale_convert<T1: codec::Encode, T2: codec::Decode>(t1: &T1) -> WasmResult<T2> {
     let buf = t1.encode();
-    T2::decode(&mut buf.as_slice()).map_err(|e| {
-        WasmError::internal(format!(
+    crate::core::codec::decode_exact_with(&buf, |cause| {
+        format!(
             "The two types don't have compatible SCALE encoding: {}",
-            e
-        ))
+            cause
+        )
     })
+    .map_err(|e| WasmError::internal(e.message))
 }
 
 /// Initialize the WASM module: sets up the console logger and the panic hook for better

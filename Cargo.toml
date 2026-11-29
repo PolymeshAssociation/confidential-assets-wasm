@@ -5,7 +5,7 @@ edition = "2021"
 description = "WebAssembly bindings for Polymesh DART"
 authors = ["Polymesh Labs"]
 license = "GPL-3.0"
-repository = "https://github.com/PolymeshAssociation/polymesh-dart"
+repository = "https://github.com/PolymeshAssociation/confidential-assets-wasm"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -132,6 +132,8 @@ base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
 ark-ec = { version = "0.5", default-features = false }
 ark-pallas = { version = "0.5", default-features = false, features = ["curve"] }
 ark-serialize = { version = "0.5", default-features = false }
+# The encryption secret key's inverse, for the mediator/auditor leg decryption (src/core/decrypt.rs).
+ark-ff = { version = "0.5", default-features = false }
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"
@@ -140,9 +142,10 @@ hkdf = "0.12.4"
 sha2 = "0.10.9"
 pbkdf2 = { version = "0.12.2", default-features = false, features = ["hmac"] }
 unicode-normalization = "0.1.25"
-ark-ff = { version = "0.5", default-features = false }
 # A seeded RNG, so the receiver fixtures regenerate byte for byte (src/test_support/fixtures.rs).
 rand_chacha = "0.3.1"
+# A test-only `DartLimits` with wider asset key limits (src/core/decrypt.rs).
+scale-info = { version = "2.11.6", default-features = false, features = ["derive"] }
 
 # native:
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

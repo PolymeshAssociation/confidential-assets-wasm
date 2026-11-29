@@ -51,12 +51,15 @@ The trusted issuer adds the claims with `PolymeshSigner.addConfidentialRoleClaim
 
 ## Usage
 
-### Browser (ES Modules)
+The builds differ in how the WASM module loads. Only the **web build** (`pkg-web/`, `wasm-pack --target web`) has a default export, the loader, which must be awaited before any other call. The **Node.js build** (`pkg-node/`) and the **bundler build** (`pkg/`) load the module on import and have no default export; their named `init()` (no argument, nothing to await) only sets up logging and runs on load anyway. Which build the package name `@polymesh/dart-wasm` resolves to is set by the package's entry points; the snippets below name the build they need.
+
+### Browser (ES Modules, web build)
 
 ```javascript
+// Web build only: the default export is the module loader.
 import init, { MasterSeed, generateMnemonic } from '@polymesh/dart-wasm';
 
-// Initialize the WASM module
+// Initialize the WASM module before any other call
 await init();
 
 // Generate a BIP-39 mnemonic; the user backs it up
@@ -70,9 +73,10 @@ const publicKeys = accountKeys.publicKeys();
 console.log('Public keys:', publicKeys.toJson());
 ```
 
-### Node.js
+### Node.js (Node.js build)
 
 ```javascript
+// No init call: the Node.js build loads the WASM module on require.
 const { MasterSeed, generateMnemonic } = require('@polymesh/dart-wasm');
 
 // Several accounts from one BIP-39 mnemonic
@@ -87,16 +91,10 @@ console.log('Encryption public key:', publicKeys.encryptionPublicKey().toJson())
 
 ### TypeScript
 
-```typescript
-import init, { 
-  AccountKeys, 
-  AccountPublicKeys,
-  AssetState,
-  MasterSeed,
-  generateMnemonic
-} from '@polymesh/dart-wasm';
+The same types come with every build. In Node.js or with a bundler there is nothing to initialize:
 
-await init();
+```typescript
+import { AccountKeys, AccountPublicKeys, MasterSeed, generateMnemonic } from '@polymesh/dart-wasm';
 
 // Generate keys with full type safety
 const mnemonic: string = generateMnemonic();
@@ -104,12 +102,15 @@ const keys: AccountKeys = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0)
 const pubKeys: AccountPublicKeys = keys.publicKeys();
 ```
 
+With the web build, also `import init from '@polymesh/dart-wasm'` and `await init()` first, as in the browser snippet. The `.d.ts` uses `Symbol.dispose`, so compile with the `esnext` library (`"lib": ["esnext"]`, or add `esnext.disposable`); in Node.js projects, `@types/node` also declares `Symbol.dispose`, so with it installed no `esnext` lib is needed. `examples/node-example-typescript.ts` is a complete Node.js program, type-checked by `npm run examples:check`.
+
 ## Building from Source
 
 ### Prerequisites
 
-- Rust (latest stable) with the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`)
-- wasm-pack (`cargo install wasm-pack`)
+- Rust via rustup. The repository pins its toolchain in `rust-toolchain.toml` (`nightly-2026-09-01`, Polymesh v8.2.1's, with the `wasm32-unknown-unknown` target and clippy); rustup installs it on the first build in the repository
+- wasm-pack 0.15.1, the version CI uses (`cargo install wasm-pack --version 0.15.1 --locked`)
+- Node.js 22 or later for the Node.js build, the tests and the examples
 
 On Apple Silicon, if `wasm-pack` fails with `bad CPU type in executable`, the installed binary is an x86_64 build. Reinstall it with `cargo install --force wasm-pack`.
 
@@ -134,7 +135,7 @@ The built packages will be in:
 
 ## Testing
 
-`npm test` runs the native tests (`npm run test:native`) and the wasm tests in Node.js (`npm run test:wasm`, which is `wasm-pack test --node --release`). `npm run lint` runs rustfmt and clippy, and `npm run check:bindings`, after `./build.sh`, fails if an exported JS binding has no wasm test and isn't in `scripts/binding-coverage-allow.json` (its header comment gives the matching rules). `npm run test:scripts` tests that check against its fixtures. For the client: `npm run test:native:client` runs the native tests with `polymesh-client`, `npm run test:wasm:client` its wasm tests (`tests/wasm_client.rs`), and `npm run check:bindings:client`, after `npm run build:node:client` (a Node.js build with `dev-helpers`, in `pkg-node-client/`), runs the binding check over the client's bindings too, with `scripts/binding-coverage-allow-client.json`, which gives the reason each untested client binding is exempt (most need a live node).
+`npm test` runs the native tests (`npm run test:native`) and the wasm tests in Node.js (`npm run test:wasm`, which is `wasm-pack test --node --release`). `npm run examples:check`, after `./build.sh` and `npm run build:node:client`, runs `node --check` on every example in `examples/` and type-checks them with `tsc --allowJs --checkJs` against the built `.d.ts` (`scripts/tsconfig.examples-check.json`): the browser example against `pkg-web/`, `node-example-keys.js` against `pkg-node/`, and the client examples against `pkg-node-client/`, which makes it the type check of the `PolymeshClient` and `PolymeshSigner` API. `npm run lint` runs rustfmt and clippy, and `npm run check:bindings`, after `./build.sh`, fails if an exported JS binding has no wasm test and isn't in `scripts/binding-coverage-allow.json` (its header comment gives the matching rules). `npm run test:scripts` tests that check against its fixtures. For the client: `npm run test:native:client` runs the native tests with `polymesh-client`, `npm run test:wasm:client` its wasm tests (`tests/wasm_client.rs`), and `npm run check:bindings:client`, after `npm run build:node:client` (a Node.js build with `dev-helpers`, in `pkg-node-client/`), runs the binding check over the client's bindings too, with `scripts/binding-coverage-allow-client.json`, which gives the reason each untested client binding is exempt (most need a live node). After `./build.sh`, `npm run test:js` runs the Node.js checks of `pkg-node` that need JavaScript (objects stay usable after an error, `clear()`, and the JS-only methods wasm-bindgen generates), and `node scripts/smoke.mjs` is a smoke test of it: it loads, `version()` is the Cargo.toml version, and a mnemonic, a registration proof and an error work.
 
 ### Browser tests
 
@@ -170,16 +171,16 @@ The Node.js examples in `examples/` run full flows (account and asset registrati
    ./target/release/polymesh --dev --tmp
    ```
 
-2. Build the package with `PolymeshClient` and the development-chain helpers the examples use (`onboardSigner`, `onboardConfidentialRoles`; the `dev-helpers` feature):
+2. Build the Node.js package with `PolymeshClient` and the development-chain helpers the examples use (`onboardSigner`, `onboardConfidentialRoles`; the `dev-helpers` feature). The examples load it from `pkg-node-client/`:
 
    ```bash
-   FEATURES=dev-helpers ./build_with_rust_client.sh
+   npm run build:node:client
    ```
 
-3. Install the WebSocket dependency the examples load, and run them:
+3. Install the WebSocket package the examples load (`ws`, a devDependency), and run them:
 
    ```bash
-   npm install --no-save ws
+   npm install
    ```
 
    ```bash
@@ -191,14 +192,108 @@ The Node.js examples in `examples/` run full flows (account and asset registrati
    ```
 
    ```bash
+   node examples/node-example-instant-and-revert.js
+   ```
+
+   ```bash
    node examples/node-example-instant.js
    ```
 
-The examples onboard their own identities and role claims, using Alice as the trusted claim issuer. `examples/node-example-keys.js` needs no chain.
+The examples onboard their own identities and role claims, using Alice as the trusted claim issuer. `examples/node-example-keys.js` needs no chain, only `pkg-node/` from `./build.sh`.
 
 ## API Documentation
 
 The generated `polymesh_dart_wasm.d.ts` in each built package is the complete reference. This section covers the main types.
+
+### Values: bigints, balances and hex
+
+- **Every 64-bit integer is a `bigint`**, in both directions: balances (`balance()`, `SettlementLeg.amount`, `LegBuilder.amount`) and leaf indices (`leafIndex()`, `setLeafIndex`, `commitPendingState`, `getLeafPathAndRoot`, the leaf path builders). Passing a `number` where a `bigint` is expected throws a `TypeError` from the wasm-bindgen glue (`Cannot convert 5 to a BigInt`), so write `5n` or `BigInt(value)`; indexer IDs usually arrive as strings, so wrap them with `BigInt(...)`. `bigint` and `number` don't mix in arithmetic, and `JSON.stringify` throws on a `bigint` (use `.toString()`).
+- **Balance inputs** (`amount`, `maxAmount`, typed `BalanceLike`) accept a `bigint` from 0 to 2^64 - 1, a `number` that is a non-negative safe integer (up to `Number.MAX_SAFE_INTEGER`), a decimal string, or a `0x`/`0X`-prefixed hex string. Anything else throws `InvalidInput`.
+- **32-bit and smaller integers are `number`s**: asset IDs, block numbers, leg IDs, account indices, counters. They must be integers in range (from 0 to 2^32 - 1; to 255 for a leg ID, tree height or `decimals`; to 65535 for a registration `counter`; to 2^31 - 1 for an account index); nothing is coerced, so `"1"`, `1n`, `1.5` or `null` throws `InvalidInput`. Booleans (`frozen`, `accept`, `finalize`) must be JavaScript `boolean`s.
+- **Hex output** is always `0x` + lowercase hex. **Hex input** (`fromHex`, `BytesLike` arguments such as DIDs and settlement references, keys, leaves and roots) takes a `0x` or `0X` prefix or none, and digits in either case. Compare hex strings from other sources (an indexer, Polkadot.js) only after converting them to this form, as the library's own outputs already are.
+
+### Errors
+
+Every error the library raises is a `DartWasmError`: an `Error` with `name` `"DartWasmError"`, a human-readable `message`, and a stable `code`. Match on `code`; the message may change.
+
+```javascript
+try {
+  decryptKeyFile(json, password);
+} catch (e) {
+  if (e.code === 'InvalidPassword') askForThePasswordAgain();
+  else throw e;
+}
+```
+
+| `code` | Meaning | Typical source |
+|---|---|---|
+| `InvalidInput` | An argument is malformed or out of range | Any call: a wrong type, an integer out of range, bad hex, an empty password |
+| `DecodeFailed` | Bytes don't decode as the expected type | `fromBytes` / `fromHex`, a key that isn't a valid curve point, a malformed leg |
+| `TrailingBytes` | Bytes decode, but data follows the value | `fromBytes` / `fromHex` of an `Option`-wrapped or padded value |
+| `UnsupportedStateVersion` | A saved `AccountAssetState` has a format this library doesn't read | `AccountAssetState.fromBytes` of bytes from a pre-v1 build: offer [state recovery](docs/RECOVERY.md) |
+| `DecryptFailed` | An encrypted leg couldn't be decrypted with the given keys | The leg proofs of `AccountAssetState`, `mediatorAffirmationProof` |
+| `AssetMismatch` | A leg is for a different asset than expected | The leg proofs, `tryDecryptAsMediatorOrAuditor` with `maxAssetId` |
+| `AmountMismatch` | A leg has a different amount than expected | The leg proofs with `amount`, `tryDecryptAsMediatorOrAuditor` with `maxAmount` |
+| `NotMediator` | The keys aren't a mediator of the leg | `mediatorAffirmationProof` |
+| `NoPendingState` | There is no pending state to commit | `commitPendingState` without a proof built since the last commit or discard, or after a registration (use `setLeafIndex`) |
+| `CommitmentMismatch` | An observed update doesn't reproduce its commitment | `applyObservedTransition` |
+| `ProofFailed` | A DART proof couldn't be generated | Proof builders, e.g. a balance below the amount, a revert with `counter()` 0, a settlement without an asset path |
+| `UnknownTransitionKind` | A transition kind this library doesn't know | `applyObservedTransition` |
+| `Chain` | A chain query or transaction failed | `PolymeshClient`, `PolymeshSigner` |
+| `InvalidPassword` | A wrong key file password, or a modified key file | `decryptKeyFile` |
+| `UnsupportedFormat` | A key file version, encoding or scrypt parameter set this library doesn't support | `decryptKeyFile` |
+| `KeyMismatch` | Public keys that don't match their secret keys | `AccountKeys.fromSecretKeyHex`, `decryptKeyFile` |
+| `Internal` | A bug, or an unavailable platform facility such as the random number generator | Any call |
+
+Errors from the wasm-bindgen glue are plain `Error`s or `TypeError`s without a `code`, and are programming errors: a `number` passed for a `bigint`, an object of the wrong class, an object used after `free()` or `clear()`, or reentrant use of an object. The `.d.ts` exports the `DartWasmError` and `DartErrorCode` types.
+
+### Pending state: commit or discard
+
+Every proof that updates an account (`assetMintingProof`, the sender, receiver, revert, counter update, claim and instant proofs of `AccountAssetState`) leaves the new state **pending** in the `AccountAssetState`. Its transaction's outcome decides what happens to it:
+
+- **The transaction succeeded**: call `commitPendingState(leafIndex)` with the leaf index the transaction inserted (`AccountStateResult.leafIndex()` from `PolymeshSigner`, or the `ConfidentialAssets.AccountStateUpdated` event). `AccountStateResult.commitment()` must then equal `state.commitment()`.
+- **The chain refused it** (a dispatch error), or it was never submitted: call `discardPendingState()`. Nothing changed on chain.
+- **The outcome is unknown** (a client-side failure after the transaction may have landed): keep the pending state. Look up the proof's `nullifier()` on chain; if the transaction landed, resync with `applyObservedTransition` (see [Recovering state](#recovering-state)), otherwise discard.
+- **The proof builder threw**: call `discardPendingState()`, since DART sets the pending state before generating the proof.
+
+An account registration (`registerAccountAssetProof`) has no pending state: call `setLeafIndex(leafIndex)` instead. Build one proof per account at a time, and commit or discard it before building the next.
+
+```javascript
+const proof = state.senderAffirmProof(keys, await accountTree.getLeafPathAndRoot(state.leafIndex()), settlementRef, 0, leg, assetId);
+let results;
+try {
+  results = await signer.senderAffirmation(proof);
+} catch (e) {
+  if (isChainRefusal(e)) state.discardPendingState(); // `isChainRefusal`: your test for a dispatch error
+  throw e;
+}
+state.commitPendingState(results.leafIndex());
+if (results.commitment() !== state.commitment()) throw new Error('state out of sync');
+localStore.save(state.toBytes()); // persist after every commit
+```
+
+### Backing up keys
+
+The mnemonic recovers every account's keys, so it is the user's backup; don't store it in the clear. To keep one account's keys on a device, or move them, store a password-encrypted DART key file ([`docs/KEY_FILE_FORMAT.md`](docs/KEY_FILE_FORMAT.md)) instead of the mnemonic or the secret keys, in `localStorage` or anywhere else:
+
+```javascript
+import { MasterSeed, encryptKeyFile, decryptKeyFile } from '@polymesh/dart-wasm';
+
+const seed = MasterSeed.fromMnemonic(mnemonic);
+const keys = seed.deriveAccountKeys(0);
+seed.clear();
+
+// About a second and 128 MiB of memory (scrypt N = 2^17): run it in a Web Worker in a browser.
+const json = encryptKeyFile(keys, password, 'Treasury', "m/44'/595'/0'/0/0");
+saveFile('treasury.dart.json', json); // safe to store: the keys are encrypted
+
+const file = decryptKeyFile(json, password); // throws InvalidPassword for a wrong password
+const restored = file.accountKeys();
+console.log(file.name(), file.derivationPath(), new Date(file.created()));
+file.free(); // the decrypted file holds a copy of the keys: drop it (its keys are zeroed on drop)
+```
+
+polkadot.js `jsonDecrypt` opens the file too (the same scrypt and XSalsa20-Poly1305 encryption). `AccountKeys.toSecretKeyHex()` exports the raw private key; treat it like the mnemonic. Call `clear()` on `MasterSeed` and `AccountKeys` objects once they're no longer needed, to zero their secrets, and `free()` on a `DecryptedKeyFile`, which has no `clear()` (its keys are zeroed when it is freed).
 
 ### Key Management
 
@@ -215,7 +310,8 @@ Represents an account's private keys. Get them from `MasterSeed.deriveAccountKey
 - `registerAccountProof(did)` - Generate an `AccountRegistrationProof`
 - `registerAccountAssetProof(assetId: number, did, counter?: number)` - Generate an `AccountAssetRegistration` (proof and initial `AccountAssetState`). `counter` (0 to 65535, default 0) is the registration's nullifier counter
 - `deriveAccountAssetState(assetId: number, did, counter?: number): AccountAssetState` - Re-derive the initial state `registerAccountAssetProof` returned, from the keys alone, with no leaf index and no pending state
-- `mediatorAffirmationProof(settlementRef, legId, legEnc, accept, assetId, amount)` - Generate a `MediatorAffirmationProof`
+- `mediatorAffirmationProof(settlementRef, legId, legEnc, accept: boolean, assetId, amount?)` - Generate a `MediatorAffirmationProof`: `accept` is `true` to affirm the leg, `false` to reject it, and must be a JavaScript `boolean` (a string such as `"true"` or a Polkadot.js `bool` Codec throws `InvalidInput`). Throws `NotMediator` if the keys aren't a mediator of the leg
+- `clear()` - Zero the secret keys
 
 #### `MasterSeed`
 Derives an account's `AccountKeys` from a BIP-39 mnemonic. This is the only way to create keys.
@@ -260,7 +356,7 @@ Represents the confidential state of an account for a specific asset.
 
 #### Recovering state
 
-A host that has lost its local `AccountAssetState` can rebuild it from the keys. The first step is `keys.deriveAccountAssetState(assetId, did, counter?)`, which returns the state the registration created; find its `commitment()` on chain and set the leaf index with `setLeafIndex`. Next, `state.upcomingNullifiers(count)` computes the nullifiers the account's next states will publish: they depend only on the keys and the registration, so the host can look the chain's state updates up by nullifier before it knows anything else about the account's history. Then it replays each update it finds, in order, with `state.applyObservedTransition({ kind, amount, newCommitment, leafIndex })`: `kind` is the indexer's `ConfidentialAccountStateUpdateKind`, `amount` the minted amount or the decrypted leg amount (left out for `ReceiverAffirmation`, `SenderUpdateCounter` and `ReceiverRevertAffirmation`), and `newCommitment` and `leafIndex` the leaf the update inserted. `leafIndex` must be a `bigint`: indexer IDs usually arrive as strings, so wrap them with `BigInt(...)`. The state accepts an update only if it reproduces that leaf exactly, so the recovered state (balance, counter and randomness) is verified: a wrong indexer can stop recovery with `CommitmentMismatch` but can't make the host adopt a wrong state. The leaf index is not verified; it is taken as given, and `toBytes()` saves it. A wrong leaf index can't move funds (the next proof would fail), but check it before persisting, as below. The full procedure (looking up the updates and replaying them) is in the recovery design (`docs/ACCOUNT_STATE_RECOVERY.md` in the `confidential-assets-ui` repository, sections 1.4, 2 and 3).
+A host that has lost its local `AccountAssetState` can rebuild it from the keys. The first step is `keys.deriveAccountAssetState(assetId, did, counter?)`, which returns the state the registration created; find its `commitment()` on chain and set the leaf index with `setLeafIndex`. Next, `state.upcomingNullifiers(count)` computes the nullifiers the account's next states will publish: they depend only on the keys and the registration, so the host can look the chain's state updates up by nullifier before it knows anything else about the account's history. Then it replays each update it finds, in order, with `state.applyObservedTransition({ kind, amount, newCommitment, leafIndex })`: `kind` is the indexer's `ConfidentialAccountStateUpdateKind`, `amount` the minted amount or the decrypted leg amount (left out for `ReceiverAffirmation`, `SenderUpdateCounter` and `ReceiverRevertAffirmation`), and `newCommitment` and `leafIndex` the leaf the update inserted. `leafIndex` must be a `bigint`: indexer IDs usually arrive as strings, so wrap them with `BigInt(...)`. The state accepts an update only if it reproduces that leaf exactly, so the recovered state (balance, counter and randomness) is verified: a wrong indexer can stop recovery with `CommitmentMismatch` but can't make the host adopt a wrong state. The leaf index is not verified; it is taken as given, and `toBytes()` saves it. A wrong leaf index can't move funds (the next proof would fail), but check it before persisting, as below. [`docs/RECOVERY.md`](docs/RECOVERY.md) walks through the whole loop in JavaScript. The design behind it is the recovery design (`docs/ACCOUNT_STATE_RECOVERY.md` in the `confidential-assets-ui` repository, sections 1.4, 2 and 3).
 
 When no update matches the next nullifier, finish with the design's steps 5 and 6:
 
@@ -277,8 +373,8 @@ Asking an indexer or RPC node for exact nullifiers tells its operator which upda
 Represents a confidential asset's state, including mediators and auditors.
 
 - `new AssetState(assetId: number, keys, frozen?: boolean)` - Create from the chain's `confidentialAssets.keys(assetId)` and `confidentialAssets.assetFrozen(assetId)` values
-  - `keys` is the SCALE bytes of that value (`Uint8Array` or hex string), or an object `{ encKeys: [...], mediators: [...] }` of hex strings or bytes, where `encKeys` are the auditor and mediator encryption public keys and `mediators` are the mediators' account public keys
-  - `frozen` defaults to `false`. `PolymeshClient.getAssetState(assetId)` reads it from the chain
+  - `keys` is the SCALE bytes of that value (`Uint8Array` or hex string), or an object `{ encKeys: [...], mediators: [...] }` of hex strings, where `encKeys` are the auditor and mediator encryption public keys and `mediators` are the mediators' account public keys
+  - `frozen` must be a JavaScript `boolean`, or `null`/`undefined` for `false` (the default). Pass `(await api.query.confidentialAssets.assetFrozen(assetId)).isSome`, not the Codec itself: a Codec, `"false"` or `0` throws `InvalidInput`. `PolymeshClient.getAssetState(assetId)` reads it from the chain
 - `fromBytes(bytes: Uint8Array)` - Import from SCALE-encoded bytes
 - `toBytes(): Uint8Array` - Export as SCALE-encoded bytes
 - `assetId(): number` - Get asset ID
@@ -299,7 +395,7 @@ Builds a confidential settlement with multiple transfer legs.
 #### `LegBuilder`
 Represents a single transfer leg in a settlement.
 
-- `new LegBuilder(sender: AccountPublicKeys, receiver: AccountPublicKeys, assetState: AssetState, amount: bigint)` - Create leg
+- `new LegBuilder(sender: AccountPublicKeys, receiver: AccountPublicKeys, assetState: AssetState, amount: BalanceLike)` - Create leg (pass the amount as a `bigint`, e.g. `250n`)
 - Handles encryption of transfer details for mediators and auditors
 
 #### `SettlementProof`
@@ -315,27 +411,40 @@ An encrypted settlement leg, and all encrypted legs of a settlement.
 
 - `tryDecrypt(keys: AccountKeys)` - Decrypt as the sender or receiver
 - `SettlementLegEncrypted.identifyRole(keys: AccountKeys): "Sender" | "Receiver" | undefined` - Whether the account is the leg's sender or receiver, without decrypting the amount; `"Sender"` when it is both (a self-transfer). Throws `DecodeFailed` for a malformed leg, where `tryDecrypt` returns `undefined`: catch errors per leg when scanning
-- `SettlementLegEncrypted.tryDecryptAsMediatorOrAuditor(encryptionKey: EncryptionKeyPair, maxAssetId?, affirmationKey?, maxAmount?)` - Decrypt as an auditor or mediator
-- `SettlementLegsEncrypted.tryDecryptAsMediatorOrAuditor(encryptionKey: EncryptionKeyPair, affirmationKey?, maxAmount?)` - Same, for all legs
+- `SettlementLegEncrypted.mediatorIndex(encryptionKey: EncryptionKeyPair, affirmationKey: AccountPublicKey): number | undefined` - The account's mediator index in the leg, without decrypting it: the index the chain records its affirmation under (`legAffirmationStatus(settlementRef, legId, { Mediator: index })`), or `undefined` if it isn't a mediator of the leg. Throws `DecodeFailed` for a malformed leg
+- `SettlementLegEncrypted.tryDecryptAsMediatorOrAuditor(keys: EncryptionKeyPair, options?: DecryptOptions): SettlementLeg | undefined` - Decrypt as an auditor or mediator
+- `SettlementLegsEncrypted.tryDecryptAsMediatorOrAuditor(keys: EncryptionKeyPair, options?: DecryptOptions): SettlementLegs` - Same, for all legs
 
-Without `affirmationKey`, the decrypted role is `Auditor`. A mediator passes its account public key (`AccountPublicKey`, hex string or `Uint8Array`) to be identified as `Mediator`:
+`DecryptOptions` is `{ affirmationKey?, maxAssetId?, maxAmount? }`. Without `affirmationKey`, the decrypted role is `Auditor`. A mediator passes its account public key (`AccountPublicKey`, hex string or `Uint8Array`) to be identified as `Mediator`. `maxAmount` (a `BalanceLike`, such as the asset's total supply) bounds the decryption time. `undefined` means the key can't decrypt the leg; a leg the key decrypts with an amount over `maxAmount` throws `AmountMismatch`, and one with an asset ID over `maxAssetId` throws `AssetMismatch`. `maxAssetId` is a validity bound, not a speed-up: it checks the leg's asset ID, but it does not shorten decryption of legs the key can't decrypt, which are searched over every asset ID to tell `AssetMismatch` from not a party.
+
+The bounds of `SettlementLegsEncrypted.tryDecryptAsMediatorOrAuditor` apply to every leg, whatever its asset, and an error on one leg throws for the whole call. For legs of several assets (one auditor or mediator key covering two assets), pass bounds that hold for all of them, such as the largest total supply among those assets, or leave `maxAmount` out, or decrypt per leg with `getLeg(index)`.
 
 ```javascript
-const legs = settlementLegs.tryDecryptAsMediatorOrAuditor(
-  mediatorKeys.encryptionKeyPair(),
-  mediatorKeys.publicKeys().accountPublicKey(),
-);
+const legs = settlementLegs.tryDecryptAsMediatorOrAuditor(mediatorKeys.encryptionKeyPair(), {
+  affirmationKey: mediatorKeys.publicKeys().accountPublicKey(),
+  // Every leg is checked against it: the largest total supply among the legs' assets.
+  maxAmount: largestTotalSupply,
+});
+for (let i = 0; i < legs.legCount(); i++) {
+  const leg = legs.getLeg(i);
+  if (leg === undefined) continue; // this key can't decrypt leg i
+  // role is 'Mediator' (roleIndex: the index the chain records the affirmation under)
+  // or 'Auditor' (roleIndex: the asset encryption key's index).
+  console.log(i, leg.role, leg.roleIndex, leg.assetId, leg.amount); // amount is a bigint
+}
 ```
+
+A decrypted `SettlementLeg` has readonly fields: `role` (`"Sender"`, `"Receiver"`, `"Mediator"` or `"Auditor"`), `roleIndex` (`number` for a mediator or auditor, otherwise `undefined`), `sender` and `receiver` (`EncryptionPublicKey`), `assetId` (`number`) and `amount` (`bigint`).
 
 #### Proof Types
 
-All proof types support:
-- `fromBytes(bytes: Uint8Array)` - Import from bytes
-- `toBytes(): Uint8Array` - Export as bytes
+Every proof type, `SettlementProof`, `SettlementLegsEncrypted`, `SettlementLegEncrypted`, `AssetState`, `AccountPublicKeys`, `AccountPublicKey`, `EncryptionPublicKey`, the three `*LeafPathAndRoot` types, `AssetLeafPath` and `AssetTreeRoot` support:
+- `fromBytes(bytes: Uint8Array)` - Import the exact SCALE encoding; trailing data throws `TrailingBytes`
+- `toBytes(): Uint8Array` - Export as SCALE bytes
+- `fromHex(hex: string)` - Import from hex, with a `0x` or `0X` prefix or none, digits in either case
+- `toHex(): string` - Export as `0x` + lowercase hex of `toBytes()`
 
-All except `AccountRegistrationProof`, `BatchedAccountAssetRegistrationProof` and `SettlementProof` also support:
-- `fromHex(hex: string)` - Import from hex
-- `toHex(): string` - Export as hex
+`AccountAssetState` has only `toBytes` and `fromBytes` (its own versioned format, see above), and `MasterSeed` only `fromBytes`. `SettlementLegEncrypted.fromBareHex(hex)` reads the hex of a leg's bare payload, without the SCALE length prefix, as Polkadot.js `Bytes.toHex()` and indexers give it.
 
 Available proofs:
 - `AccountRegistrationProof` - Register account keys on-chain
@@ -345,24 +454,47 @@ Available proofs:
 - `SenderAffirmationProof` - Sender affirmation for a settlement leg
 - `ReceiverAffirmationProof` - Receiver affirmation for a settlement leg
 - `ReceiverClaimProof` - Claim received tokens
-- `SenderCounterUpdateProof` - Update sender's counter after transaction
-- `SenderRevertAffirmationProof` - Revert a sender's affirmation and take the leg amount back; allowed while the settlement is pending (this rejects the settlement) or after it was rejected, not once it has executed (update the counter instead). Submit it with `PolymeshSigner.senderRevert(proof)`
-- `ReceiverRevertAffirmationProof` - Revert a receiver's affirmation; allowed while the settlement is pending (this rejects the settlement) or after it was rejected, not once it has executed (claim instead). Submit it with `PolymeshSigner.receiverRevert(proof)`, or as the `confidentialAssets.receiverRevertAffirmation` extrinsic with Polkadot.js (`proof.toHex()`)
-- `InstantSenderAffirmationProof`, `InstantReceiverAffirmationProof` - Affirm a leg and send or receive its amount at once, with no counter update or claim after; accepted only as the settlement's last pending affirmation (every other party, mediators included, has affirmed), which executes the settlement; otherwise the chain refuses it with `NotLastPendingAffirmation`, and the fee is still paid. Check before building: `api.query.confidentialAssets.settlementPendingAffirmations(settlementRef)` must be `1` and `legAffirmationStatus(settlementRef, legId, 'Sender' | 'Receiver')` must be `Pending` (a snapshot: another party can still reject the settlement first). Submit it with `PolymeshSigner.instantSenderAffirmation(proof)` or `instantReceiverAffirmation(proof)`, or as the `confidentialAssets.instantSenderAffirmation` or `instantReceiverAffirmation` extrinsic with Polkadot.js (`proof.toHex()`)
+- `SenderCounterUpdateProof` - Finish the sender's side of an executed leg it affirmed the ordinary way: takes away the pending-transaction count the affirmation added. Submit it with `PolymeshSigner.senderCounterUpdate(proof)`
+- `SenderRevertAffirmationProof` - Revert a sender's affirmation and take the leg amount back; allowed while the settlement is pending (this rejects the settlement) or after it was rejected, not once it has executed (update the counter instead). Submit it with `PolymeshSigner.senderRevert(proof)`. See [Revert refusals](#revert-refusals)
+- `ReceiverRevertAffirmationProof` - Revert a receiver's affirmation; allowed while the settlement is pending (this rejects the settlement) or after it was rejected, not once it has executed (claim instead). Submit it with `PolymeshSigner.receiverRevert(proof)`, or as the `confidentialAssets.receiverRevertAffirmation` extrinsic with Polkadot.js (`proof.toHex()`). See [Revert refusals](#revert-refusals)
+- `InstantSenderAffirmationProof`, `InstantReceiverAffirmationProof` - Affirm a leg and send or receive its amount at once, with no counter update or claim after; accepted only as the settlement's last pending affirmation (every other party, mediators included, has affirmed), which executes the settlement; otherwise the chain refuses it with `NotLastPendingAffirmation`, and the fee is still paid. Settling a whole settlement in one transaction (the chain's `executeInstantSettlement`) is not in this release. Check before building: `api.query.confidentialAssets.settlementPendingAffirmations(settlementRef)` must be `1` and `legAffirmationStatus(settlementRef, legId, 'Sender' | 'Receiver')` must be `Pending` (a snapshot: another party can still reject the settlement first). Submit it with `PolymeshSigner.instantSenderAffirmation(proof)` or `instantReceiverAffirmation(proof)`, or as the `confidentialAssets.instantSenderAffirmation` or `instantReceiverAffirmation` extrinsic with Polkadot.js (`proof.toHex()`)
 - `MediatorAffirmationProof` - Mediator affirmation for a settlement
 - `SettlementProof` - Complete settlement with multiple legs
+
+After a settlement executes, each sender and receiver that affirmed the ordinary way finishes its side of each leg: the receiver claims (`ReceiverClaimProof`) and the sender updates its counter (`SenderCounterUpdateProof`); an instant affirmation needs neither. The chain finalizes the settlement, and prunes its storage, only once every party has finished, and an unfinished party's `counter()` stays raised.
+
+#### Revert refusals
+
+The library can't see a settlement's or a leg's status, so a revert the chain will refuse still builds a proof and leaves a pending state: call `discardPendingState()` when the chain refuses it. Polymesh v8.2.1 refuses `senderRevertAffirmation` and `receiverRevertAffirmation` with:
+
+| Dispatch error | When |
+|---|---|
+| `SettlementAlreadyExecuted` | The settlement is neither pending nor rejected: it has executed (the sender updates its counter, the receiver claims instead), or it was rejected and has since been finalized |
+| `AlreadyFinalized` | This account already reverted the leg, or affirmed it with an instant affirmation |
+| `InvalidAffirmationStatusTransition` | This account never affirmed the leg |
+| `LegNotFound` | The settlement has no leg `legId` |
+| `SettlementNotFound` | No settlement has that reference |
+| `NullifierAlreadyUsed` | The account state was already spent: resync it (see [Recovering state](#recovering-state)) |
+| `CurveTreeRootNotFound` | The path's account tree root is missing or expired: rebuild the proof with a fresh path |
+| `InvalidProof` | The proof doesn't verify |
+
+`AlreadyRejected` doesn't occur for a revert, although the pallet's documentation lists it: the chain sets a rejected status only on a mediator that rejects a leg, never on the sender or the receiver. With `PolymeshSigner`, each refusal is a `Chain` error, `Failed to process sender revert transaction: ...` (or `receiver revert`), naming the dispatch error.
 
 The proofs that update an account state (`AssetMintingProof`, `SenderAffirmationProof`, `ReceiverAffirmationProof`, `ReceiverClaimProof`, `SenderCounterUpdateProof`, `SenderRevertAffirmationProof`, `ReceiverRevertAffirmationProof`, `InstantSenderAffirmationProof`, `InstantReceiverAffirmationProof`) also say what update they make, so a host can find a submitted proof's `AccountStateUpdated` event or indexer row: `nullifier()` (the spent state's nullifier, to match on), `updatedCommitment()` (the new leaf, to check before committing its leaf index), `rootBlock()` (the account tree root's block), `legRef()` (`{ settlementRef, legId }`, `undefined` for minting) and `updateKind()` (the `TransitionKind`, as `applyObservedTransition` takes it).
 
 ## Examples
 
-See the `examples/` directory for complete working examples:
-- `basic-keys.html` - Key generation and management in the browser
-- `node-example-keys.js` - Key generation, asset state and registration proofs, no chain needed
-- `node-example.js` - Single-leg settlement with PolymeshClient
-- `node-example-multi-leg.js` - Multi-leg settlement with PolymeshClient
-- `node-example-instant.js` - Instant settlement, created and settled in one transaction, with PolymeshClient
+See the `examples/` directory for complete working examples. `npm run examples:check` type-checks every one against the built `.d.ts` (see [Testing](#testing)).
+- `basic-keys.html` (script in `web/basic-keys.js`) - Key generation and an encrypted key backup in the browser
+- `node-example-typescript.ts` - The QUICKSTART TypeScript program, for the Node.js build (no `init`)
+- `node-example-keys.js` - Key generation, an encrypted key backup, asset state and registration proofs, no chain needed
+- `node-example.js` - Single-leg settlement with PolymeshClient: mint, affirm, claim, counter update, committing or discarding each pending state
+- `node-example-multi-leg.js` - Multi-leg settlement with a mediator, which decrypts the legs with its `affirmationKey` and affirms them
+- `node-example-instant-and-revert.js` - Instant sender and receiver affirmations, a receiver revert and a sender counter update
+- `node-example-instant.js` - Instant settlement: every party's affirmation bundled with `InstantSettlementProofBuilder` and settled in one `executeInstantSettlement` transaction
 - `node-example-account-leaf-path-and-root.js`, `node-example-asset-leaf-path-and-root.js` - Curve tree leaf paths
+
+[`docs/RECOVERY.md`](docs/RECOVERY.md) walks through recovering a lost account state.
 
 ## Using with Polkadot.js (Without PolymeshClient)
 
@@ -400,6 +532,11 @@ const extrinsic = api.tx.confidentialAssets.registerAccountAssets(
 );
 const hash = await extrinsic.signAndSend(signer);
 console.log('Transaction hash:', hash);
+
+// Once the transaction is in a block, read the leaf index from its
+// `confidentialAssets.AccountStateUpdated` event. A registration has no pending state:
+const accountState = registration.getAccountAssetState();
+accountState.setLeafIndex(BigInt(leafIndexFromEvent.toString())); // a bigint, not a Codec
 ```
 
 ## License
@@ -409,5 +546,6 @@ GPL-3.0
 ## Links
 
 - [Polymesh Website](https://polymesh.network)
-- [GitHub Repository](https://github.com/PolymeshAssociation/polymesh-dart)
+- [GitHub Repository](https://github.com/PolymeshAssociation/confidential-assets-wasm)
+- [polymesh-dart](https://github.com/PolymeshAssociation/polymesh-dart) (the DART library)
 - [P-DART Paper](https://assets.polymesh.network/P-DART-v1.pdf)

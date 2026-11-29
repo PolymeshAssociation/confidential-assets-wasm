@@ -7,6 +7,9 @@ pkg-web/
 pkg-node/
 pkg-node-client/
 
+# Compiled TypeScript example (examples/node-example-typescript.ts)
+examples-ts-out/
+
 # Node
 node_modules/
 *.log

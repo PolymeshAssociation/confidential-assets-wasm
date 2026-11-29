@@ -164,5 +164,13 @@ jobs:
         run: npm run check:bindings:client
       - name: Type-check the package's .d.ts
         run: npm run types-check
-      - name: Objects stay usable after a thrown error (Node.js)
+      # Every example parses (node --check) and type-checks against the built .d.ts: the
+      # browser example against pkg-web, the key example against pkg-node, the client examples
+      # against the client build in pkg-node-client. This is also the client API's type check.
+      - name: Check the examples
+        run: npm run examples:check
+      # Objects stay usable after a thrown error, `clear()`, and the JS-only generated methods.
+      - name: Node.js checks of the package (scripts/usable-after-error.mjs)
         run: npm run test:js
+      - name: Smoke test of the Node.js package
+        run: node scripts/smoke.mjs

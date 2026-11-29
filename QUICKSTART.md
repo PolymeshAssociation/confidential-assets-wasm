@@ -33,6 +33,8 @@ cd polymesh-dart-wasm
 ./build_with_rust_client.sh
 ```
 
+`FEATURES=dev-helpers ./build_with_rust_client.sh` adds the development-chain helpers (`onboardSigner`, `onboardConfidentialRoles`). The examples in `examples/` load a Node.js build with them from `pkg-node-client/`: `npm run build:node:client`.
+
 ### Standard local development build
 
 ```bash
@@ -113,26 +115,19 @@ Run it:
 node app.js
 ```
 
-### TypeScript
+### TypeScript (Node.js)
 
-Create `app.ts`:
+Create `app.ts`. The Node.js build loads the WASM module on import, so there is no `init()` to await (only the web build, used in the browser example above, has the default-export loader):
 
 ```typescript
-import init, { 
-    AccountKeys, 
-    AccountPublicKeys,
-    AssetState,
-    MasterSeed,
-    generateMnemonic
-} from '@polymesh/dart-wasm';
+import { AccountKeys, AccountPublicKeys, MasterSeed, generateMnemonic } from '@polymesh/dart-wasm';
 
-async function main() {
-    // Initialize WASM
-    await init();
-
+function main(): void {
     // Generate keys
     const mnemonic: string = generateMnemonic();
-    const keys: AccountKeys = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0);
+    const seed: MasterSeed = MasterSeed.fromMnemonic(mnemonic);
+    const keys: AccountKeys = seed.deriveAccountKeys(0);
+    seed.clear();
     const pubKeys: AccountPublicKeys = keys.publicKeys();
 
     console.log('Mnemonic:', mnemonic);
@@ -140,14 +135,16 @@ async function main() {
     console.log('Encryption key:', pubKeys.encryptionPublicKey().toJson());
 }
 
-main().catch(console.error);
+main();
 ```
 
-Compile and run:
+Compile and run. The `.d.ts` uses `Symbol.dispose`, so the compiler needs the `esnext` library (or `esnext.disposable`), or `@types/node`, which also declares it; here `dom` supplies `console` without `@types/node`:
 ```bash
-tsc app.ts
+tsc --module commonjs --target es2022 --lib esnext,dom app.ts
 node app.js
 ```
+
+The same program is `examples/node-example-typescript.ts` (importing the local `pkg-node/` build), which `npm run examples:check` type-checks. In a browser bundle with the web build, add `import init from '@polymesh/dart-wasm'` and `await init()` before the first call.
 
 ## Common Use Cases
 
@@ -209,10 +206,11 @@ import { AssetState } from '@polymesh/dart-wasm';
 // Option A: From a Polkadot.js chain query (SCALE bytes)
 const assetId = 42;
 const assetKeys = await api.query.confidentialAssets.keys(assetId);
-const assetState = new AssetState(assetId, assetKeys.unwrap().toU8a());
+const frozen = await api.query.confidentialAssets.assetFrozen(assetId);
+const assetState = new AssetState(assetId, assetKeys.unwrap().toU8a(), frozen.isSome);
 
 // Option B: From hex strings
-const assetState = new AssetState(assetId, {
+const assetStateFromHex = new AssetState(assetId, {
   encKeys: ['0x5678...', '0xabcd...'], // auditor and mediator encryption public keys
   mediators: ['0x1234...'],            // mediator account public keys
 });
@@ -221,8 +219,9 @@ console.log('Asset ID:', assetState.assetId());
 console.log('Mediators:', assetState.mediatorCount());
 console.log('Encryption keys:', assetState.auditorCount());
 
-// The constructor sets frozen = false. Read the frozen status from the chain
-// (`confidentialAssets.assetFrozen`), or use PolymeshClient.getAssetState.
+// Without a third argument the constructor sets frozen = false. Pass the chain's frozen
+// status as a boolean (`frozen.isSome` above), never the Codec itself, which throws
+// InvalidInput; or use PolymeshClient.getAssetState.
 console.log('Frozen:', assetState.isFrozen());
 
 // Export asset state
@@ -261,10 +260,39 @@ const legs = SettlementLegsEncrypted.fromBytes(encryptedLegBytes);
 const auditorView = legs.tryDecryptAsMediatorOrAuditor(auditorKeys.encryptionKeyPair());
 
 // Mediator: also pass the account public key, or the role comes back as `Auditor`.
-const mediatorView = legs.tryDecryptAsMediatorOrAuditor(
-  mediatorKeys.encryptionKeyPair(),
-  mediatorKeys.publicKeys().accountPublicKey(),
-);
+const mediatorView = legs.tryDecryptAsMediatorOrAuditor(mediatorKeys.encryptionKeyPair(), {
+  affirmationKey: mediatorKeys.publicKeys().accountPublicKey(),
+});
+
+for (let i = 0; i < mediatorView.legCount(); i++) {
+  const leg = mediatorView.getLeg(i); // undefined if this key can't decrypt leg i
+  if (leg) {
+    // 'Mediator', with roleIndex the index the chain records its affirmation under
+    console.log(i, leg.role, leg.roleIndex, leg.amount); // amount is a bigint
+  }
+}
+```
+
+### 7. Back Up Keys
+
+Store a password-encrypted key file, not the mnemonic or the secret keys:
+
+```javascript
+import { encryptKeyFile, decryptKeyFile } from '@polymesh/dart-wasm';
+
+const json = encryptKeyFile(keys, password, 'My account', "m/44'/595'/0'/0/0"); // ~1 s, 128 MiB
+const restored = decryptKeyFile(json, password).accountKeys(); // InvalidPassword if wrong
+```
+
+See [Backing up keys](README.md#backing-up-keys).
+
+### 8. Amounts Are BigInts
+
+```javascript
+const balance = accountState.balance(); // always a bigint
+const amount = 250n;                    // pass amounts as bigints (or safe-integer numbers)
+if (balance >= amount) { /* ... */ }
+accountState.setLeafIndex(BigInt(leafIndexFromIndexer)); // leaf indices are bigints too
 ```
 
 ## Next Steps
@@ -290,7 +318,7 @@ cd polymesh-dart-wasm
 
 ### Issue: "WASM module not initialized"
 
-Always call `init()` before using other functions:
+In the browser (the `pkg-web` build), call the default export `init()` before using other functions. The Node.js and bundler builds load the module on import and need no call:
 ```javascript
 await init(); // Important!
 const keys = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0); // Now this works
@@ -309,9 +337,13 @@ Ensure your input data is valid:
 - `AssetState` keys should come from the chain's `confidentialAssets.keys(assetId)`
 - Proofs and encrypted legs from the DART v0.1 release do not verify on a DART v1 chain. Regenerate them
 
+### Issue: `TypeError: Cannot convert 5 to a BigInt`
+
+A 64-bit value (a leaf index, a `bigint` parameter) was passed as a `number`. Pass a `bigint`: `5n` or `BigInt(value)`. Errors like this one, without a `code`, come from the wasm-bindgen glue and are programming errors; the library's own errors have a stable `code` (see [Errors](README.md#errors)).
+
 ### Issue: "Invalid mnemonic"
 
-`MasterSeed.fromMnemonic(phrase)` requires a valid BIP-39 mnemonic from the English wordlist: 12, 15, 18, 21 or 24 words with a correct checksum. Generate one with `generateMnemonic()`.
+`MasterSeed.fromMnemonic(phrase)` requires a valid BIP-39 mnemonic from the English wordlist: 12, 15, 18, 21 or 24 words with a correct checksum; otherwise it throws an `InvalidInput` error (`Invalid mnemonic: ...`). Generate one with `generateMnemonic()`.
 
 ### Issue: `MissingRequiredClaim` when creating an asset
 
@@ -319,8 +351,8 @@ The chain requires the asset creator, auditors and mediators to hold DART role c
 
 ## Getting Help
 
-- **Issues**: [GitHub Issues](https://github.com/PolymeshAssociation/polymesh-dart/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/PolymeshAssociation/polymesh-dart/discussions)
+- **Issues**: [GitHub Issues](https://github.com/PolymeshAssociation/confidential-assets-wasm/issues)
+- **Discussions**: [GitHub Discussions](https://github.com/PolymeshAssociation/confidential-assets-wasm/discussions)
 - **Documentation**: [Full API Docs](README.md)
 
 ## PolymeshClient vs. Polkadot.js

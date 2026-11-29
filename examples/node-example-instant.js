@@ -3,10 +3,16 @@
 // Run with: node examples/node-example-instant.js
 
 Object.assign(global, { WebSocket: require('ws') });
-const w = require('../pkg-node/polymesh_dart_wasm.js');
+// The Node.js build with PolymeshClient: `npm run build:node:client`.
+const w = require('../pkg-node-client/polymesh_dart_wasm.js');
 const assert = (c, m) => { if (!c) { throw new Error('ASSERT: ' + m); } console.log('   ok:', m); };
 const expectThrow = (f, re, m) => {
     try { f(); } catch (e) { assert(re.test(String(e)), `${m} (${e})`); return; }
+    throw new Error('ASSERT: expected throw: ' + m);
+};
+// A DartWasmError with this code.
+const expectCode = (f, code, m) => {
+    try { f(); } catch (e) { assert(/** @type {any} */ (e).code === code, `${m} (${e})`); return; }
     throw new Error('ASSERT: expected throw: ' + m);
 };
 const expectReject = async (f, re, m) => {
@@ -31,7 +37,8 @@ async function registerAsset(signer, did, keys, assetId) {
     const reg = keys.registerAccountAssetProof(assetId, did);
     const state = reg.getAccountAssetState();
     const res = await signer.registerAccountAsset(reg.getProof());
-    state.commitPendingState(res.leafIndex());
+    // A registration has no pending state: set the new leaf's index.
+    state.setLeafIndex(res.leafIndex());
     return state;
 }
 
@@ -49,6 +56,7 @@ async function instantSettle(client, ctx, from, to, amount) {
     const settlement = sb.build(submitter);
     const sref = settlement.settlementRef();
     const leg = settlement.getEncryptedLegs().getLeg(0);
+    if (leg === undefined) { throw new Error('the settlement has no leg 0'); }
 
     const accountTree = await client.getAccountCurveTree();
     const fromPath = await accountTree.getLeafPathAndRoot(from.state.leafIndex());
@@ -87,17 +95,15 @@ async function instantSettle(client, ctx, from, to, amount) {
 async function main() {
     const client = await w.PolymeshClient.connect('ws://localhost:9944');
     client.finalize = false;
-    const run = Date.now();
 
     const [issuer, issuerDid] = await signerWithDid(client, '//TestIssuer', ['AssetCreator']);
     const [investor, investorDid] = await signerWithDid(client, '//TestInvestor');
     const [medSigner, medDid] = await signerWithDid(client, '//TestMediator', ['Auditor', 'Mediator']);
 
-    const issuerKeys = w.AccountKeys.fromSeed(`Instant-Issuer-${run}`);
-    const investorKeys = w.AccountKeys.fromSeed(`Instant-Investor-${run}`);
-    const mediatorKeys = w.AccountKeys.fromSeed(`Instant-Mediator-${run}`);
-    const auditorKeys = w.AccountKeys.fromSeed(`Instant-Auditor-${run}`);
-    const outsiderKeys = w.AccountKeys.fromSeed(`Instant-Outsider-${run}`);
+    // Fresh keys each run, from a new mnemonic: accounts 0 to 4.
+    const seed = w.MasterSeed.fromMnemonic(w.generateMnemonic());
+    const [issuerKeys, investorKeys, mediatorKeys, auditorKeys, outsiderKeys] =
+        [0, 1, 2, 3, 4].map((account) => seed.deriveAccountKeys(account));
     for (const keys of [issuerKeys, investorKeys, mediatorKeys, auditorKeys, outsiderKeys]) {
         keys.checkConsistency();
     }
@@ -129,12 +135,13 @@ async function main() {
     assert(BigInt(inv.state.balance()) === 250n, 'investor balance 250');
 
     console.log('decrypting the executed leg');
-    const aud = leg.tryDecryptAsMediatorOrAuditor(auditorKeys.encryptionKeyPair(), undefined, undefined, 1000n);
+    const aud = leg.tryDecryptAsMediatorOrAuditor(auditorKeys.encryptionKeyPair(), { maxAmount: 1000n });
     assert(aud && aud.role === 'Auditor' && BigInt(aud.amount) === 250n, 'auditor decrypts');
-    const med = leg.tryDecryptAsMediatorOrAuditor(mediatorKeys.encryptionKeyPair(), undefined, mediatorKeys.publicKeys().accountPublicKey(), 1000n);
+    const med = leg.tryDecryptAsMediatorOrAuditor(mediatorKeys.encryptionKeyPair(),
+        { affirmationKey: mediatorKeys.publicKeys().accountPublicKey(), maxAmount: 1000n });
     assert(med && med.role === 'Mediator' && med.roleIndex === 0, 'mediator decrypts with mediator role');
-    assert(leg.tryDecryptAsMediatorOrAuditor(outsiderKeys.encryptionKeyPair(), undefined, undefined, 1000n) === undefined, 'outsider gets undefined');
-    expectThrow(() => leg.tryDecryptAsMediatorOrAuditor(auditorKeys.encryptionKeyPair(), undefined, undefined, 249n), /above the bound 249/, 'auditor over bound throws');
+    assert(leg.tryDecryptAsMediatorOrAuditor(outsiderKeys.encryptionKeyPair(), { maxAmount: 1000n }) === undefined, 'outsider gets undefined');
+    expectCode(() => leg.tryDecryptAsMediatorOrAuditor(auditorKeys.encryptionKeyPair(), { maxAmount: 249n }), 'AmountMismatch', 'auditor over bound throws');
 
     // Spends the leaves committed from the first result, so a wrong sender/receiver mapping fails here.
     console.log('instant settlement 2: investor -> issuer 100');

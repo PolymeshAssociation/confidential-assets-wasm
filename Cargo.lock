@@ -3287,6 +3287,7 @@ dependencies = [
  "polymesh-dart",
  "rand",
  "rand_chacha",
+ "scale-info",
  "scrypt",
  "serde",
  "serde-big-array",

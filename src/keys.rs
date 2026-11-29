@@ -6,9 +6,9 @@ use polymesh_dart::{
     AccountAssetRegistrationProof as NativeAccountAssetRegistrationProof,
     AccountKeys as NativeAccountKeys, AccountPublicKey as NativeAccountPublicKey,
     AccountPublicKeys as NativeAccountPublicKeys,
-    AccountRegistrationProof as NativeAccountRegistrationProof, AssetId,
+    AccountRegistrationProof as NativeAccountRegistrationProof,
     EncryptionKeyPair as NativeEncryptionKeyPair, EncryptionPublicKey as NativeEncryptionPublicKey,
-    LegId, LegRef, LegRole, MasterSeed as NativeMasterSeed,
+    LegRef, LegRole, MasterSeed as NativeMasterSeed,
     MediatorAffirmationProof as NativeMediatorAffirmationProof,
 };
 use rand::RngCore as _;
@@ -20,8 +20,9 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::account::prepare_leg;
 use crate::convert::{
-    describe, parse_account_public_key, parse_account_public_keys, parse_balance, parse_did,
-    parse_encryption_public_key, parse_settlement_ref, submitter_context,
+    describe, parse_account_public_key, parse_account_public_keys, parse_balance, parse_bool,
+    parse_did, parse_encryption_public_key, parse_settlement_ref, parse_u32, parse_u8,
+    submitter_context,
 };
 use crate::core::codec::{decode_exact, decode_exact_with, hex_decode};
 use crate::core::parse::{account_index_from_f64, mnemonic_words_from_f64};
@@ -558,8 +559,8 @@ impl AccountKeys {
     /// An `AccountRegistrationProof` that can be submitted to the blockchain.
     ///
     /// # Errors
-    /// * Throws an error if the DID format is invalid.
-    /// * Throws an error if proof generation fails.
+    /// * Throws `InvalidInput` if the DID isn't 32 bytes as a `Uint8Array` or hex.
+    /// * Throws `ProofFailed` if proof generation fails.
     ///
     /// # Example
     /// ```javascript
@@ -605,10 +606,10 @@ impl AccountKeys {
     /// An `AccountAssetRegistration` containing both the proof and the initial account state.
     ///
     /// # Errors
-    /// * Throws an error if the DID format is invalid.
+    /// * Throws `InvalidInput` if the DID isn't 32 bytes as a `Uint8Array` or hex.
     /// * Throws an `InvalidInput` error if `counter` isn't `undefined` or a number that is an
     ///   integer from 0 to 65535. Nothing is coerced.
-    /// * Throws an error if proof generation fails.
+    /// * Throws `ProofFailed` if proof generation fails.
     ///
     /// # Example
     /// ```javascript
@@ -623,11 +624,12 @@ impl AccountKeys {
     #[wasm_bindgen(js_name = registerAccountAssetProof)]
     pub fn register_account_asset_proof(
         &self,
-        asset_id: u32,
+        #[wasm_bindgen(unchecked_param_type = "number")] asset_id: JsValue,
         did: DidLike,
         #[wasm_bindgen(unchecked_optional_param_type = "number")] counter: JsValue,
     ) -> Result<AccountAssetRegistration, JsValue> {
         let mut rng = rand::rngs::OsRng;
+        let asset_id = parse_u32(&asset_id, "assetId")?;
         let did = parse_did(&did)?;
         let counter = parse_counter(&counter)?;
 
@@ -660,7 +662,8 @@ impl AccountKeys {
     /// * `settlement_ref` - The settlement reference (can be hex string or Uint8Array).
     /// * `leg_id` - The identifier of the settlement leg.
     /// * `leg_enc` - The encrypted settlement leg.
-    /// * `accept` - Boolean indicating whether to accept (true) or reject (false) the leg.
+    /// * `accept` - `true` to accept the leg, `false` to reject it. Only a boolean: `"true"`,
+    ///   `1` or a Codec throws `InvalidInput`.
     /// * `asset_id` - The asset ID of the settlement leg.
     /// * `amount` - The expected amount (can be null/undefined to skip check).
     /// * `submitter` - Optional account ID of the signer that submits the proof inside an
@@ -671,23 +674,27 @@ impl AccountKeys {
     /// A `MediatorAffirmationProof` that can be submitted to the blockchain.
     ///
     /// # Errors
-    /// * Throws an error if decryption fails.
-    /// * Throws an error if asset ID or amount do not match.
-    /// * Throws an error if the account is not a mediator for the leg.
+    /// * `InvalidInput` if `accept` is not a boolean, or `legId` or `assetId` is not an integer.
+    /// * Throws `DecryptFailed` if decryption fails.
+    /// * Throws `AssetMismatch` or `AmountMismatch` if the asset ID or amount does not match.
+    /// * Throws `NotMediator` if the account is not a mediator for the leg.
     #[wasm_bindgen(js_name = mediatorAffirmationProof)]
     #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
     pub fn mediator_affirmation_proof(
         &self,
         settlement_ref: BytesLike,
-        leg_id: LegId,
+        #[wasm_bindgen(unchecked_param_type = "number")] leg_id: JsValue,
         leg_enc: &SettlementLegEncrypted,
-        accept: bool,
-        asset_id: AssetId,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] accept: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] asset_id: JsValue,
         amount: Option<BalanceLike>,
         submitter: Option<BytesLike>,
     ) -> Result<MediatorAffirmationProof, JsValue> {
         let ctx = submitter_context(submitter.as_deref())?;
         let settlement_ref = parse_settlement_ref(&settlement_ref)?;
+        let leg_id = parse_u8(&leg_id, "legId")?;
+        let accept = parse_bool(&accept, "accept")?;
+        let asset_id = parse_u32(&asset_id, "assetId")?;
         let leg_ref = LegRef::new(settlement_ref, leg_id);
         let mut rng = rand::rngs::OsRng;
         let leg_enc = &leg_enc.inner;
@@ -958,7 +965,7 @@ impl AccountPublicKeys {
     }
 
     /// Exports the public keys as a JsValue for interoperability.
-    #[wasm_bindgen(js_name = toJs)]
+    #[wasm_bindgen(js_name = toJs, unchecked_return_type = "{ accountPublicKey: string; encryptionPublicKey: string }")]
     pub fn to_js(&self) -> Result<JsValue, JsValue> {
         serde_wasm_bindgen::to_value(self)
             .map_err(|e| {
@@ -1079,7 +1086,7 @@ impl AccountPublicKey {
     }
 
     /// Exports the account public key as a JsValue for interoperability.
-    #[wasm_bindgen(js_name = toJs)]
+    #[wasm_bindgen(js_name = toJs, unchecked_return_type = "string")]
     pub fn to_js(&self) -> Result<JsValue, JsValue> {
         serde_wasm_bindgen::to_value(&self.inner)
             .map_err(|e| {
@@ -1207,7 +1214,7 @@ impl EncryptionPublicKey {
     }
 
     /// Exports the encryption public key as a JsValue for interoperability.
-    #[wasm_bindgen(js_name = toJs)]
+    #[wasm_bindgen(js_name = toJs, unchecked_return_type = "string")]
     pub fn to_js(&self) -> Result<JsValue, JsValue> {
         serde_wasm_bindgen::to_value(&self.inner)
             .map_err(|e| {
@@ -1312,7 +1319,7 @@ mod vectors {
     use crate::core::codec::hex_encode;
     use crate::test_support::TestLedger;
     use crate::IdentityId;
-    use polymesh_dart::AccountAssetState as NativeAccountAssetState;
+    use polymesh_dart::{AccountAssetState as NativeAccountAssetState, AssetId};
     use sha2::{Digest, Sha256};
 
     const VECTORS: &str = include_str!("../tests/vectors/derivation-v1.json");

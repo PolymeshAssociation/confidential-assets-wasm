@@ -21,20 +21,20 @@ use polymesh_dart::{
 use wasm_bindgen::prelude::*;
 
 use crate::convert::{
-    block_hash_to_js, did_to_js, parse_asset_data, parse_did, parse_roles, parse_string,
-    settlement_ref_to_js,
+    block_hash_to_js, did_to_js, parse_account_public_keys, parse_asset_data, parse_bool,
+    parse_did, parse_encryption_public_key, parse_list, parse_roles, parse_string, parse_u32,
+    parse_u8, settlement_ref_to_js,
 };
 use crate::core::codec::hex_encode;
 use crate::error::Error;
 use crate::polymesh_api::types::polymesh_dart::bp::account::AccountStateCommitment;
 use crate::WasmResult;
-use crate::{asset::AssetState, AccountPublicKeys, DidLike, MediatorAffirmationProof, TextOrBytes};
+use crate::{asset::AssetState, DidLike, MediatorAffirmationProof, TextOrBytes};
 use crate::{
-    keys::{AccountRegistrationProof, EncryptionPublicKey},
-    AccountAssetRegistrationProof, InstantReceiverAffirmationProof, InstantSenderAffirmationProof,
-    InstantSettlementProof, ReceiverAffirmationProof, ReceiverClaimProof,
-    ReceiverRevertAffirmationProof, SenderAffirmationProof, SenderCounterUpdateProof,
-    SenderRevertAffirmationProof, SettlementProof,
+    keys::AccountRegistrationProof, AccountAssetRegistrationProof, InstantReceiverAffirmationProof,
+    InstantSenderAffirmationProof, InstantSettlementProof, ReceiverAffirmationProof,
+    ReceiverClaimProof, ReceiverRevertAffirmationProof, SenderAffirmationProof,
+    SenderCounterUpdateProof, SenderRevertAffirmationProof, SettlementProof,
 };
 use crate::{scale_convert, AssetMintingProof};
 use codec::Encode;
@@ -282,14 +282,14 @@ impl PolymeshSigner {
     /// This is used to sign transactions and is distinct from the Polymesh identity (DID).
     ///
     /// # Returns
-    /// A hexadecimal string representing the account ID (e.g., `"0x1234..."`).
+    /// The account ID as an SS58 address string (e.g., `"5GrwvaEF..."`).
     ///
     /// # Example
     /// ```javascript
     /// const signer = client.newSigner("//TestAccount");
     /// console.log('Account ID:', signer.accountId());
     /// ```
-    #[wasm_bindgen(js_name = accountId)]
+    #[wasm_bindgen(js_name = accountId, unchecked_return_type = "string")]
     pub fn account_id(&self) -> JsValue {
         let account_id = self.signer.account();
         JsValue::from_str(&account_id.to_string())
@@ -308,7 +308,9 @@ impl PolymeshSigner {
     /// When set to `false`, transactions return after being included in a block (faster but weaker guarantees).
     ///
     /// # Arguments
-    /// * `finalize` - Boolean value indicating whether to wait for finalization.
+    /// * `finalize` - Boolean value indicating whether to wait for finalization. Anything but a
+    ///   `boolean`, such as `"false"`, `0` or a Polkadot.js `bool` Codec, throws `InvalidInput`
+    ///   naming `finalize`, and the setting is unchanged.
     ///
     /// # Example
     /// ```javascript
@@ -316,8 +318,12 @@ impl PolymeshSigner {
     /// signer.finalize = true;  // Wait for finalization (safer for production)
     /// ```
     #[wasm_bindgen(setter)]
-    pub fn set_finalize(&mut self, finalize: bool) {
-        self.finalize = finalize;
+    pub fn set_finalize(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] finalize: JsValue,
+    ) -> Result<(), JsValue> {
+        self.finalize = parse_bool(&finalize, "finalize")?;
+        Ok(())
     }
 
     /// Query the signer's Polymesh identity DID (Decentralized Identifier), if any.
@@ -342,7 +348,7 @@ impl PolymeshSigner {
     /// }
     /// console.log('Identity DID:', did);
     /// ```
-    #[wasm_bindgen(js_name = identity)]
+    #[wasm_bindgen(js_name = identity, unchecked_return_type = "string | null")]
     pub async fn identity(&self) -> Result<JsValue, JsValue> {
         let did = self.get_did().await?;
         match did {
@@ -397,7 +403,8 @@ impl PolymeshSigner {
     /// * `proof` - An `AccountRegistrationProof` generated from `AccountKeys.registerAccountProof()`.
     ///
     /// # Returns
-    /// A hexadecimal string representing the block hash where the transaction was included.
+    /// A hexadecimal string representing the block hash where the transaction was included, or
+    /// `null` if the node's status updates ended before reporting a block.
     ///
     /// # Errors
     /// * Throws an error if the proof validation fails on-chain.
@@ -411,7 +418,7 @@ impl PolymeshSigner {
     /// const blockHash = await signer.registerAccount(proof);
     /// console.log('Account registered at block:', blockHash);
     /// ```
-    #[wasm_bindgen(js_name = registerAccount)]
+    #[wasm_bindgen(js_name = registerAccount, unchecked_return_type = "string | null")]
     pub async fn register_account(
         &mut self,
         proof: &AccountRegistrationProof,
@@ -456,11 +463,18 @@ impl PolymeshSigner {
     /// * `name` - The name of the asset (string). A value that isn't a string throws `InvalidInput`.
     /// * `symbol` - The ticker symbol for the asset (string). A value that isn't a string throws
     ///   `InvalidInput`.
-    /// * `decimals` - The number of decimal places for the asset (u8).
-    /// * `mediators` - Array of `EncryptionPublicKey` objects for mediators. Mediators have special
-    ///   privileges in the asset system. Pass an empty array if no mediators are needed.
-    /// * `auditors` - Array of `EncryptionPublicKey` objects for auditors. Auditors can decrypt
-    ///   and verify all transactions for this asset. Pass an empty array if no auditors are needed.
+    /// * `decimals` - The number of decimal places for the asset: a `number` that is an integer
+    ///   from 0 to 255. Anything else throws `InvalidInput` naming `decimals`.
+    /// * `mediators` - Array of `AccountPublicKeys` (`keys.publicKeys()`), one per mediator: the
+    ///   account public key affirms the asset's legs and the encryption public key decrypts them.
+    ///   Each element may be any `AccountPublicKeysLike`. Pass an empty array if no mediators are
+    ///   needed.
+    /// * `auditors` - Array of `EncryptionPublicKey` for auditors (each any
+    ///   `EncryptionPublicKeyLike`). Auditors can decrypt and verify all transactions for this
+    ///   asset. Pass an empty array if no auditors are needed.
+    ///
+    /// The key objects are read, not consumed: they stay usable after the call. A `mediators` or
+    /// `auditors` that isn't an array, or an element that isn't a key, throws `InvalidInput`.
     /// * `data` - Asset metadata/descriptor, stored on chain as bytes. Accepts:
     ///   - A string starting with `0x` or `0X`: hex-decoded (e.g., `"0x1234"` is the two bytes `12 34`).
     ///     Only one prefix is stripped, so `"0x0x12"` throws.
@@ -504,24 +518,35 @@ impl PolymeshSigner {
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "string")] name: JsValue,
         #[wasm_bindgen(unchecked_param_type = "string")] symbol: JsValue,
-        decimals: u8,
-        mediators: Vec<AccountPublicKeys>,
-        auditors: Vec<EncryptionPublicKey>,
+        #[wasm_bindgen(unchecked_param_type = "number")] decimals: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "AccountPublicKeysLike[]")] mediators: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "EncryptionPublicKeyLike[]")] auditors: JsValue,
         data: TextOrBytes,
     ) -> Result<CreateAssetResult, JsValue> {
         let name = parse_string(&name, "name")?;
         let symbol = parse_string(&symbol, "symbol")?;
+        let decimals = parse_u8(&decimals, "decimals")?;
+        let mediators = parse_list(
+            &mediators,
+            "mediators",
+            "AccountPublicKeys",
+            parse_account_public_keys,
+        )?;
+        let auditors = parse_list(
+            &auditors,
+            "auditors",
+            "EncryptionPublicKey",
+            parse_encryption_public_key,
+        )?;
         let mediators: BoundedBTreeMap<_, _, _> = mediators
             .into_iter()
-            .map(|k| (k.account.inner, k.encryption.inner))
+            .map(|k| (k.acct, k.enc))
             .try_collect()
             .map_err(|e| WasmError::invalid_input(format!("Too many asset mediators: {}", e)))?;
-        let auditors: BoundedBTreeSet<_, _> =
-            auditors
-                .into_iter()
-                .map(|k| k.inner)
-                .try_collect()
-                .map_err(|e| WasmError::invalid_input(format!("Too many asset auditors: {}", e)))?;
+        let auditors: BoundedBTreeSet<_, _> = auditors
+            .into_iter()
+            .try_collect()
+            .map_err(|e| WasmError::invalid_input(format!("Too many asset auditors: {}", e)))?;
 
         // Return the Create Asset result.
         let asset_keys =
@@ -1009,6 +1034,20 @@ impl PolymeshSigner {
     ///   If this account hasn't affirmed the leg, it fails with
     ///   `InvalidAffirmationStatusTransition`.
     ///
+    /// The chain's refusals (dispatch errors, Polymesh v8.2.1), for the sender:
+    /// * `SettlementAlreadyExecuted` - the settlement is neither pending nor rejected: it has
+    ///   executed, or it was rejected and has since been finalized.
+    /// * `AlreadyFinalized` - this account already reverted the leg, or affirmed it with an
+    ///   instant affirmation.
+    /// * `InvalidAffirmationStatusTransition` - this account never affirmed the leg.
+    /// * `LegNotFound` - the settlement has no leg `legId`.
+    /// * `SettlementNotFound`, `NullifierAlreadyUsed` (the state was already spent: resync it),
+    ///   `CurveTreeRootNotFound` (the path's root expired: rebuild with a fresh path) and
+    ///   `InvalidProof`.
+    ///
+    /// `AlreadyRejected` doesn't occur, although the pallet's documentation lists it: the chain
+    /// sets a rejected status only on a mediator that rejects the leg, never on the sender.
+    ///
     /// # Arguments
     /// * `proof` - A `SenderRevertAffirmationProof` generated from
     ///   `AccountAssetState.senderRevertProof(keys, path, settlementRef, legId, legEnc, assetId, amount)`.
@@ -1092,6 +1131,20 @@ impl PolymeshSigner {
     /// * Once the settlement has executed, the chain refuses the revert
     ///   (`SettlementAlreadyExecuted`): claim the leg with `receiverClaim()` instead. If this
     ///   account hasn't affirmed the leg, it fails with `InvalidAffirmationStatusTransition`.
+    ///
+    /// The chain's refusals (dispatch errors, Polymesh v8.2.1), for the receiver:
+    /// * `SettlementAlreadyExecuted` - the settlement is neither pending nor rejected: it has
+    ///   executed, or it was rejected and has since been finalized.
+    /// * `AlreadyFinalized` - this account already reverted the leg, or affirmed it with an
+    ///   instant affirmation.
+    /// * `InvalidAffirmationStatusTransition` - this account never affirmed the leg.
+    /// * `LegNotFound` - the settlement has no leg `legId`.
+    /// * `SettlementNotFound`, `NullifierAlreadyUsed` (the state was already spent: resync it),
+    ///   `CurveTreeRootNotFound` (the path's root expired: rebuild with a fresh path) and
+    ///   `InvalidProof`.
+    ///
+    /// `AlreadyRejected` doesn't occur, although the pallet's documentation lists it: the chain
+    /// sets a rejected status only on a mediator that rejects the leg, never on the receiver.
     ///
     /// # Arguments
     /// * `proof` - A `ReceiverRevertAffirmationProof` generated from
@@ -1559,7 +1612,8 @@ impl PolymeshSigner {
     ///   `mediatorKey.mediatorAffirmationProof(settlementRef, legId, encryptedLeg, accept, assetId, amount)`.
     ///
     /// # Returns
-    /// A hexadecimal string representing the block hash where the affirmation was included.
+    /// A hexadecimal string representing the block hash where the affirmation was included, or
+    /// `null` if the node's status updates ended before reporting a block.
     ///
     /// # Errors
     /// * Throws an error if the proof validation fails.
@@ -1586,7 +1640,7 @@ impl PolymeshSigner {
     /// const blockHash = await signer.mediatorAffirmation(proof);
     /// console.log('Mediator affirmed at block:', blockHash);
     /// ```
-    #[wasm_bindgen(js_name = mediatorAffirmation)]
+    #[wasm_bindgen(js_name = mediatorAffirmation, unchecked_return_type = "string | null")]
     pub async fn mediator_affirmation(
         &mut self,
         proof: &MediatorAffirmationProof,
@@ -1702,7 +1756,7 @@ impl CreateSettlementResult {
     /// const blockHash = result.blockHash();
     /// console.log('Settlement created at block:', blockHash);
     /// ```
-    #[wasm_bindgen(js_name = blockHash)]
+    #[wasm_bindgen(js_name = blockHash, unchecked_return_type = "string")]
     pub fn block_hash(&self) -> JsValue {
         block_hash_to_js(Some(self.block_hash))
     }
@@ -1723,7 +1777,7 @@ impl CreateSettlementResult {
     ///     const legs = await client.getSettlementLegs(settlementRef);
     /// }
     /// ```
-    #[wasm_bindgen(js_name = settlementRef)]
+    #[wasm_bindgen(js_name = settlementRef, unchecked_return_type = "string | null")]
     pub fn settlement_ref(&self) -> JsValue {
         match &self.settlement_ref {
             Some(s_ref) => settlement_ref_to_js(s_ref),
@@ -1814,18 +1868,28 @@ impl InstantSettlementResult {
     /// Gets the sender's new account leaf index for leg `leg_id`.
     ///
     /// # Errors
-    /// * Throws an error if the transaction has no leaf for that leg.
+    /// * Throws an `InvalidInput` error if `leg_id` is not an integer from 0 to 2^32 - 1, or the
+    ///   transaction has no leaf for that leg.
     #[wasm_bindgen(js_name = senderLeafIndex)]
-    pub fn sender_leaf_index(&self, leg_id: u32) -> Result<u64, JsValue> {
+    pub fn sender_leaf_index(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] leg_id: JsValue,
+    ) -> Result<u64, JsValue> {
+        let leg_id = parse_u32(&leg_id, "legId")?;
         self.leaf_index(2 * leg_id as usize)
     }
 
     /// Gets the receiver's new account leaf index for leg `leg_id`.
     ///
     /// # Errors
-    /// * Throws an error if the transaction has no leaf for that leg.
+    /// * Throws an `InvalidInput` error if `leg_id` is not an integer from 0 to 2^32 - 1, or the
+    ///   transaction has no leaf for that leg.
     #[wasm_bindgen(js_name = receiverLeafIndex)]
-    pub fn receiver_leaf_index(&self, leg_id: u32) -> Result<u64, JsValue> {
+    pub fn receiver_leaf_index(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] leg_id: JsValue,
+    ) -> Result<u64, JsValue> {
+        let leg_id = parse_u32(&leg_id, "legId")?;
         self.leaf_index(2 * leg_id as usize + 1)
     }
 }
@@ -1896,7 +1960,7 @@ impl CreateAssetResult {
     /// const blockHash = result.blockHash();
     /// console.log('Asset created at block:', blockHash);
     /// ```
-    #[wasm_bindgen(js_name = blockHash)]
+    #[wasm_bindgen(js_name = blockHash, unchecked_return_type = "string")]
     pub fn block_hash(&self) -> JsValue {
         block_hash_to_js(Some(self.block_hash))
     }
@@ -2021,7 +2085,7 @@ impl AccountStateResult {
     /// const blockHash = results.blockHash();
     /// console.log('Transaction included in block:', blockHash);
     /// ```
-    #[wasm_bindgen(js_name = blockHash)]
+    #[wasm_bindgen(js_name = blockHash, unchecked_return_type = "string")]
     pub fn block_hash(&self) -> JsValue {
         block_hash_to_js(Some(self.block_hash))
     }
@@ -2191,13 +2255,16 @@ mod tests {
     /// An instant affirmation executes the settlement in the same transaction, but at v8.2.1 only
     /// the affirming party's state is inserted: `handle_account_state_update_proof` emits one
     /// `AccountStateUpdated`, and executing or finalizing the settlement emits only
-    /// `SettlementStatusUpdated`. So the result is this party's leaf, whichever events follow it.
+    /// `SettlementStatusUpdated`. So the result is this party's leaf, whichever events come
+    /// before or after it.
     #[test]
     fn instant_affirmation_reads_the_affirming_partys_leaf() {
         use crate::polymesh_api::types::pallet_confidential_assets::settlement::SettlementStatus;
 
         // The events of an instant sender affirmation that executes and finalizes the
-        // settlement, in v8.2.1's order.
+        // settlement. This is not v8.2.1's order: v8.2.1 emits `SettlementStatusUpdated`
+        // (`Executed`, then `Finalized`) before `LeafInserted` and `AccountStateUpdated`. The
+        // result doesn't depend on the order.
         let events = [
             leaf_inserted(12, 4),
             RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::AccountStateUpdated {

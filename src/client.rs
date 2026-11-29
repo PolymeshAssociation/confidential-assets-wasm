@@ -13,13 +13,16 @@ use polymesh_dart::curve_tree::{
     CompressedCurveTreeRoot, CurveTreeConfig, CurveTreeParameters, ValidateCurveTreeRoot,
 };
 use polymesh_dart::{
-    AssetId, AssetKeysLookup as NativeAssetKeysLookup, AssetState as NativeAssetState, BlockNumber,
+    AssetKeysLookup as NativeAssetKeysLookup, AssetState as NativeAssetState, BlockNumber,
     LeafIndex, WrappedCanonical,
 };
 use wasm_bindgen::prelude::*;
 
 use crate::asset::check_asset_keys;
-use crate::convert::{did_to_js, parse_settlement_ref, parse_string, submitter_context};
+use crate::convert::{
+    did_to_js, parse_bool, parse_optional_u32, parse_settlement_ref, parse_string, parse_u32,
+    submitter_context,
+};
 use crate::core::codec::decode_exact;
 use crate::curve_tree::{AccountLeafPathAndRoot, AssetLeafPathAndRoot, FeeAccountLeafPathAndRoot};
 use crate::keys::AccountPublicKey;
@@ -68,6 +71,46 @@ pub(crate) fn legs_or_pruned<T>(count: Option<u32>, legs: Vec<T>) -> WasmResult<
     } else {
         Ok(legs)
     }
+}
+
+/// `ConfidentialAssets.SettlementLegCount`'s value: `Compact<u32>` (Polymesh v8.2.1,
+/// `pallets/confidential-assets/src/lib.rs`).
+///
+/// The client reads it raw ([`settlement_leg_count_key`]) rather than through the generated
+/// `settlement_leg_count` query. polymesh-api's codegen (3.8 and 3.9) names a storage value's
+/// type without its `Compact` wrapper, so that query decodes a plain `u32` and fails on the
+/// one-byte compact encoding of a small count (`Not enough data to fill buffer`). It is the only
+/// compact storage value or key in the v8.2.1 runtime; `scripts/metadata-v14` fails on any other.
+type SettlementLegCountValue = codec::Compact<u32>;
+
+/// The storage key of `ConfidentialAssets.SettlementLegCount` for `settlement_ref`:
+/// `twox_128("ConfidentialAssets") ++ twox_128("SettlementLegCount") ++ settlement_ref` (the map
+/// is `Identity`-hashed).
+pub(crate) fn settlement_leg_count_key(
+    settlement_ref: &polymesh_dart::SettlementRef,
+) -> polymesh_api_client::StorageKey {
+    use polymesh_api_client::hashing::twox_128;
+    let mut key = Vec::with_capacity(64);
+    key.extend(twox_128(b"ConfidentialAssets"));
+    key.extend(twox_128(b"SettlementLegCount"));
+    key.extend(settlement_ref.encode());
+    polymesh_api_client::StorageKey(key)
+}
+
+/// Decodes a `SettlementLegCount` storage value.
+pub(crate) fn decode_settlement_leg_count(bytes: &[u8]) -> WasmResult<u32> {
+    decode_exact::<SettlementLegCountValue>(bytes, "settlement leg count").map(u32::from)
+}
+
+/// The bytes `getAccountTreeRoot` and `getAssetTreeRoot` return for a curve-tree root storage
+/// value: the SCALE-encoded root alone. The storage value is a `TimestampedTreeRoot`, the root
+/// followed by its `CurveTreeTimestamp`, which `setRoot` doesn't take.
+pub(crate) fn tree_root_bytes<R: Encode>(
+    value: &crate::polymesh_api::types::pallet_confidential_assets::curve_tree::TimestampedTreeRoot<
+        R,
+    >,
+) -> Vec<u8> {
+    value.root.encode()
 }
 
 /// A client connection to a Polymesh node.
@@ -160,7 +203,9 @@ impl PolymeshClient {
     /// which is faster but provides weaker guarantees.
     ///
     /// # Arguments
-    /// * `finalize` - Whether to wait for transaction finalization
+    /// * `finalize` - Whether to wait for transaction finalization: a `boolean`. Anything else,
+    ///   such as `"false"`, `0` or a Polkadot.js `bool` Codec, throws `InvalidInput` naming
+    ///   `finalize`, and the setting is unchanged.
     ///
     /// # Example
     /// ```javascript
@@ -173,8 +218,12 @@ impl PolymeshClient {
     /// client.finalize = true;
     /// ```
     #[wasm_bindgen(setter)]
-    pub fn set_finalize(&mut self, finalize: bool) {
-        self.finalize = finalize;
+    pub fn set_finalize(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] finalize: JsValue,
+    ) -> Result<(), JsValue> {
+        self.finalize = parse_bool(&finalize, "finalize")?;
+        Ok(())
     }
 
     /// Gets a handle to the asset curve tree for querying asset states.
@@ -316,7 +365,7 @@ impl PolymeshClient {
     ///     console.log('Account has no linked identity');
     /// }
     /// ```
-    #[wasm_bindgen(js_name = getAccountIdentity)]
+    #[wasm_bindgen(js_name = getAccountIdentity, unchecked_return_type = "string | null")]
     pub async fn get_account_identity(
         &self,
         account: &AccountPublicKey,
@@ -343,6 +392,8 @@ impl PolymeshClient {
     ///
     /// # Arguments
     /// * `asset_id` - The numeric ID of the asset to query.
+    ///   An integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput` naming
+    ///   `assetId`.
     ///
     /// # Returns
     /// An `AssetState` object containing:
@@ -370,49 +421,13 @@ impl PolymeshClient {
     /// const leg = new LegBuilder(sender, receiver, assetState, amount);
     /// ```
     #[wasm_bindgen(js_name = getAssetState)]
-    pub async fn get_asset_state(&self, asset_id: AssetId) -> Result<AssetState, JsValue> {
-        // Read the keys and the frozen flag at one block, so the state can't mix two blocks
-        // (an `update_asset_keys` or `set_asset_frozen` between the reads).
-        let block_hash = self
-            .best_block_hash(&format!("Asset ID {}", asset_id))
-            .await?;
-        // Get DART asset mediator and auditor keys from the blockchain
-        let keys = self
-            .api
-            .query_at(block_hash)
-            .confidential_assets()
-            .keys(asset_id)
-            .await
-            .map_err(|e| {
-                WasmError::chain(format!(
-                    "Failed to query DART asset keys for Asset ID {}: {}",
-                    asset_id, e
-                ))
-            })?
-            .ok_or_else(|| {
-                WasmError::chain(format!("No DART asset found for Asset ID {}", asset_id))
-            })?;
-        let frozen = self
-            .api
-            .query_at(block_hash)
-            .confidential_assets()
-            .asset_frozen(asset_id)
-            .await
-            .map_err(|e| {
-                WasmError::chain(format!(
-                    "Failed to query frozen status for Asset ID {}: {}",
-                    asset_id, e
-                ))
-            })?
-            .is_some();
-        let keys = from_chain(&keys)?;
-        check_asset_keys(&keys, &format!("asset keys of Asset ID {}", asset_id))?;
+    pub async fn get_asset_state(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "number")] asset_id: JsValue,
+    ) -> Result<AssetState, JsValue> {
+        let asset_id = parse_u32(&asset_id, "assetId")?;
         Ok(AssetState {
-            inner: NativeAssetState {
-                asset_id,
-                frozen,
-                keys,
-            },
+            inner: self.asset_state(asset_id).await?,
         })
     }
 
@@ -450,7 +465,7 @@ impl PolymeshClient {
 
         let mut asset_lookup = NativeAssetKeysLookup::new();
         for asset_id in proof.settlement.revealed_asset_ids() {
-            asset_lookup.add(self.get_asset_state(asset_id).await?.inner);
+            asset_lookup.add(self.asset_state(asset_id).await?);
         }
 
         let mut asset_roots = FetchedRoots::default();
@@ -555,18 +570,22 @@ impl PolymeshClient {
         let block_hash = self
             .best_block_hash(&format!("settlement ID {:?}", settlement_ref))
             .await?;
+        let count_error = |e: &dyn core::fmt::Display| {
+            WasmError::chain(format!(
+                "Failed to query settlement leg count for settlement ID {:?}: {}",
+                settlement_ref, e
+            ))
+        };
+        // Read raw: see `SettlementLegCountValue`.
         let count = self
             .api
-            .query_at(block_hash)
-            .confidential_assets()
-            .settlement_leg_count(scale_convert(&settlement_ref)?)
+            .client()
+            .get_storage_data_by_key(settlement_leg_count_key(&settlement_ref), Some(block_hash))
             .await
-            .map_err(|e| {
-                WasmError::chain(format!(
-                    "Failed to query settlement leg count for settlement ID {:?}: {}",
-                    settlement_ref, e
-                ))
-            })?;
+            .map_err(|e| count_error(&e))?
+            .map(|data| decode_settlement_leg_count(&data.0))
+            .transpose()
+            .map_err(|e| count_error(&e.message))?;
         let entries = self
             .api
             .paged_query_at(block_hash)
@@ -604,6 +623,8 @@ impl PolymeshClient {
     /// # Arguments
     /// * `leaf_index` - The index of the leaf to retrieve.
     /// * `block_number` - The block number at which to query the tree state.
+    ///   An integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput` naming
+    ///   `blockNumber`.
     ///
     /// # Returns
     /// A `Uint8Array` containing the SCALE-encoded leaf, or `null` if the leaf doesn't exist.
@@ -624,8 +645,9 @@ impl PolymeshClient {
     pub async fn get_account_leaf(
         &self,
         leaf_index: LeafIndex,
-        block_number: BlockNumber,
+        #[wasm_bindgen(unchecked_param_type = "number")] block_number: JsValue,
     ) -> Result<Option<Uint8Array>, JsValue> {
+        let block_number = parse_u32(&block_number, "blockNumber")?;
         let block_hash = self
             .api
             .client()
@@ -665,6 +687,8 @@ impl PolymeshClient {
     /// # Arguments
     /// * `location` - A `Uint8Array` containing the SCALE-encoded location of the node in the tree.
     /// * `block_number` - The block number at which to query the tree state.
+    ///   An integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput` naming
+    ///   `blockNumber`.
     ///
     /// # Returns
     /// A `Uint8Array` containing the SCALE-encoded inner node, or `null` if the node doesn't exist.
@@ -677,11 +701,12 @@ impl PolymeshClient {
     pub async fn get_account_inner_node(
         &self,
         location: Uint8Array,
-        block_number: BlockNumber,
+        #[wasm_bindgen(unchecked_param_type = "number")] block_number: JsValue,
     ) -> Result<Option<Uint8Array>, JsValue> {
         // Read from the typed array's contents: `to_vec()` reads its own `length`, which may lie.
         let location = crate::convert::parse_uint8_array(&location)?;
         let location = decode_exact(&location, "account inner node location")?;
+        let block_number = parse_u32(&block_number, "blockNumber")?;
         log::debug!(
             "Getting account inner node at location: {:?} for block number: {:?}",
             location,
@@ -725,9 +750,13 @@ impl PolymeshClient {
     ///
     /// # Arguments
     /// * `block_number` - The block number for which to retrieve the tree root.
+    ///   An integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput` naming
+    ///   `blockNumber`.
     ///
     /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded root.
+    /// A `Uint8Array` containing the SCALE-encoded root (a `CompressedCurveTreeRoot`), the bytes
+    /// `AccountLeafPathBuilder.setRoot` takes. The chain stores the root with the time and block
+    /// it was computed at (`TimestampedTreeRoot`); those are not included.
     ///
     /// # Errors
     /// * Throws an error if no root exists for the specified block number.
@@ -742,8 +771,9 @@ impl PolymeshClient {
     #[wasm_bindgen(js_name = getAccountTreeRoot)]
     pub async fn get_account_tree_root(
         &self,
-        block_number: BlockNumber,
+        #[wasm_bindgen(unchecked_param_type = "number")] block_number: JsValue,
     ) -> Result<Uint8Array, JsValue> {
+        let block_number = parse_u32(&block_number, "blockNumber")?;
         let root = self
             .api
             .query()
@@ -752,7 +782,7 @@ impl PolymeshClient {
             .await
             .map_err(|e| WasmError::chain(format!("Failed to query account tree root: {}", e)))?;
         if let Some(root) = root {
-            Ok(root.encode().as_slice().into())
+            Ok(tree_root_bytes(&root).as_slice().into())
         } else {
             Err(WasmError::chain(format!(
                 "No account tree root found for block number {}",
@@ -760,6 +790,88 @@ impl PolymeshClient {
             ))
             .into())
         }
+    }
+
+    /// The height of the account curve tree: `confidentialAssets.accountCurveTreeHeight`, at
+    /// `blockNumber` or, if it is omitted, `undefined` or `null`, at the latest block.
+    ///
+    /// Pass it as the `height` of `new AccountLeafPathBuilder(leafIndex, height, blockNumber)`,
+    /// read at the same `blockNumber`. The chain grows the tree as it fills, so don't hard-code
+    /// it: a Polymesh v8.2.1 chain starts at height 1.
+    ///
+    /// # Arguments
+    /// * `block_number` - Optional: an integer `number` from 0 to 2^32 - 1; anything else throws
+    ///   `InvalidInput` naming `blockNumber`.
+    ///
+    /// # Returns
+    /// The height, a `number` (a `u8`).
+    ///
+    /// # Errors
+    /// * `Chain` if the block or the query fails.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const height = await client.getAccountTreeHeight(blockNumber);
+    /// const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
+    /// ```
+    #[wasm_bindgen(js_name = getAccountTreeHeight)]
+    pub async fn get_account_tree_height(
+        &self,
+        #[wasm_bindgen(unchecked_optional_param_type = "number | null")] block_number: Option<
+            JsValue,
+        >,
+    ) -> Result<u8, JsValue> {
+        let block_number = parse_optional_u32(block_number, "blockNumber")?;
+        let block_hash = self.block_hash_or_latest(block_number).await?;
+        let query = match block_hash {
+            Some(hash) => self.api.query_at(hash),
+            None => self.api.query(),
+        };
+        Ok(query
+            .confidential_assets()
+            .account_curve_tree_height()
+            .await
+            .map_err(|e| WasmError::chain(format!("Failed to query account tree height: {}", e)))?)
+    }
+
+    /// The height of the asset curve tree: `confidentialAssets.assetCurveTreeHeight`, at
+    /// `blockNumber` or, if it is omitted, `undefined` or `null`, at the latest block. Pass it
+    /// as the `height` of `new AssetLeafPathBuilder(leafIndex, height, blockNumber)`, as
+    /// `getAccountTreeHeight` is passed to `AccountLeafPathBuilder`.
+    ///
+    /// # Arguments
+    /// * `block_number` - Optional: an integer `number` from 0 to 2^32 - 1; anything else throws
+    ///   `InvalidInput` naming `blockNumber`.
+    ///
+    /// # Returns
+    /// The height, a `number` (a `u8`).
+    ///
+    /// # Errors
+    /// * `Chain` if the block or the query fails.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const height = await client.getAssetTreeHeight(blockNumber);
+    /// const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
+    /// ```
+    #[wasm_bindgen(js_name = getAssetTreeHeight)]
+    pub async fn get_asset_tree_height(
+        &self,
+        #[wasm_bindgen(unchecked_optional_param_type = "number | null")] block_number: Option<
+            JsValue,
+        >,
+    ) -> Result<u8, JsValue> {
+        let block_number = parse_optional_u32(block_number, "blockNumber")?;
+        let block_hash = self.block_hash_or_latest(block_number).await?;
+        let query = match block_hash {
+            Some(hash) => self.api.query_at(hash),
+            None => self.api.query(),
+        };
+        Ok(query
+            .confidential_assets()
+            .asset_curve_tree_height()
+            .await
+            .map_err(|e| WasmError::chain(format!("Failed to query asset tree height: {}", e)))?)
     }
 
     /// Get an asset leaf at the given index for a specific block number.
@@ -771,6 +883,8 @@ impl PolymeshClient {
     /// # Arguments
     /// * `leaf_index` - The index of the leaf to retrieve.
     /// * `block_number` - The block number at which to query the tree state.
+    ///   An integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput` naming
+    ///   `blockNumber`.
     ///
     /// # Returns
     /// A `Uint8Array` containing the SCALE-encoded leaf, or `null` if the leaf doesn't exist.
@@ -791,8 +905,9 @@ impl PolymeshClient {
     pub async fn get_asset_leaf(
         &self,
         leaf_index: LeafIndex,
-        block_number: BlockNumber,
+        #[wasm_bindgen(unchecked_param_type = "number")] block_number: JsValue,
     ) -> Result<Option<Uint8Array>, JsValue> {
+        let block_number = parse_u32(&block_number, "blockNumber")?;
         let block_hash = self
             .api
             .client()
@@ -832,6 +947,8 @@ impl PolymeshClient {
     /// # Arguments
     /// * `location` - A `Uint8Array` containing the SCALE-encoded location of the node in the tree.
     /// * `block_number` - The block number at which to query the tree state.
+    ///   An integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput` naming
+    ///   `blockNumber`.
     ///
     /// # Returns
     /// A `Uint8Array` containing the SCALE-encoded inner node, or `null` if the node doesn't exist.
@@ -844,11 +961,12 @@ impl PolymeshClient {
     pub async fn get_asset_inner_node(
         &self,
         location: Uint8Array,
-        block_number: BlockNumber,
+        #[wasm_bindgen(unchecked_param_type = "number")] block_number: JsValue,
     ) -> Result<Option<Uint8Array>, JsValue> {
         // Read from the typed array's contents: `to_vec()` reads its own `length`, which may lie.
         let location = crate::convert::parse_uint8_array(&location)?;
         let location = decode_exact(&location, "asset inner node location")?;
+        let block_number = parse_u32(&block_number, "blockNumber")?;
         log::debug!(
             "Getting asset inner node at location: {:?} for block number: {:?}",
             location,
@@ -892,9 +1010,13 @@ impl PolymeshClient {
     ///
     /// # Arguments
     /// * `block_number` - The block number for which to retrieve the tree root.
+    ///   An integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput` naming
+    ///   `blockNumber`.
     ///
     /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded root.
+    /// A `Uint8Array` containing the SCALE-encoded root (a `CompressedCurveTreeRoot`), the bytes
+    /// `AssetLeafPathBuilder.setRoot` takes. The chain stores the root with the time and block
+    /// it was computed at (`TimestampedTreeRoot`); those are not included.
     ///
     /// # Errors
     /// * Throws an error if no root exists for the specified block number.
@@ -909,8 +1031,9 @@ impl PolymeshClient {
     #[wasm_bindgen(js_name = getAssetTreeRoot)]
     pub async fn get_asset_tree_root(
         &self,
-        block_number: BlockNumber,
+        #[wasm_bindgen(unchecked_param_type = "number")] block_number: JsValue,
     ) -> Result<Uint8Array, JsValue> {
+        let block_number = parse_u32(&block_number, "blockNumber")?;
         let root = self
             .api
             .query()
@@ -919,7 +1042,7 @@ impl PolymeshClient {
             .await
             .map_err(|e| WasmError::chain(format!("Failed to query asset tree root: {}", e)))?;
         if let Some(root) = root {
-            Ok(root.encode().as_slice().into())
+            Ok(tree_root_bytes(&root).as_slice().into())
         } else {
             Err(WasmError::chain(format!(
                 "No asset tree root found for block number {}",
@@ -931,6 +1054,34 @@ impl PolymeshClient {
 }
 
 impl PolymeshClient {
+    /// The hash of block `block_number`, or `None` (the latest block) without one. A block the
+    /// node doesn't have is `Chain` `No block hash found for block number {n}`.
+    async fn block_hash_or_latest(
+        &self,
+        block_number: Option<u32>,
+    ) -> WasmResult<Option<polymesh_api_client::BlockHash>> {
+        let Some(block_number) = block_number else {
+            return Ok(None);
+        };
+        self.api
+            .client()
+            .get_block_hash(block_number)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!(
+                    "Failed to get block hash for block number {}: {}",
+                    block_number, e
+                ))
+            })?
+            .ok_or_else(|| {
+                WasmError::chain(format!(
+                    "No block hash found for block number {}",
+                    block_number
+                ))
+            })
+            .map(Some)
+    }
+
     /// The hash of the best block, to read several storage values at one block. `what` names the
     /// value read, for the error message: `Failed to get the best block for {what}: ...`, or
     /// `No best block found for {what}`, both `Chain`.
@@ -1039,7 +1190,9 @@ impl FeeAccountCurveTree {
     ///
     /// # Arguments
     /// * `leaf_index` - The index of the target leaf in the fee account tree
-    /// * `block_number` - Optional block number at which to query the tree state (uses latest if not provided)
+    /// * `block_number` - Optional block number at which to query the tree state (uses latest if omitted or `null`)
+    ///   Otherwise an integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput`
+    ///   naming `blockNumber`.
     ///
     /// # Returns
     /// A `FeeAccountLeafPathAndRoot` containing the curve tree path and root.
@@ -1064,8 +1217,11 @@ impl FeeAccountCurveTree {
     pub async fn get_leaf_path_and_root(
         &self,
         leaf_index: u64,
-        block_number: Option<u32>,
+        #[wasm_bindgen(unchecked_optional_param_type = "number | null")] block_number: Option<
+            JsValue,
+        >,
     ) -> Result<FeeAccountLeafPathAndRoot, JsValue> {
+        let block_number = parse_optional_u32(block_number, "blockNumber")?;
         log::debug!(
             "get_leaf_path_and_root called with leaf_index: {}, block_number: {:?}",
             leaf_index,
@@ -1126,7 +1282,9 @@ impl AccountCurveTree {
     ///
     /// # Arguments
     /// * `leaf_index` - The index of the target leaf in the account tree (typically from `accountAssetState.leafIndex()`)
-    /// * `block_number` - Optional block number at which to query the tree state (uses latest if not provided)
+    /// * `block_number` - Optional block number at which to query the tree state (uses latest if omitted or `null`)
+    ///   Otherwise an integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput`
+    ///   naming `blockNumber`.
     ///
     /// # Returns
     /// An `AccountLeafPathAndRoot` containing the curve tree path and root.
@@ -1152,8 +1310,11 @@ impl AccountCurveTree {
     pub async fn get_leaf_path_and_root(
         &self,
         leaf_index: u64,
-        block_number: Option<u32>,
+        #[wasm_bindgen(unchecked_optional_param_type = "number | null")] block_number: Option<
+            JsValue,
+        >,
     ) -> Result<AccountLeafPathAndRoot, JsValue> {
+        let block_number = parse_optional_u32(block_number, "blockNumber")?;
         log::debug!(
             "get_leaf_path_and_root called with leaf_index: {}, block_number: {:?}",
             leaf_index,
@@ -1221,7 +1382,9 @@ impl AssetCurveTree {
     ///
     /// # Arguments
     /// * `leaf_index` - The index of the target leaf in the asset tree (typically from `assetState.leafIndex()`)
-    /// * `block_number` - Optional block number at which to query the tree state (uses latest if not provided)
+    /// * `block_number` - Optional block number at which to query the tree state (uses latest if omitted or `null`)
+    ///   Otherwise an integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput`
+    ///   naming `blockNumber`.
     ///
     /// # Returns
     /// An `AssetLeafPathAndRoot` containing the curve tree path and root.
@@ -1251,8 +1414,11 @@ impl AssetCurveTree {
     pub async fn get_leaf_path_and_root(
         &self,
         leaf_index: u64,
-        block_number: Option<u32>,
+        #[wasm_bindgen(unchecked_optional_param_type = "number | null")] block_number: Option<
+            JsValue,
+        >,
     ) -> Result<AssetLeafPathAndRoot, JsValue> {
+        let block_number = parse_optional_u32(block_number, "blockNumber")?;
         log::debug!(
             "get_leaf_path_and_root called with leaf_index: {}, block_number: {:?}",
             leaf_index,
@@ -1309,7 +1475,9 @@ impl AssetCurveTree {
     /// when building settlement proofs.
     ///
     /// # Arguments
-    /// * `block_number` - Optional block number at which to query the root (uses latest if not provided)
+    /// * `block_number` - Optional block number at which to query the root (uses latest if omitted or `null`)
+    ///   Otherwise an integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput`
+    ///   naming `blockNumber`.
     ///
     /// # Returns
     /// An `AssetTreeRoot` instance.
@@ -1331,7 +1499,13 @@ impl AssetCurveTree {
     /// const settlementBuilder = new SettlementBuilder("Transfer", blockNumber, root);
     /// ```
     #[wasm_bindgen(js_name = getRoot)]
-    pub async fn get_root(&self, block_number: Option<u32>) -> Result<AssetTreeRoot, JsValue> {
+    pub async fn get_root(
+        &self,
+        #[wasm_bindgen(unchecked_optional_param_type = "number | null")] block_number: Option<
+            JsValue,
+        >,
+    ) -> Result<AssetTreeRoot, JsValue> {
+        let block_number = parse_optional_u32(block_number, "blockNumber")?;
         log::debug!("get_root called with block_number: {:?}", block_number);
         let root = self
             .inner
@@ -1348,7 +1522,9 @@ impl AssetCurveTree {
     ///
     /// # Arguments
     /// * `leaf_index` - The index of the target leaf in the asset tree
-    /// * `block_number` - Optional block number at which to query the tree state (uses latest if not provided)
+    /// * `block_number` - Optional block number at which to query the tree state (uses latest if omitted or `null`)
+    ///   Otherwise an integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput`
+    ///   naming `blockNumber`.
     ///
     /// # Returns
     /// An `AssetLeafPath` containing only the curve tree path.
@@ -1368,8 +1544,11 @@ impl AssetCurveTree {
     pub async fn get_leaf_path(
         &self,
         leaf_index: u64,
-        block_number: Option<u32>,
+        #[wasm_bindgen(unchecked_optional_param_type = "number | null")] block_number: Option<
+            JsValue,
+        >,
     ) -> Result<AssetLeafPath, JsValue> {
+        let block_number = parse_optional_u32(block_number, "blockNumber")?;
         log::debug!(
             "get_leaf_path called with leaf_index: {}, block_number: {:?}",
             leaf_index,
@@ -1383,6 +1562,54 @@ impl AssetCurveTree {
         Ok(AssetLeafPath {
             path: WrappedCanonical::wrap(&path)
                 .map_err(|e| WasmError::chain(format!("Failed to wrap asset leaf path: {}", e)))?,
+        })
+    }
+}
+
+impl PolymeshClient {
+    /// The state of the asset `asset_id`: its keys and frozen flag, read at one block, the best
+    /// block, as `getAssetState` gives it.
+    async fn asset_state(&self, asset_id: polymesh_dart::AssetId) -> WasmResult<NativeAssetState> {
+        // Read the keys and the frozen flag at one block, so the state can't mix two blocks
+        // (an `update_asset_keys` or `set_asset_frozen` between the reads).
+        let block_hash = self
+            .best_block_hash(&format!("Asset ID {}", asset_id))
+            .await?;
+        // Get DART asset mediator and auditor keys from the blockchain
+        let keys = self
+            .api
+            .query_at(block_hash)
+            .confidential_assets()
+            .keys(asset_id)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!(
+                    "Failed to query DART asset keys for Asset ID {}: {}",
+                    asset_id, e
+                ))
+            })?
+            .ok_or_else(|| {
+                WasmError::chain(format!("No DART asset found for Asset ID {}", asset_id))
+            })?;
+        let frozen = self
+            .api
+            .query_at(block_hash)
+            .confidential_assets()
+            .asset_frozen(asset_id)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!(
+                    "Failed to query frozen status for Asset ID {}: {}",
+                    asset_id, e
+                ))
+            })?
+            .is_some();
+        let keys = from_chain(&keys)?;
+        check_asset_keys(&keys, &format!("asset keys of Asset ID {}", asset_id))?;
+        Ok(NativeAssetState {
+            asset_id,
+            frozen,
+            keys,
         })
     }
 }
@@ -1467,6 +1694,14 @@ mod tests {
         assert!(e
             .message
             .starts_with("The two types don't have compatible SCALE encoding: "));
+        // Bytes left over are a different encoding too: a `u64` isn't a `u32`.
+        let e = from_chain::<u64, u32>(&1u64).unwrap_err();
+        assert_eq!(e.code, ErrorCode::DecodeFailed);
+        assert_eq!(
+            e.message,
+            "The two types don't have compatible SCALE encoding: Input buffer has still data left \
+             after decoding!"
+        );
         // Through `crate::Error`, as in the curve-tree backends: the code and text are kept, with
         // no `other error: ` prefix.
         let e = crate::Error::from(e).with_context("Failed to get account leaf path");
@@ -1481,5 +1716,73 @@ mod tests {
             e.message,
             "Failed to get asset tree root: other error: Root not found"
         );
+    }
+
+    /// Storage values captured from a Polymesh v8.2.1 `--dev` node (`state_getStorage`).
+    fn chain_fixture(hex_text: &str) -> Vec<u8> {
+        hex::decode(hex_text.trim()).expect("fixture hex")
+    }
+
+    /// `SettlementLegCount` is a `Compact<u32>`: a two-leg settlement stores one byte, `0x08`.
+    /// Read as a plain `u32` it fails with `Not enough data to fill buffer`, as the live node
+    /// showed.
+    #[test]
+    fn settlement_leg_count_is_compact() {
+        let bytes = chain_fixture(include_str!(
+            "../tests/fixtures/chain-v8.2.1/SettlementLegCount.hex"
+        ));
+        assert_eq!(bytes, [0x08]);
+        assert_eq!(decode_settlement_leg_count(&bytes), Ok(2));
+        assert_eq!(decode_settlement_leg_count(&[0x04]), Ok(1));
+        // A count past the compact single-byte mode.
+        let wide = codec::Compact(300u32).encode();
+        assert_eq!(decode_settlement_leg_count(&wide), Ok(300));
+        let e = decode_settlement_leg_count(&[0x08, 0x00]).unwrap_err();
+        assert_eq!(e.code, ErrorCode::TrailingBytes);
+    }
+
+    /// The key the client reads `SettlementLegCount` at is the node's key for that settlement.
+    #[test]
+    fn settlement_leg_count_key_matches_the_node() {
+        let key = chain_fixture(include_str!(
+            "../tests/fixtures/chain-v8.2.1/SettlementLegCount.key.hex"
+        ));
+        let settlement_ref = key.get(32..).expect("settlement ref");
+        let settlement_ref =
+            polymesh_dart::SettlementRef(settlement_ref.try_into().expect("32 bytes"));
+        assert_eq!(settlement_leg_count_key(&settlement_ref).0, key);
+    }
+
+    /// A curve-tree root storage value is the root followed by its `CurveTreeTimestamp` (a `u64`
+    /// moment and a `u32` block number). The getters return only the root, which `setRoot`
+    /// decodes exactly (`decode_exact::<CompressedCurveTreeRoot>`, "curve tree root").
+    #[test]
+    fn account_tree_root_drops_the_timestamp() {
+        use crate::polymesh_api::types::pallet_confidential_assets::curve_tree::TimestampedTreeRoot;
+        use crate::polymesh_api::types::polymesh_dart::curve_tree::CompressedCurveTreeRoot as ChainRoot;
+        let value = chain_fixture(include_str!(
+            "../tests/fixtures/chain-v8.2.1/AccountCurveTreeRoots.hex"
+        ));
+        let stored: TimestampedTreeRoot<ChainRoot> =
+            decode_exact(&value, "account tree root storage value").expect("storage value");
+        let root = tree_root_bytes(&stored);
+        decode_exact::<curve_tree::AccountTreeRoot>(&root, "curve tree root")
+            .expect("setRoot accepts the root");
+        assert_eq!(Some(root.as_slice()), value.get(..value.len() - 12));
+    }
+
+    #[test]
+    fn asset_tree_root_drops_the_timestamp() {
+        use crate::polymesh_api::types::pallet_confidential_assets::curve_tree::TimestampedTreeRoot;
+        use crate::polymesh_api::types::polymesh_dart::curve_tree::CompressedCurveTreeRoot as ChainRoot;
+        let value = chain_fixture(include_str!(
+            "../tests/fixtures/chain-v8.2.1/AssetCurveTreeRoots.hex"
+        ));
+        let stored: TimestampedTreeRoot<ChainRoot> =
+            decode_exact(&value, "asset tree root storage value").expect("storage value");
+        let root = tree_root_bytes(&stored);
+        decode_exact::<curve_tree::AssetTreeRoot>(&root, "curve tree root")
+            .expect("setRoot accepts the root");
+        assert_eq!(Some(root.as_slice()), value.get(..value.len() - 12));
     }
 }

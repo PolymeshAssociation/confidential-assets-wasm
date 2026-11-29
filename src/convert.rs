@@ -16,7 +16,9 @@ use wasm_bindgen::{JsCast, JsValue};
 use crate::core::codec::{
     decode_exact, decode_exact_with, hex_decode, hex_encode, strip_hex_prefix,
 };
-use crate::core::parse::{balance_from_bigint_decimal, balance_from_f64, balance_from_str};
+use crate::core::parse::{
+    balance_from_bigint_decimal, balance_from_f64, balance_from_str, uint_error, uint_from_f64,
+};
 use crate::keys::{check_account_public_key, check_encryption_public_key, hex_key_error_code};
 use crate::{
     AccountPublicKey, AccountPublicKeys, EncryptionPublicKey, IdentityId, WasmError, WasmResult,
@@ -146,6 +148,43 @@ pub fn parse_roles(roles: &JsValue) -> WasmResult<Vec<String>> {
         .collect()
 }
 
+/// An array argument named `name`, each element read with `element`. A value that isn't an
+/// array (or a revoked `Proxy`) is `InvalidInput` `Invalid {name}: expected an array of
+/// {elements}`; an element's error is `element`'s. The length and elements are read through
+/// `Reflect`, which catches a `Proxy` trap that throws.
+///
+/// NOTE: an exported function takes an array of class instances as a `JsValue` read with this,
+/// never as a `Vec<T>` of an exported class. wasm-bindgen moves each element out of its JS
+/// object for a `Vec<T>`, so the caller's objects are freed (`null pointer passed to rust` on
+/// their next use).
+pub fn parse_list<T>(
+    v: &JsValue,
+    name: &str,
+    elements: &str,
+    element: impl Fn(&JsValue) -> WasmResult<T>,
+) -> WasmResult<Vec<T>> {
+    let not_array = || {
+        WasmError::invalid_input(format!(
+            "Invalid {}: expected an array of {}",
+            name, elements
+        ))
+    };
+    if is_array(v) != Some(true) {
+        return Err(not_array());
+    }
+    let length = js_sys::Reflect::get(v, &JsValue::from_str("length"))
+        .ok()
+        .and_then(|n| n.as_f64())
+        .filter(|n| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n))
+        .ok_or_else(not_array)?;
+    (0..length as u32)
+        .map(|i| {
+            let item = js_sys::Reflect::get_u32(v, i).map_err(|_| not_array())?;
+            element(&item)
+        })
+        .collect()
+}
+
 /// An optional string argument, read as [`parse_string`] reads one: `null` or `undefined` is
 /// `None`.
 pub fn parse_optional_string(v: Option<JsValue>, name: &str) -> WasmResult<Option<String>> {
@@ -163,6 +202,64 @@ pub fn submitter_context(submitter: Option<&JsValue>) -> WasmResult<Vec<u8>> {
             &parse_array::<32>(submitter)?,
         )),
         None => Ok(Vec::new()),
+    }
+}
+
+/// A `u32` argument named `name` (its JavaScript name, such as `assetId`): a `number` that is an
+/// integer from 0 to 2^32 - 1. Nothing is coerced: `"1"`, `1n`, `true`, `null`, `-1` and `1.5`
+/// are `InvalidInput` `Invalid {name}: expected an integer from 0 to 2^32 - 1, not …`.
+///
+/// NOTE: an exported function takes an integer argument as a `JsValue` (typed `number` in the
+/// `.d.ts`) and reads it with this, never as a `u32`, `u8` or `usize`. wasm-bindgen's glue for
+/// those applies `>>> 0` (or `& 0xff`), so `"1"` is 1 and `-1` is 2^32 - 1.
+pub fn parse_u32(v: &JsValue, name: &str) -> WasmResult<u32> {
+    parse_uint(v, name, u32::MAX)
+}
+
+/// A `u8` argument (a leg ID, a tree height), read as [`parse_u32`] reads one: an integer from 0
+/// to 255.
+pub fn parse_u8(v: &JsValue, name: &str) -> WasmResult<u8> {
+    // At most 255, so the cast is exact.
+    Ok(parse_uint(v, name, u8::MAX.into())? as u8)
+}
+
+/// An optional `u32` argument, read as [`parse_u32`] reads one: `null` or `undefined` is `None`.
+pub fn parse_optional_u32(v: Option<JsValue>, name: &str) -> WasmResult<Option<u32>> {
+    v.filter(|v| !v.is_null_or_undefined())
+        .map(|v| parse_u32(&v, name))
+        .transpose()
+}
+
+/// A boolean argument named `name` (its JavaScript name, such as `accept`): only `true` or
+/// `false`. Nothing is coerced: `"false"`, `1`, `null` and an object such as a Polkadot.js
+/// `bool` or `Option` Codec are `InvalidInput` `Invalid {name}: expected a boolean, not …`.
+///
+/// NOTE: an exported function takes a boolean argument as a `JsValue` (typed `boolean` in the
+/// `.d.ts`) and reads it with this, never as a `bool`. wasm-bindgen's glue for a `bool` applies
+/// JavaScript truthiness, so `"false"` and an `Option` Codec holding `None` are `true`.
+pub fn parse_bool(v: &JsValue, name: &str) -> WasmResult<bool> {
+    v.as_bool().ok_or_else(|| {
+        WasmError::invalid_input(format!(
+            "Invalid {}: expected a boolean, not {}",
+            name,
+            describe(v)
+        ))
+    })
+}
+
+/// An optional boolean argument, read as [`parse_bool`] reads one: `null` or `undefined` is
+/// `None`.
+pub fn parse_optional_bool(v: Option<JsValue>, name: &str) -> WasmResult<Option<bool>> {
+    v.filter(|v| !v.is_null_or_undefined())
+        .map(|v| parse_bool(&v, name))
+        .transpose()
+}
+
+/// An integer argument from 0 to `max`, read as [`parse_u32`] reads one.
+pub fn parse_uint(v: &JsValue, name: &str, max: u32) -> WasmResult<u32> {
+    match v.as_f64() {
+        Some(n) => uint_from_f64(n, name, max),
+        None => Err(uint_error(name, max, &describe(v))),
     }
 }
 

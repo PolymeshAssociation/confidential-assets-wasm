@@ -1,13 +1,14 @@
-// Node.js example for using Polymesh DART WASM
-// Run with: node examples/node-example.js
+// Node.js example: build a path to a leaf of the asset curve tree from individual chain reads,
+// and check it against the path PolymeshClient reads in one call.
+// Run with: node examples/node-example-asset-leaf-path-and-root.js
 
-//const WebSocket = require('ws');
 Object.assign(global, { WebSocket: require('ws') });
 
+// The Node.js build with PolymeshClient: `npm run build:node:client`.
 const {
     PolymeshClient,
     AssetLeafPathBuilder
-} = require('../pkg-node/polymesh_dart_wasm.js');
+} = require('../pkg-node-client/polymesh_dart_wasm.js');
 
 console.log('=== Polymesh DART WASM Node.js Example ===\n');
 
@@ -30,13 +31,16 @@ async function main() {
     const blockNumber = assetLeafPathAndRoot.getBlockNumber();
 
     // Test asset leaf path builder
-    const assetLeafPathBuilder = new AssetLeafPathBuilder(leaf, 4, blockNumber);
+    // The chain grows the tree as it fills: read its height at the same block.
+    const height = await client.getAssetTreeHeight(blockNumber);
+    console.log('   Tree height at block', blockNumber, ':', height);
+    const assetLeafPathBuilder = new AssetLeafPathBuilder(leaf, height, blockNumber);
     console.log('   ✓ Created asset leaf path builder: ', assetLeafPathBuilder);
 
     // Query the chain for the required leaves.
     const minLeafIndex = assetLeafPathBuilder.getMinLeafIndex();
     const maxLeafIndex = assetLeafPathBuilder.getMaxLeafIndex();
-    console.log(`   Need leaves in range [${minLeafIndex}, ${maxLeafIndex}]`);
+    console.log(`   Need leaves in range [${minLeafIndex}, ${maxLeafIndex})`); // the maximum is exclusive
     for (let index = minLeafIndex; index < maxLeafIndex; index++) {
         const leaf = await client.getAssetLeaf(index, blockNumber);
         console.log(`   got leaf: ${index} => ${leaf}`);
@@ -67,7 +71,7 @@ async function main() {
     // Build the path.
     console.log('Building the asset leaf path...');
     const assetLeafPath2 = assetLeafPathBuilder.buildLeafPath();
-    console.log('   ✓ Set leaves and nodes in builder');
+    console.log('   ✓ Built asset leaf path');
 
     // Build the path with root.
     console.log('Building the asset leaf path with root...');
@@ -92,4 +96,7 @@ async function main() {
     process.exit(0);
 }
 
-main();
+main().catch((e) => {
+    console.error('   ✗ Error:', e);
+    process.exit(1);
+});

@@ -3,7 +3,12 @@
 //
 // - an object stays usable after one of its methods throws a `DartWasmError` part-way through,
 //   including when an argument's getter throws;
-// - `MasterSeed.clear()` consumes the seed, so using it afterwards throws.
+// - `MasterSeed.clear()`, `AccountKeys.clear()` and `EncryptionKeyPair.clear()` consume the
+//   object, so using it afterwards throws;
+// - the methods wasm-bindgen generates in JS only: `toJSON()` and `toString()` of the inspectable
+//   `LegBuilder` and `SettlementLeg` (`toString()` throws a `TypeError`, since `JSON.stringify`
+//   can't serialize their `bigint` amount), and `init()`, which the module runs on load and which
+//   does nothing when called again.
 //
 // Run with `npm run test:js`.
 
@@ -164,7 +169,7 @@ check('a key argument whose getter throws leaves the key usable', () => {
 check('a revoked Proxy as affirmationKey leaves the legs usable and freeable', () => {
     const legs = dart.SettlementProof.fromHex(fixture('SettlementProof')).getEncryptedLegs();
     const enc = dart.MasterSeed.fromMnemonic(MNEMONIC).deriveAccountKeys(0).encryptionKeyPair();
-    const thrown = throwsDart(() => legs.tryDecryptAsMediatorOrAuditor(enc, revokedProxy()), 'InvalidInput');
+    const thrown = throwsDart(() => legs.tryDecryptAsMediatorOrAuditor(enc, { affirmationKey: revokedProxy() }), 'InvalidInput');
     assert.match(thrown.message, /^Invalid affirmationKey: /);
     // The `&self` borrow was released: the legs are usable, and can be freed.
     legs.tryDecryptAsMediatorOrAuditor(enc);
@@ -232,9 +237,9 @@ check('an ArrayBuffer argument is left unchanged', () => {
     const legs = dart.SettlementProof.fromHex(fixture('SettlementProof')).getEncryptedLegs();
     const pair = keys.encryptionKeyPair();
     unchanged(acct, 'SettlementLegsEncrypted affirmationKey', (b) =>
-        legs.tryDecryptAsMediatorOrAuditor(pair, b));
+        legs.tryDecryptAsMediatorOrAuditor(pair, { affirmationKey: b }));
     unchanged(acct, 'SettlementLegEncrypted affirmationKey', (b) =>
-        legs.getLeg(0).tryDecryptAsMediatorOrAuditor(pair, undefined, b));
+        legs.getLeg(0).tryDecryptAsMediatorOrAuditor(pair, { affirmationKey: b }));
     unchanged(assetKeys, 'new AssetState', (b) => new dart.AssetState(1, b));
 });
 
@@ -281,6 +286,59 @@ check('AccountKeys.clear() consumes the keys', () => {
     assert.throws(() => keys.clear(), /null pointer passed to rust/);
     const again = dart.MasterSeed.fromMnemonic(MNEMONIC).deriveAccountKeys(0).publicKeys().toBytes();
     assert.deepEqual(again, before);
+});
+
+check('EncryptionKeyPair.clear() consumes the key pair', () => {
+    const keys = dart.MasterSeed.fromMnemonic(MNEMONIC).deriveAccountKeys(0);
+    const legs = dart.SettlementProof.fromHex(fixture('SettlementProof')).getEncryptedLegs();
+    const pair = keys.encryptionKeyPair();
+    // `legCount()` counts the settlement's legs, decrypted or not: the call works.
+    assert.equal(legs.tryDecryptAsMediatorOrAuditor(pair).legCount(), 1);
+    pair.clear();
+    assert.throws(() => legs.tryDecryptAsMediatorOrAuditor(pair), /null pointer passed to rust/);
+    assert.throws(() => pair.clear(), /null pointer passed to rust/);
+    // The keys it came from still give a working pair.
+    assert.equal(legs.tryDecryptAsMediatorOrAuditor(keys.encryptionKeyPair()).legCount(), 1);
+});
+
+check('LegBuilder.toJSON() and toString()', () => {
+    const publicKeys = dart.MasterSeed.fromMnemonic(MNEMONIC).deriveAccountKeys(0).publicKeys();
+    const asset = dart.AssetState.fromHex(fixture('AssetState'));
+    const leg = new dart.LegBuilder(publicKeys, publicKeys, asset, 5n);
+    const json = leg.toJSON();
+    assert.deepEqual(Object.keys(json).sort(), ['amount', 'asset', 'receiver', 'sender']);
+    assert.equal(json.amount, 5n);
+    assert.equal(json.asset.assetId(), asset.assetId());
+    assert.deepEqual(json.sender.toBytes(), publicKeys.toBytes());
+    assert.deepEqual(json.receiver.toBytes(), publicKeys.toBytes());
+    assert.throws(() => leg.toString(), TypeError);
+});
+
+check('SettlementLeg.toJSON() and toString()', () => {
+    const keys = dart.MasterSeed.fromMnemonic(MNEMONIC).deriveAccountKeys(0);
+    const legs = dart.SettlementProof.fromHex(fixture('SettlementProof')).getEncryptedLegs();
+    const leg = legs.tryDecrypt(keys).getLeg(0);
+    const json = leg.toJSON();
+    assert.deepEqual(Object.keys(json).sort(), [
+        'amount',
+        'assetId',
+        'receiver',
+        'role',
+        'roleIndex',
+        'sender',
+    ]);
+    assert.equal(json.amount, leg.amount);
+    assert.equal(json.assetId, leg.assetId);
+    assert.equal(json.role, 'Sender');
+    assert.equal(json.roleIndex, undefined);
+    assert.deepEqual(json.sender.toBytes(), keys.publicKeys().encryptionPublicKey().toBytes());
+    assert.throws(() => leg.toString(), TypeError);
+});
+
+check('init() can be called again', () => {
+    assert.equal(dart.init(), undefined);
+    assert.equal(dart.init(), undefined);
+    assert.match(dart.version(), /^\d+\.\d+\.\d+/);
 });
 
 if (failures > 0) {

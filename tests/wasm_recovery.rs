@@ -62,7 +62,11 @@ fn derived_state_matches_vectors() {
     for v in vectors {
         let keys: AccountKeys = keys_of(&v.mnemonic, v.account);
         let state: AccountAssetState = keys
-            .derive_account_asset_state(v.asset_id, did(&v.did), JsValue::from(v.counter))
+            .derive_account_asset_state(
+                JsValue::from(v.asset_id),
+                did(&v.did),
+                JsValue::from(v.counter),
+            )
             .unwrap();
         assert_eq!(state.commitment().unwrap(), v.commitment);
         assert_eq!(state.nullifier().unwrap(), v.nullifier);
@@ -75,11 +79,11 @@ fn derived_state_equals_registered_state() {
     let keys: AccountKeys = keys_of(ABANDON_ABOUT, 0);
     for counter in [0u16, 1] {
         let registered = keys
-            .register_account_asset_proof(1, did(VALID_DID), JsValue::from(counter))
+            .register_account_asset_proof(JsValue::from(1), did(VALID_DID), JsValue::from(counter))
             .unwrap()
             .get_account_asset_state();
         let derived: AccountAssetState = keys
-            .derive_account_asset_state(1, did(VALID_DID), JsValue::from(counter))
+            .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::from(counter))
             .unwrap();
         assert_eq!(
             registered.commitment().unwrap(),
@@ -92,14 +96,14 @@ fn derived_state_equals_registered_state() {
     }
     // An omitted counter is 0, for both.
     let registered = keys
-        .register_account_asset_proof(1, did(VALID_DID), JsValue::UNDEFINED)
+        .register_account_asset_proof(JsValue::from(1), did(VALID_DID), JsValue::UNDEFINED)
         .unwrap()
         .get_account_asset_state();
     let derived = keys
-        .derive_account_asset_state(1, did(VALID_DID), JsValue::UNDEFINED)
+        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::UNDEFINED)
         .unwrap();
     let zero = keys
-        .derive_account_asset_state(1, did(VALID_DID), JsValue::from(0))
+        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::from(0))
         .unwrap();
     assert_eq!(
         registered.commitment().unwrap(),
@@ -108,7 +112,7 @@ fn derived_state_equals_registered_state() {
     assert_eq!(derived.commitment().unwrap(), zero.commitment().unwrap());
     // Counter 1 is a different state.
     let one = keys
-        .derive_account_asset_state(1, did(VALID_DID), JsValue::from(1))
+        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::from(1))
         .unwrap();
     assert_ne!(one.commitment().unwrap(), zero.commitment().unwrap());
 }
@@ -117,7 +121,7 @@ fn derived_state_equals_registered_state() {
 fn derived_state_has_no_leaf_index_or_pending_state() {
     let keys: AccountKeys = keys_of(ABANDON_ABOUT, 0);
     let state: AccountAssetState = keys
-        .derive_account_asset_state(1, did(VALID_DID), JsValue::UNDEFINED)
+        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::UNDEFINED)
         .unwrap();
     assert_eq!(state.leaf_index(), None);
     assert!(!state.has_pending_state());
@@ -128,11 +132,11 @@ fn derived_state_has_no_leaf_index_or_pending_state() {
 fn derived_state_with_wrong_did_differs() {
     let keys: AccountKeys = keys_of(ABANDON_ABOUT, 0);
     let right = keys
-        .derive_account_asset_state(1, did(VALID_DID), JsValue::UNDEFINED)
+        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::UNDEFINED)
         .unwrap();
     let wrong_did = "0x0707070707070707070707070707070707070707070707070707070707070706";
     let wrong = keys
-        .derive_account_asset_state(1, did(wrong_did), JsValue::UNDEFINED)
+        .derive_account_asset_state(JsValue::from(1), did(wrong_did), JsValue::UNDEFINED)
         .unwrap();
     assert_ne!(right.commitment().unwrap(), wrong.commitment().unwrap());
     assert_ne!(right.nullifier().unwrap(), wrong.nullifier().unwrap());
@@ -155,22 +159,22 @@ fn counter_out_of_range_rejected() {
     for counter in bad {
         let what = format!("{:?}", counter);
         let err = keys
-            .derive_account_asset_state(1, did(VALID_DID), counter.clone())
+            .derive_account_asset_state(JsValue::from(1), did(VALID_DID), counter.clone())
             .expect_err(&what);
         assert_eq!(code(err), "InvalidInput", "{}", what);
         let err = keys
-            .register_account_asset_proof(1, did(VALID_DID), counter)
+            .register_account_asset_proof(JsValue::from(1), did(VALID_DID), counter)
             .err()
             .expect(&what);
         assert_eq!(code(err), "InvalidInput", "{}", what);
     }
     // The bounds are accepted.
     assert!(keys
-        .derive_account_asset_state(1, did(VALID_DID), JsValue::from(65535))
+        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::from(65535))
         .is_ok());
     // And a bad DID is still rejected.
     let err = keys
-        .derive_account_asset_state(1, did("zz"), JsValue::UNDEFINED)
+        .derive_account_asset_state(JsValue::from(1), did("zz"), JsValue::UNDEFINED)
         .expect_err("a bad DID");
     assert_eq!(code(err), "InvalidInput");
 }
@@ -197,7 +201,7 @@ fn upcoming_nullifiers_match_recovery_vectors() {
         );
         let state: AccountAssetState = keys
             .derive_account_asset_state(
-                s["assetId"].as_u64().unwrap() as u32,
+                JsValue::from(s["assetId"].as_u64().unwrap() as u32),
                 did(s["did"].as_str().unwrap()),
                 JsValue::from(s["counter"].as_u64().unwrap() as u32),
             )
@@ -223,7 +227,7 @@ fn upcoming_nullifiers_match_recovery_vectors() {
 fn upcoming_nullifiers_count_is_strict() {
     let keys: AccountKeys = keys_of(ABANDON_ABOUT, 0);
     let state: AccountAssetState = keys
-        .derive_account_asset_state(1, did(VALID_DID), JsValue::UNDEFINED)
+        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::UNDEFINED)
         .unwrap();
     assert_eq!(
         state.upcoming_nullifiers(JsValue::from(1)).unwrap().len(),
@@ -334,7 +338,7 @@ fn bigint(n: u64) -> JsValue {
 
 fn fresh_state() -> AccountAssetState {
     keys_of(ABANDON_ABOUT, 0)
-        .derive_account_asset_state(1, did(VALID_DID), JsValue::UNDEFINED)
+        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::UNDEFINED)
         .unwrap()
 }
 

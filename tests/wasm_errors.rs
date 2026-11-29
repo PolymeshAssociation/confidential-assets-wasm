@@ -51,7 +51,7 @@ fn object_usable_after_thrown_error() {
     let keys = keys(0);
     let err = dart_error(
         keys.register_account_asset_proof(
-            1,
+            JsValue::from(1),
             JsValue::from_str("zz").unchecked_into(),
             JsValue::UNDEFINED,
         )
@@ -61,7 +61,7 @@ fn object_usable_after_thrown_error() {
     assert_eq!(code(&err), "InvalidInput");
     assert!(keys
         .register_account_asset_proof(
-            1,
+            JsValue::from(1),
             JsValue::from_str(VALID_DID).unchecked_into(),
             JsValue::UNDEFINED
         )
@@ -240,15 +240,15 @@ fn stored_data_that_does_not_decode_is_decode_failed() {
 fn leaf_path_builder_setters_have_codes() {
     let bad = || Some(JsValue::from(js_sys::Uint8Array::from(&[1u8, 2, 3][..])));
 
-    let mut asset = AssetLeafPathBuilder::new(0, 2, 1).unwrap();
+    let mut asset = AssetLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
     let (c, m) = code_and_message(asset.set_leaf(0, bad()));
     assert_eq!(c, "DecodeFailed");
     assert!(m.starts_with("Failed to set leaf: "), "{}", m);
-    let (c, _) = code_and_message(asset.set_node_at_index(0, bad()));
+    let (c, _) = code_and_message(asset.set_node_at_index(JsValue::from(0), bad()));
     assert_eq!(c, "DecodeFailed");
     let len = asset.get_node_locations().len();
     assert!(len > 0);
-    let (c, m) = code_and_message(asset.set_node_at_index(len, bad()));
+    let (c, m) = code_and_message(asset.set_node_at_index(JsValue::from(len), bad()));
     assert_eq!(c, "InvalidInput");
     assert_eq!(
         m,
@@ -259,13 +259,13 @@ fn leaf_path_builder_setters_have_codes() {
         )
     );
 
-    let mut account = AccountLeafPathBuilder::new(0, 2, 1).unwrap();
+    let mut account = AccountLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
     let (c, _) = code_and_message(account.set_leaf(0, bad()));
     assert_eq!(c, "DecodeFailed");
-    let (c, _) = code_and_message(account.set_node_at_index(0, bad()));
+    let (c, _) = code_and_message(account.set_node_at_index(JsValue::from(0), bad()));
     assert_eq!(c, "DecodeFailed");
     let len = account.get_node_locations().len();
-    let (c, m) = code_and_message(account.set_node_at_index(len + 5, bad()));
+    let (c, m) = code_and_message(account.set_node_at_index(JsValue::from(len + 5), bad()));
     assert_eq!(c, "InvalidInput");
     assert!(m.ends_with(&format!("(max {})", len - 1)), "{}", m);
 }

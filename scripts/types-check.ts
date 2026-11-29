@@ -5,6 +5,8 @@
 
 import {
     AccountAssetState,
+    AccountKeys,
+    AccountLeafPathAndRoot,
     AccountLeafPathBuilder,
     AccountPublicKey,
     AccountPublicKeys,
@@ -13,23 +15,32 @@ import {
     AssetState,
     EncryptionPublicKey,
     AssetTreeRoot,
+    InstantReceiverAffirmationProof,
+    InstantSenderAffirmationProof,
     LegBuilder,
     MasterSeed,
+    ReceiverRevertAffirmationProof,
     SettlementBuilder,
     SettlementProof,
+    decryptKeyFile,
+    encryptKeyFile,
     generateMnemonic,
     nullifierPrefix,
     type AccountPublicKeyLike,
     type AccountPublicKeysLike,
+    type AssetKeysLike,
     type BalanceLike,
     type BytesLike,
     type DartErrorCode,
     type DartWasmError,
+    type DecryptedKeyFile,
+    type DecryptOptions,
     type DidLike,
     type EncryptionPublicKeyLike,
     type LegRef,
     type ObservedTransition,
     type ReceiverClaimProof,
+    type SettlementLeg,
     type SettlementLegEncrypted,
     type SettlementLegsEncrypted,
     type TextOrBytes,
@@ -41,6 +52,53 @@ const keys = seed.deriveAccountKeys(0);
 const a = keys.publicKeys();
 const b = seed.deriveAccountKeys(1).publicKeys();
 const asset = new AssetState(1, { encKeys: [], mediators: [] });
+
+// Keys come only from a mnemonic or seed bytes, with an optional passphrase.
+MasterSeed.fromMnemonic(generateMnemonic(), 'passphrase');
+MasterSeed.fromMnemonic(generateMnemonic(), null);
+MasterSeed.fromBytes(new Uint8Array(64)).clear();
+const pathTemplate: string = MasterSeed.DART_KEY_PATH_TEMPLATE;
+// @ts-expect-error the passphrase is a string
+MasterSeed.fromMnemonic(generateMnemonic(), new Uint8Array(1));
+// The v0.1 seed constructors are removed.
+// @ts-expect-error `new MasterSeed(seed)` is removed: use fromMnemonic or fromBytes
+new MasterSeed(new Uint8Array(32));
+// @ts-expect-error `AccountKeys.fromSeed` is removed: derive keys from a MasterSeed
+AccountKeys.fromSeed(new Uint8Array(32));
+// @ts-expect-error `new AccountKeys(seedHex)` is removed
+new AccountKeys('0x' + '00'.repeat(32));
+const secretHex: string = keys.toSecretKeyHex();
+AccountKeys.fromSecretKeyHex(secretHex).clear();
+// Key files: encrypt one account's keys with a password, and decrypt them back.
+const keyFile: string = encryptKeyFile(keys, 'password', 'name');
+encryptKeyFile(keys, 'password', 'name', "m/0'");
+const decryptedFile: DecryptedKeyFile = decryptKeyFile(keyFile, 'password');
+const fileKeys: AccountKeys = decryptedFile.accountKeys();
+const fileName: string = decryptedFile.name();
+const filePath: string | undefined = decryptedFile.derivationPath();
+const fileCreated: number = decryptedFile.created();
+// @ts-expect-error the derivation path may be undefined
+const filePathSet: string = decryptedFile.derivationPath();
+// The asset state carries the frozen status.
+const frozenAsset = new AssetState(1, { encKeys: [], mediators: [] }, true);
+new AssetState(1, { encKeys: [], mediators: [] }, null);
+const frozen: boolean = frozenAsset.isFrozen();
+// @ts-expect-error frozen is a boolean
+new AssetState(1, { encKeys: [], mediators: [] }, 1);
+// Asset keys: the chain's SCALE bytes, or an object of hex keys.
+new AssetState(1, { enc_keys: ['0x' + '00'.repeat(32)], mediators: [] });
+new AssetState(1, new Uint8Array([0, 0]));
+new AssetState(1, '0x0000');
+new AssetState(1, new ArrayBuffer(2));
+new AssetState(1, [0, 0]);
+const assetKeys: AssetKeysLike = { encKeys: [], mediators: [] };
+new AssetState(1, assetKeys);
+// @ts-expect-error both key lists are needed
+new AssetState(1, { encKeys: [] });
+// @ts-expect-error the object's keys are hex strings
+new AssetState(1, { encKeys: [new Uint8Array(32)], mediators: [] });
+// @ts-expect-error a number is not asset keys
+new AssetState(1, 5);
 
 // Balances: bigint, number or string.
 new LegBuilder(a, b, asset, 5n);
@@ -120,6 +178,12 @@ const leaf: bigint | undefined = state.leafIndex();
 const leafSet: bigint = state.leafIndex();
 state.setLeafIndex(0n);
 const dropped: boolean = state.discardPendingState();
+state.commitPendingState(0n);
+// @ts-expect-error the leaf index is a bigint
+state.commitPendingState(0);
+// An account leaf path decodes as itself, not as a fee account path.
+declare const placeholderAccountPathBytes: Uint8Array;
+const accountPath: AccountLeafPathAndRoot = AccountLeafPathAndRoot.fromBytes(placeholderAccountPathBytes);
 
 // Phase 0 recovery getters: hex strings, and the counter is a number.
 const commitment: string = state.commitment();
@@ -140,6 +204,10 @@ const text: TextOrBytes = 'memo';
 declare const proof: SettlementProof;
 const memo: Uint8Array = proof.getMemo();
 const memoText: string | undefined = proof.getMemoText();
+// build() keeps the builder, so it can be completed and built again after a failure.
+const settlementBuilder = new SettlementBuilder('memo', 0, root);
+const built: SettlementProof = settlementBuilder.build();
+settlementBuilder.build();
 
 // Mnemonic word count and account index are numbers.
 generateMnemonic(12);
@@ -170,20 +238,112 @@ new AccountPublicKeys({ accountPublicKey: accountKey, encryptionPublicKey: '0x' 
 AccountPublicKeys.fromJs(a.toJs());
 // @ts-expect-error both fields are needed
 new AccountPublicKeys({ accountPublicKey: accountKey });
+// toJs() gives the keys as `0x` hex: a string for one key, an object of both for AccountPublicKeys.
+const accountKeyJs: string = accountKey.toJs();
+const encKeyJs: string = encKey.toJs();
+const keysJs: { accountPublicKey: string; encryptionPublicKey: string } = a.toJs();
+// @ts-expect-error a key's toJs() is a string
+const accountKeyJsNumber: number = accountKey.toJs();
+// @ts-expect-error a key's toJs() is a string
+const encKeyJsNumber: number = encKey.toJs();
+// @ts-expect-error toJs() of AccountPublicKeys is an object of hex strings
+const keysJsString: string = a.toJs();
 const keyLike: AccountPublicKeyLike = accountKey;
 const encLike: EncryptionPublicKeyLike = new Uint8Array(32);
 const keysLike: AccountPublicKeysLike = '0x00';
 
-// affirmationKey: an AccountPublicKeyLike, null or omitted.
+// The decrypt options: an object of optional fields, null or omitted.
 declare const leg: SettlementLegEncrypted;
 declare const legs: SettlementLegsEncrypted;
 const enc = keys.encryptionKeyPair();
 leg.tryDecryptAsMediatorOrAuditor(enc);
-leg.tryDecryptAsMediatorOrAuditor(enc, null, accountKey, 10n);
-legs.tryDecryptAsMediatorOrAuditor(enc, '0x' + '00'.repeat(32));
-legs.tryDecryptAsMediatorOrAuditor(enc, null, 10n);
-// @ts-expect-error a number is not an affirmation key
-legs.tryDecryptAsMediatorOrAuditor(enc, 5);
+leg.tryDecryptAsMediatorOrAuditor(enc, null);
+leg.tryDecryptAsMediatorOrAuditor(enc, { affirmationKey: accountKey, maxAssetId: 7, maxAmount: 10n });
+const decryptOptions: DecryptOptions = { affirmationKey: '0x' + '00'.repeat(32), maxAmount: '10' };
+legs.tryDecryptAsMediatorOrAuditor(enc, decryptOptions);
+legs.tryDecryptAsMediatorOrAuditor(enc, { maxAmount: 10, affirmationKey: null });
+// @ts-expect-error the v0.1 positional maxAssetId is removed
+leg.tryDecryptAsMediatorOrAuditor(enc, 5);
+// @ts-expect-error the v0.1 positional maxAssetId is removed
+legs.tryDecryptAsMediatorOrAuditor(enc, 500);
+// @ts-expect-error maxAssetId is a number
+legs.tryDecryptAsMediatorOrAuditor(enc, { maxAssetId: 7n });
+const mediatorIndex: number | undefined = leg.mediatorIndex(enc, accountKey);
+// @ts-expect-error mediatorIndex takes the AccountPublicKey, not both keys
+leg.mediatorIndex(enc, a);
+// A decrypted leg's fields are readonly.
+declare const decryptedLeg: SettlementLeg;
+const legRole: string = decryptedLeg.role;
+// @ts-expect-error role is readonly
+decryptedLeg.role = 'Auditor';
+// @ts-expect-error assetId is readonly
+decryptedLeg.assetId = 1;
+// A leg scan: the account's party role, if any.
+const role: 'Sender' | 'Receiver' | undefined = leg.identifyRole(keys);
+// @ts-expect-error the account may be neither party
+const roleSet: 'Sender' | 'Receiver' = leg.identifyRole(keys);
+// Settlement references are BytesLike; the leg amount is optional.
+const revert: ReceiverRevertAffirmationProof = derived.receiverRevertProof(keys, accountPath, '0x' + '00'.repeat(32), 0, leg, 1);
+derived.receiverRevertProof(keys, accountPath, new Uint8Array(32), 0, leg, 1, 10n);
+const revertKind: TransitionKind = revert.updateKind();
+const revertLeg: LegRef | undefined = revert.legRef();
+// @ts-expect-error a number is not a settlement reference
+derived.receiverRevertProof(keys, accountPath, 5, 0, leg, 1);
+keys.mediatorAffirmationProof('0x' + '00'.repeat(32), 0, leg, true, 1);
+// Every leg proof takes the settlement reference as BytesLike.
+const settlementRef: BytesLike = '0x' + '00'.repeat(32);
+const settlementRefBytes = new Uint8Array(32);
+derived.senderAffirmProof(keys, accountPath, settlementRef, 0, leg, 1);
+derived.senderAffirmProof(keys, accountPath, settlementRefBytes, 0, leg, 1, 10n);
+// @ts-expect-error a number is not a settlement reference
+derived.senderAffirmProof(keys, accountPath, 5, 0, leg, 1);
+derived.senderCounterUpdateProof(keys, accountPath, settlementRef, 0, leg, 1);
+derived.senderCounterUpdateProof(keys, accountPath, settlementRefBytes, 0, leg, 1, null);
+// @ts-expect-error a number is not a settlement reference
+derived.senderCounterUpdateProof(keys, accountPath, 5, 0, leg, 1);
+derived.senderRevertProof(keys, accountPath, settlementRef, 0, leg, 1);
+derived.senderRevertProof(keys, accountPath, settlementRefBytes, 0, leg, 1, '10');
+// @ts-expect-error a number is not a settlement reference
+derived.senderRevertProof(keys, accountPath, 5, 0, leg, 1);
+derived.receiverAffirmProof(keys, accountPath, settlementRef, 0, leg, 1);
+derived.receiverAffirmProof(keys, accountPath, settlementRefBytes, 0, leg, 1, 10);
+// @ts-expect-error a number is not a settlement reference
+derived.receiverAffirmProof(keys, accountPath, 5, 0, leg, 1);
+derived.receiverClaimProof(keys, accountPath, settlementRef, 0, leg, 1);
+derived.receiverClaimProof(keys, accountPath, settlementRefBytes, 0, leg, 1, 10n);
+// @ts-expect-error a number is not a settlement reference
+derived.receiverClaimProof(keys, accountPath, 5, 0, leg, 1);
+const instantSend: InstantSenderAffirmationProof = derived.instantSenderAffirmProof(keys, accountPath, settlementRef, 0, leg, 1);
+derived.instantSenderAffirmProof(keys, accountPath, settlementRefBytes, 0, leg, 1, 10n);
+const instantSendKind: TransitionKind = instantSend.updateKind();
+// @ts-expect-error a number is not a settlement reference
+derived.instantSenderAffirmProof(keys, accountPath, 5, 0, leg, 1);
+const instantReceive: InstantReceiverAffirmationProof = derived.instantReceiverAffirmProof(keys, accountPath, settlementRef, 0, leg, 1);
+derived.instantReceiverAffirmProof(keys, accountPath, settlementRefBytes, 0, leg, 1, '10');
+const instantReceiveLeg: LegRef | undefined = instantReceive.legRef();
+// @ts-expect-error a number is not a settlement reference
+derived.instantReceiverAffirmProof(keys, accountPath, 5, 0, leg, 1);
+keys.mediatorAffirmationProof(settlementRefBytes, 0, leg, false, 1, 10n);
+// @ts-expect-error a number is not a settlement reference
+keys.mediatorAffirmationProof(5, 0, leg, true, 1);
+// The leg ID and asset ID are numbers.
+// @ts-expect-error the leg ID is a number
+derived.senderAffirmProof(keys, accountPath, settlementRef, '0', leg, 1);
+// @ts-expect-error the asset ID is a number
+derived.instantSenderAffirmProof(keys, accountPath, settlementRef, 0, leg, '1');
+// @ts-expect-error the leg ID is a number
+derived.instantReceiverAffirmProof(keys, accountPath, settlementRef, 0n, leg, 1);
+// @ts-expect-error the asset ID is a number
+keys.mediatorAffirmationProof(settlementRef, 0, leg, true, 1n);
+// @ts-expect-error accept is a boolean, not a string
+keys.mediatorAffirmationProof(settlementRef, 0, leg, 'true', 1);
+// The key classes are branded, so one is not accepted where another is expected.
+// @ts-expect-error an AccountPublicKeys is not an affirmation key: pass its accountPublicKey()
+leg.tryDecryptAsMediatorOrAuditor(enc, { affirmationKey: a });
+// @ts-expect-error an EncryptionPublicKey is not an affirmation key
+legs.tryDecryptAsMediatorOrAuditor(enc, { affirmationKey: encKey });
+// @ts-expect-error an AccountPublicKey is not an encryption key
+new EncryptionPublicKey(accountKey);
 
 // Leaf path builder setters take BytesLike, null or undefined.
 const assetBuilder = new AssetLeafPathBuilder(0n, 2, 1);

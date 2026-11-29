@@ -141,7 +141,9 @@ proof_accessors!(SenderCounterUpdateProof, inner);
 /// is pending (the revert then **rejects the whole settlement**) or after it was rejected (it then
 /// takes the amount back). Once the settlement has executed the chain refuses it
 /// (`SettlementAlreadyExecuted`), and the sender updates its counter with
-/// `senderCounterUpdateProof()` instead. The library can't check the settlement's status, so a
+/// `senderCounterUpdateProof()` instead. The other refusals (`AlreadyFinalized`,
+/// `InvalidAffirmationStatusTransition`, `LegNotFound`, ...) are listed on
+/// `AccountAssetState.senderRevertProof()` and in the README's "Revert refusals". The library can't check the settlement's status, so a
 /// refused revert still builds a proof: if the transaction fails, call `discardPendingState()`.
 ///
 /// Submit it with `PolymeshSigner.senderRevert()`.
@@ -179,7 +181,9 @@ proof_accessors!(SenderRevertAffirmationProof, inner);
 /// The chain accepts it only if the receiver has affirmed this leg, and only while the settlement
 /// is pending (the revert then **rejects the whole settlement**) or after it was rejected (it then
 /// releases the receiver's affirmation). Once the settlement has executed the chain refuses it
-/// (`SettlementAlreadyExecuted`), and the receiver claims the leg instead. The library can't check
+/// (`SettlementAlreadyExecuted`), and the receiver claims the leg instead. The other refusals
+/// (`AlreadyFinalized`, `InvalidAffirmationStatusTransition`, `LegNotFound`, ...) are listed on
+/// `AccountAssetState.receiverRevertProof()` and in the README's "Revert refusals". The library can't check
 /// the settlement's status, so a refused revert still builds a proof: if the transaction fails,
 /// call `discardPendingState()`.
 ///

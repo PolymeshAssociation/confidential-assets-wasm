@@ -68,6 +68,33 @@ pub fn account_index_from_f64(n: f64) -> WasmResult<u32> {
     }
 }
 
+/// An unsigned integer argument named `name` (its JavaScript name, such as `assetId`): an integer
+/// from 0 to `max`, given as a JavaScript number. `-0` is 0; NaN, infinities, fractions and
+/// negatives are `InvalidInput`, [`uint_error`].
+pub fn uint_from_f64(n: f64, name: &str, max: u32) -> WasmResult<u32> {
+    // NaN fails the range check; infinities fall outside it.
+    if (0.0..=f64::from(max)).contains(&n) && n.fract() == 0.0 {
+        Ok(n as u32)
+    } else {
+        Err(uint_error(name, max, &n.to_string()))
+    }
+}
+
+/// The `InvalidInput` error for an unsigned integer argument named `name` whose value, shown as
+/// `shown`, isn't an integer from 0 to `max`: `Invalid assetId: expected an integer from 0 to
+/// 2^32 - 1, not "1"`.
+pub fn uint_error(name: &str, max: u32, shown: &str) -> WasmError {
+    let max = if max == u32::MAX {
+        "2^32 - 1".to_string()
+    } else {
+        max.to_string()
+    };
+    WasmError::invalid_input(format!(
+        "Invalid {}: expected an integer from 0 to {}, not {}",
+        name, max, shown
+    ))
+}
+
 /// A BIP-39 mnemonic word count: 12, 15, 18, 21 or 24.
 pub fn mnemonic_words_from_f64(n: f64) -> WasmResult<u32> {
     match [12, 15, 18, 21, 24]
@@ -176,6 +203,38 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn uints_are_integers_in_range() {
+        assert_eq!(uint_from_f64(0.0, "legId", u32::MAX), Ok(0));
+        assert_eq!(uint_from_f64(-0.0, "legId", u32::MAX), Ok(0));
+        assert_eq!(uint_from_f64(7.0, "legId", u32::MAX), Ok(7));
+        assert_eq!(
+            uint_from_f64(f64::from(u32::MAX), "legId", u32::MAX),
+            Ok(u32::MAX)
+        );
+        assert_eq!(uint_from_f64(255.0, "height", 255), Ok(255));
+        for bad in [
+            -1.0,
+            1.5,
+            f64::from(u32::MAX) + 1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert_eq!(
+                invalid(uint_from_f64(bad, "legId", u32::MAX)),
+                format!(
+                    "Invalid legId: expected an integer from 0 to 2^32 - 1, not {}",
+                    bad
+                )
+            );
+        }
+        assert_eq!(
+            invalid(uint_from_f64(256.0, "height", 255)),
+            "Invalid height: expected an integer from 0 to 255, not 256"
+        );
     }
 
     #[test]

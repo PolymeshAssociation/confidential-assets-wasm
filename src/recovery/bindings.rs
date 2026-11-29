@@ -11,7 +11,7 @@ use super::{
     nullifier_from_hex, upcoming_nullifiers, NullifierSkGenCounter, TransitionKind, COUNTER_RANGE,
     COUNT_RANGE,
 };
-use crate::convert::{describe, parse_balance, parse_did};
+use crate::convert::{describe, parse_balance, parse_did, parse_u32};
 use crate::core::codec::hex_encode;
 use crate::{AccountAssetState, AccountKeys, DidLike, WasmError, WasmResult};
 
@@ -56,10 +56,11 @@ impl AccountKeys {
     #[wasm_bindgen(js_name = deriveAccountAssetState)]
     pub fn derive_account_asset_state(
         &self,
-        asset_id: u32,
+        #[wasm_bindgen(unchecked_param_type = "number")] asset_id: JsValue,
         did: DidLike,
         #[wasm_bindgen(unchecked_optional_param_type = "number")] counter: JsValue,
     ) -> Result<AccountAssetState, JsValue> {
+        let asset_id = parse_u32(&asset_id, "assetId")?;
         let did = parse_did(&did)?;
         let counter = parse_counter(&counter)?;
         let state = derive_initial_state(&self.inner, asset_id, &did, counter)?;
@@ -130,7 +131,7 @@ impl AccountAssetState {
     /// are accepted only if they reproduce `newCommitment`, so a wrong or malicious indexer can't
     /// make the host adopt a wrong state, only stop replay with `CommitmentMismatch`. The leaf
     /// index is not verified: `leafIndex` is taken as given and is saved by `toBytes()`. Before
-    /// persisting the recovered state (the recovery design's step 5), check that the chain's
+    /// persisting the recovered state (step 3 of `docs/RECOVERY.md`), check that the chain's
     /// account leaf at `leafIndex()` equals `commitment()`. A wrong leaf index can't move funds:
     /// the next proof built from it would fail verification.
     ///

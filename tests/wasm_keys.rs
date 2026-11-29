@@ -525,7 +525,10 @@ fn revoked_proxy_is_invalid_input() {
     assert_eq!(code_of(AccountPublicKey::new(revoked())), "InvalidInput");
     assert_eq!(code_of(EncryptionPublicKey::new(revoked())), "InvalidInput");
     assert_eq!(code_of(AccountPublicKeys::new(revoked())), "InvalidInput");
-    assert_eq!(code_of(AssetState::new(1, revoked(), None)), "InvalidInput");
+    assert_eq!(
+        code_of(AssetState::new(JsValue::from(1), revoked(), None)),
+        "InvalidInput"
+    );
     // An array whose `length` throws.
     let throwing_length = js(
         "return new Proxy([0, 0], { get(t, k) { if (k === 'length') throw new Error('length'); \
@@ -533,7 +536,7 @@ fn revoked_proxy_is_invalid_input() {
         &JsValue::NULL,
     );
     assert_eq!(
-        code_of(AssetState::new(1, throwing_length, None)),
+        code_of(AssetState::new(JsValue::from(1), throwing_length, None)),
         "InvalidInput"
     );
 }
@@ -588,7 +591,7 @@ fn byte_arguments_ignore_a_lying_length() {
     )
     .unwrap();
     let root = path.get_root().unwrap().to_bytes();
-    let mut builder = AssetLeafPathBuilder::new(0, 2, 1).unwrap();
+    let mut builder = AssetLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
     builder.set_root_js(lying(&root, 0)).unwrap();
     assert_eq!(
         code_of(builder.set_root_js(lying(&[1, 2, 3], 1_000_000_000))),
@@ -598,7 +601,7 @@ fn byte_arguments_ignore_a_lying_length() {
         code_of(builder.set_root_js(JsValue::from(3))),
         "InvalidInput"
     );
-    let mut builder = AccountLeafPathBuilder::new(0, 2, 1).unwrap();
+    let mut builder = AccountLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
     assert_eq!(
         code_of(builder.set_root_js(lying(&[1, 2, 3], 0))),
         "DecodeFailed"
@@ -615,7 +618,7 @@ fn set_root_decodes_eagerly() {
     )
     .unwrap();
     let root = path.get_root().unwrap().to_bytes();
-    let mut builder = AssetLeafPathBuilder::new(0, 2, 1).unwrap();
+    let mut builder = AssetLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
     let mut padded = root.clone();
     padded.push(0);
     assert_eq!(code_of(builder.set_root(&padded)), "TrailingBytes");
@@ -623,7 +626,7 @@ fn set_root_decodes_eagerly() {
     assert!(builder.set_root(&root).is_ok());
     assert!(!builder.get_node_locations().is_empty());
 
-    let mut builder = AccountLeafPathBuilder::new(0, 2, 1).unwrap();
+    let mut builder = AccountLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
     assert_eq!(code_of(builder.set_root(&[1, 2, 3])), "DecodeFailed");
     assert!(!builder.get_node_locations().is_empty());
 }
@@ -638,7 +641,7 @@ fn set_root_accepts_bytes_like() {
     .unwrap();
     let root = path.get_root().unwrap().to_bytes();
     let digits = hex::encode(&root);
-    let mut asset = AssetLeafPathBuilder::new(0, 2, 1).unwrap();
+    let mut asset = AssetLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
     for hex in [
         format!("0x{}", digits),
         format!("0X{}", digits.to_uppercase()),
@@ -651,7 +654,7 @@ fn set_root_accepts_bytes_like() {
         code_of(asset.set_root_js(JsValue::from_str(&format!("0x{}00", digits)))),
         "TrailingBytes"
     );
-    let mut account = AccountLeafPathBuilder::new(0, 2, 1).unwrap();
+    let mut account = AccountLeafPathBuilder::new(0, JsValue::from(2), JsValue::from(1)).unwrap();
     assert_eq!(
         code_of(account.set_root_js(JsValue::from_str("0x010203"))),
         "DecodeFailed"
@@ -674,7 +677,7 @@ fn set_root_accepts_bytes_like() {
 fn asset_keys_number_array_holds_bytes() {
     // The empty `AssetKeys`: two compact zeros.
     let ok = js("return [0, 0];", &JsValue::NULL);
-    assert!(AssetState::new(1, ok, None).is_ok());
+    assert!(AssetState::new(JsValue::from(1), ok, None).is_ok());
     for body in [
         "return ['x', 0];",
         "return [256, 0];",
@@ -687,7 +690,7 @@ fn asset_keys_number_array_holds_bytes() {
     ] {
         let keys = js(body, &JsValue::NULL);
         assert_eq!(
-            code_of(AssetState::new(1, keys, None)),
+            code_of(AssetState::new(JsValue::from(1), keys, None)),
             "InvalidInput",
             "{body}"
         );
@@ -735,7 +738,7 @@ fn asset_state_keys_reject_identity_and_off_curve() {
         bytes
     };
     // An `AssetState` encoding ends with its `AssetKeys`; the empty one is two bytes.
-    let empty = AssetState::new(1, u8a(&encoded(&[], &[])), None)
+    let empty = AssetState::new(JsValue::from(1), u8a(&encoded(&[], &[])), None)
         .unwrap()
         .to_bytes();
     let state = |keys: Vec<u8>| [&empty[..empty.len() - 2], &keys[..]].concat();
@@ -751,13 +754,17 @@ fn asset_state_keys_reject_identity_and_off_curve() {
             ("mediators", vec![&enc[..]], vec![&bad[..]]),
         ] {
             assert_eq!(
-                message(AssetState::new(1, object(&enc_keys, &mediators), None)),
+                message(AssetState::new(
+                    JsValue::from(1),
+                    object(&enc_keys, &mediators),
+                    None
+                )),
                 expected("asset keys from object", field, text),
             );
             let bytes = encoded(&enc_keys, &mediators);
             for input in [u8a(&bytes), array_buffer(&bytes)] {
                 assert_eq!(
-                    message(AssetState::new(1, input, None)),
+                    message(AssetState::new(JsValue::from(1), input, None)),
                     expected("asset keys from bytes", field, text),
                 );
             }
@@ -773,9 +780,14 @@ fn asset_state_keys_reject_identity_and_off_curve() {
     }
     // Real keys are still accepted, from each path.
     let good = object(&[&enc], &[&acct]);
-    assert_eq!(AssetState::new(1, good, None).unwrap().mediator_count(), 1);
+    assert_eq!(
+        AssetState::new(JsValue::from(1), good, None)
+            .unwrap()
+            .mediator_count(),
+        1
+    );
     let bytes = encoded(&[&enc], &[&acct]);
-    assert!(AssetState::new(1, u8a(&bytes), None).is_ok());
+    assert!(AssetState::new(JsValue::from(1), u8a(&bytes), None).is_ok());
     assert!(AssetState::from_bytes(&state(bytes)).is_ok());
 }
 
@@ -810,4 +822,35 @@ fn single_key_hex_with_trailing_data_keeps_v01_error() {
         code_of(AccountPublicKeys::new(padded(keys.to_hex()))),
         "TrailingBytes"
     );
+}
+
+/// Each public key type's `toJson()` is JSON of its `0x` hex: a string for one key, and for
+/// `AccountPublicKeys` an object of both, as `toJs()` gives them.
+#[wasm_bindgen_test]
+fn public_keys_to_json() {
+    let keys = public_keys();
+    let account = keys.account_public_key();
+    let encryption = keys.encryption_public_key();
+    let parse = |json: String| -> serde_json::Value { serde_json::from_str(&json).unwrap() };
+    assert_eq!(
+        parse(account.to_json().unwrap()),
+        serde_json::json!(account.to_hex())
+    );
+    assert_eq!(
+        parse(encryption.to_json().unwrap()),
+        serde_json::json!(encryption.to_hex())
+    );
+    let both = parse(keys.to_json().unwrap());
+    assert_eq!(
+        both,
+        serde_json::json!({
+            "accountPublicKey": account.to_hex(),
+            "encryptionPublicKey": encryption.to_hex(),
+        })
+    );
+    let from_js = js_sys::JSON::stringify(&keys.to_js().unwrap())
+        .unwrap()
+        .as_string()
+        .unwrap();
+    assert_eq!(parse(from_js), both);
 }

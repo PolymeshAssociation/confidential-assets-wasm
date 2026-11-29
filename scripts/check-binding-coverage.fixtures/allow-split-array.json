@@ -1,10 +1,13 @@
 [
   "Gadget.commitPendingState",
+  "Gadget.rotate",
   "Gadget.sender",
   "Widget.end",
+  "Widget.flip",
   "Widget.fromBytes",
   "Widget.leafIndex",
   "Widget.toBytes",
   "helperOnlyInComment()",
+  "tick()",
   "version()"
 ]

@@ -23,7 +23,8 @@
         "coverage": "cargo llvm-cov clean --workspace && cargo llvm-cov --lib --no-report && cargo llvm-cov report && npm run coverage:core",
         "coverage:core": "cargo llvm-cov report --fail-under-lines 90 --ignore-filename-regex '/src/([^/]+\\.rs$|recovery/bindings\\.rs$|(client|settlement|test_support)/)'",
         "test:js": "node scripts/usable-after-error.mjs",
-        "types-check": "tsc --noEmit -p scripts/tsconfig.types-check.json",
+        "types-check": "tsc --noEmit -p scripts/tsconfig.types-check.json && tsc --noEmit -p scripts/tsconfig.types-check-client.json",
+        "examples:check": "for f in examples/*.js examples/web/*.js; do node --check \"$f\" || exit 1; done && tsc -p scripts/tsconfig.examples-check.json",
         "lint": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo clippy --all-targets --features polymesh-client -- -D warnings",
         "check:bindings": "node scripts/check-binding-coverage.mjs pkg-node/polymesh_dart_wasm.d.ts",
         "build:node:client": "wasm-pack build --release --target nodejs --out-dir pkg-node-client --scope polymesh -- --features dev-helpers",
@@ -31,11 +32,12 @@
         "clean": "rm -rf pkg pkg-web pkg-node pkg-node-client target"
     },
     "devDependencies": {
-        "typescript": "7.0.2"
+        "typescript": "7.0.2",
+        "ws": "^8.18.0"
     },
     "repository": {
         "type": "git",
-        "url": "https://github.com/PolymeshAssociation/polymesh-dart.git"
+        "url": "https://github.com/PolymeshAssociation/confidential-assets-wasm.git"
     },
     "keywords": [
         "polymesh",
@@ -49,7 +51,7 @@
     "author": "Polymesh Labs",
     "license": "GPL-3.0",
     "bugs": {
-        "url": "https://github.com/PolymeshAssociation/polymesh-dart/issues"
+        "url": "https://github.com/PolymeshAssociation/confidential-assets-wasm/issues"
     },
-    "homepage": "https://github.com/PolymeshAssociation/polymesh-dart#readme"
+    "homepage": "https://github.com/PolymeshAssociation/confidential-assets-wasm#readme"
 }

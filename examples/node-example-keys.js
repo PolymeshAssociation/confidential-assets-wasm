@@ -1,16 +1,14 @@
-// Node.js example for using Polymesh DART WASM
-// Run with: node examples/node-example.js
-
-//const WebSocket = require('ws');
-Object.assign(global, { WebSocket: require('ws') });
+// Node.js example for Polymesh DART WASM key management. It needs no chain.
+// Build the Node.js package with `./build.sh` (or `wasm-pack build --target nodejs --out-dir pkg-node`),
+// then run: node examples/node-example-keys.js
 
 const {
     AccountKeys,
     MasterSeed,
     generateMnemonic,
+    encryptKeyFile,
+    decryptKeyFile,
     AssetState,
-    PolymeshClient,
-    PolymeshSigner,
 } = require('../pkg-node/polymesh_dart_wasm.js');
 
 console.log('=== Polymesh DART WASM Node.js Example ===\n');
@@ -57,10 +55,24 @@ if (publicKeys.toJson() === recreatedPublicKeys.toJson()) {
 }
 console.log('');
 
-// 6. Export the secret keys and restore them
-console.log('6. Restoring keys from toSecretKeyHex() (the private key; treat it like a seed)...');
+// 6. Back up the account's keys as a password-encrypted key file (docs/KEY_FILE_FORMAT.md).
+// Persist this file (a download, a database, browser storage), never the mnemonic or the
+// secret keys in the clear. `encryptKeyFile` takes about a second and 128 MiB (scrypt).
+console.log('6. Backing up the keys as an encrypted key file...');
+const password = 'correct horse battery staple'; // ask the user for it
+const keyFileJson = encryptKeyFile(accountKeys, password, 'Account 0', MasterSeed.DART_KEY_PATH_TEMPLATE.replace('{account}', '0'));
+const keyFile = decryptKeyFile(keyFileJson, password);
+console.log('   Key file name:', keyFile.name(), 'path:', keyFile.derivationPath());
+console.log('   Restored public keys:', keyFile.accountKeys().publicKeys().toJson());
+try {
+    decryptKeyFile(keyFileJson, 'wrong password');
+} catch (error) {
+    // Every library error is a DartWasmError with a stable `code`.
+    console.log('   Wrong password rejected with code:', /** @type {any} */ (error).code); // InvalidPassword
+}
+// `toSecretKeyHex()` is the raw private key: treat it like the mnemonic.
 const restoredKeys = AccountKeys.fromSecretKeyHex(accountKeys.toSecretKeyHex());
-console.log('   Restored public keys:', restoredKeys.publicKeys().toJson());
+console.log('   Restored from toSecretKeyHex():', restoredKeys.publicKeys().toJson() === publicKeys.toJson());
 console.log('');
 
 // 7. Create an asset state
@@ -104,4 +116,7 @@ console.log('9. Generating account asset registration...');
 const assetRegistration = accountKeys.registerAccountAssetProof(assetId, did);
 
 console.log('   Account asset registration proof bytes length:', assetRegistration.getProofBytes().length);
+
+// Zero the seed once no more accounts are derived from it.
+masterSeed.clear();
 

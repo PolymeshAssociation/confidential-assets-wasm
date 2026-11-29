@@ -47,3 +47,134 @@ async fn connect_rejects_a_url_that_is_not_a_string() {
         );
     }
 }
+
+/// The client's integer arguments are read before any RPC, with the strict parsers: `assetId`
+/// (`getAssetState`) and `blockNumber` (the leaf, inner node and tree root getters) with
+/// `parse_u32`, the optional `blockNumber` (`getLeafPathAndRoot`, `getRoot`, `getLeafPath`) with
+/// `parse_optional_u32`, and `decimals` (`createAsset`) with `parse_u8`. The bindings themselves
+/// need a connected `PolymeshClient`, so this checks what each one throws first, by name.
+#[wasm_bindgen_test]
+fn integer_params_are_strict_before_any_rpc() {
+    use polymesh_dart_wasm::convert::{parse_optional_u32, parse_u32, parse_u8};
+
+    let js = |expr: &str| js_sys::eval(expr).unwrap();
+    let bad = [
+        ("\"1\"", "\"1\""),
+        ("-1", "-1"),
+        ("1.5", "1.5"),
+        ("2**32", "4294967296"),
+        ("NaN", "NaN"),
+        ("1n", "a bigint"),
+        ("true", "true"),
+        ("({ toNumber: () => 1 })", "an object"),
+    ];
+    for (expr, shown) in bad {
+        let expected = |name: &str, max: &str| {
+            format!(
+                "Invalid {}: expected an integer from 0 to {}, not {}",
+                name, max, shown
+            )
+        };
+        for (name, result) in [
+            ("assetId", parse_u32(&js(expr), "assetId").map(drop)),
+            ("blockNumber", parse_u32(&js(expr), "blockNumber").map(drop)),
+            (
+                "blockNumber",
+                parse_optional_u32(Some(js(expr)), "blockNumber").map(drop),
+            ),
+        ] {
+            let err = result.unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidInput, "{} = {}", name, expr);
+            assert_eq!(
+                err.message,
+                expected(name, "2^32 - 1"),
+                "{} = {}",
+                name,
+                expr
+            );
+        }
+        let err = parse_u8(&js(expr), "decimals").unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput, "decimals = {}", expr);
+        // `2**32` is also above 255, so its message is the u8 one.
+        assert_eq!(
+            err.message,
+            expected("decimals", "255"),
+            "decimals = {}",
+            expr
+        );
+    }
+
+    // A required one rejects `null` and `undefined`, which v0.1's glue read as 0.
+    for (expr, shown) in [("null", "null"), ("undefined", "undefined")] {
+        let err = parse_u32(&js(expr), "blockNumber").unwrap_err();
+        assert_eq!(
+            err.message,
+            format!(
+                "Invalid blockNumber: expected an integer from 0 to 2^32 - 1, not {}",
+                shown
+            )
+        );
+        let err = parse_u8(&js(expr), "decimals").unwrap_err();
+        assert_eq!(
+            err.message,
+            format!(
+                "Invalid decimals: expected an integer from 0 to 255, not {}",
+                shown
+            )
+        );
+    }
+    // `decimals` is a u8: 256 is rejected, where v0.1's glue kept the low 8 bits (0).
+    let err = parse_u8(&js("256"), "decimals").unwrap_err();
+    assert_eq!(
+        err.message,
+        "Invalid decimals: expected an integer from 0 to 255, not 256"
+    );
+
+    // In range, each is read as is; an omitted or `null` optional block number is `None` (the
+    // latest block).
+    assert_eq!(parse_u32(&js("2**32 - 1"), "assetId"), Ok(u32::MAX));
+    assert_eq!(parse_u32(&js("12345"), "blockNumber"), Ok(12345));
+    assert_eq!(parse_u8(&js("255"), "decimals"), Ok(255));
+    assert_eq!(parse_u8(&js("0"), "decimals"), Ok(0));
+    assert_eq!(
+        parse_optional_u32(Some(js("2**32 - 1")), "blockNumber"),
+        Ok(Some(u32::MAX))
+    );
+    assert_eq!(
+        parse_optional_u32(Some(js("-0")), "blockNumber"),
+        Ok(Some(0))
+    );
+    for absent in [None, Some(JsValue::NULL), Some(JsValue::UNDEFINED)] {
+        assert_eq!(parse_optional_u32(absent, "blockNumber"), Ok(None));
+    }
+}
+
+/// The `finalize` setters of `PolymeshClient` and `PolymeshSigner` read their value with
+/// `parse_bool` before storing it: only a `boolean`. wasm-bindgen's `bool` glue used truthiness,
+/// so `"false"` or a Polkadot.js `bool` Codec turned finalization on. The setters need a
+/// connected client, so this checks what each one throws, by name.
+#[wasm_bindgen_test]
+fn finalize_flag_is_strict() {
+    use polymesh_dart_wasm::convert::parse_bool;
+
+    let js = |expr: &str| js_sys::eval(expr).unwrap();
+    for (expr, shown) in [
+        ("\"false\"", "\"false\""),
+        ("0", "0"),
+        ("1", "1"),
+        ("null", "null"),
+        ("undefined", "undefined"),
+        ("({ isTrue: false })", "an object"),
+    ] {
+        let err = parse_bool(&js(expr), "finalize").unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput, "finalize = {}", expr);
+        assert_eq!(
+            err.message,
+            format!("Invalid finalize: expected a boolean, not {}", shown),
+            "finalize = {}",
+            expr
+        );
+    }
+    assert_eq!(parse_bool(&JsValue::TRUE, "finalize"), Ok(true));
+    assert_eq!(parse_bool(&JsValue::FALSE, "finalize"), Ok(false));
+}

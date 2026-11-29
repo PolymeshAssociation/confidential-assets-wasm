@@ -34,23 +34,34 @@
 //    has the token `wasm_bindgen_test`, so native-only tests (which run DART directly, not the
 //    bindings) cover nothing. Every .mjs file counts: the scripts call the built package.
 //
-// 3. Coverage. A JS name matches a corpus file if the file has the name itself
-//    (`toSecretKeyHex`) or its snake_case form (`to_secret_key_hex`), since Rust tests use the
-//    Rust names. Then:
+// 3. Coverage. A JS name matches a word if the word is the name itself (`toSecretKeyHex`) or its
+//    snake_case form (`to_secret_key_hex`), since Rust tests use the Rust names. Then:
 //      - a free function `f()` is covered if any corpus file calls `f` (the name or its
 //        snake_case form followed by `(`, whitespace allowed between: `f(`, `dart.f(`), or, in a
 //        .mjs file, accesses it (`dart.f`, passed or stored without a call). A bare token is not
 //        enough: a loop variable `for version in ...` or an object key `{ version: 1 }` doesn't
-//        cover `version()`;
-//      - a class member `C.m` is covered if one corpus file both accesses `m` (the name or its
+//        cover `version()`, and neither does a definition, `fn version(` or `function version(`;
+//      - a class member `C.m` is covered if a corpus file accesses `m` (the name or its
 //        snake_case form right after a `.` or `::`, whitespace allowed between: `x.m(`, `x.m`,
 //        `C::m(`, a rustfmt chain's `\n    .m(`; but not after a Rust `..` range or a JS `...`
-//        spread, so `&v[..end]` and `[...end]` access nothing) and has the token `C` anywhere (the JS class
-//        name, which is also the Rust type name: this crate renames no exported type). A local
-//        variable called `sender` therefore doesn't cover `LegBuilder.sender`, and `commitPendingState` in a file that never names `AccountAssetState` does not
-//        cover `AccountAssetState.commitPendingState`. A test that reaches `m` on a value of type
-//        `C` without spelling `C` (say `keys.public_keys().to_bytes()`) must name the type, for
-//        example with a type annotation, to count.
+//        spread, so `&v[..end]` and `[...end]` access nothing) on a receiver of class `C`. A
+//        method (not a field, getter or setter) must also be called: `x.m(`, or a Rust path
+//        `C::m`, which may be passed as a function; reading `x.m` is not enough.
+//    The receiver's class is read from the code where it can be: the class itself (`C::m`,
+//    `C.m`), `new C(...)` or `new dart.C(...)`, a variable whose every binding has a known type
+//    (Rust `let x: T`, a parameter `x: T`, `let x = expr`; JS `const|let|var x = expr`), or a
+//    chain from one of those or a free function call, through methods and fields whose .d.ts
+//    return type is a class (`keys.publicKeys().accountPublicKey()`), `?` and Rust's `unwrap`,
+//    `expect`, `clone` and the like. Rust variables are typed per `fn`, JS ones per file. Where
+//    the type is known, it must be `C`: `w.commit_pending_state()` on a `w: Widget` doesn't cover
+//    `Gadget.commitPendingState`. Where it isn't (a macro, a closure or `for` variable, a value
+//    from a function the .d.ts doesn't declare), the file must have the token `C` anywhere (the
+//    JS class name, which is also the Rust type name: this crate renames no exported type), so a
+//    local variable called `sender` doesn't cover `LegBuilder.sender`, and `commitPendingState`
+//    in a file that never names `AccountAssetState` doesn't cover
+//    `AccountAssetState.commitPendingState`. A test that reaches `m` on a value of type `C` the
+//    checker can't type and without spelling `C` must name the type, for example with a type
+//    annotation, to count.
 //
 // 4. Allow-list. An allow-list file holds exempt bindings, spelt as in step 1 (`C.member` or
 //    `name()`), either as a sorted JSON array or as a JSON object from each binding to the reason
@@ -71,32 +82,41 @@ const repoRoot = path.resolve(path.dirname(self), '..');
 const SKIPPED = new Set(['constructor', 'free']);
 const IDENT = /[A-Za-z_$][\w$]*/g;
 
+/** The return type of a .d.ts function or method line: the text after its last `): `. */
+function returnType(line) {
+  const k = line.lastIndexOf('): ');
+  return k < 0 ? '' : line.slice(k + 3).replace(/;\s*$/, '').trim();
+}
+
 /**
  * Returns the exported bindings of a wasm-bindgen .d.ts: a list of
- * `{ id: "C.m" | "f()", cls: "C" | null, name }`, sorted and unique by id.
+ * `{ id: "C.m" | "f()", cls: "C" | null, name, method, type }`, sorted and unique by id. `method`
+ * is whether it is a method or function (not a field, getter or setter), and `type` its return
+ * or field type as written (`SettlementLeg | undefined`).
  */
 export function exportedBindings(dts) {
   const out = new Map();
-  const add = (cls, name) => {
+  const add = (cls, name, method, type) => {
     if (SKIPPED.has(name)) return;
     const id = cls ? `${cls}.${name}` : `${name}()`;
-    out.set(id, { id, cls, name });
+    // A getter and its setter are one binding; keep the getter's type.
+    if (!out.has(id) || type) out.set(id, { id, cls, name, method, type });
   };
   let cls = null;
   for (const line of dts.split('\n')) {
     let m;
     if ((m = line.match(/^export function ([A-Za-z_$][\w$]*)\s*[(<]/))) {
-      add(null, m[1]);
+      add(null, m[1], true, returnType(line));
     } else if ((m = line.match(/^export class ([A-Za-z_$][\w$]*)/))) {
       cls = m[1];
     } else if (line.startsWith('}')) {
       cls = null;
     } else if (cls) {
       // Class members are indented by exactly four spaces; doc comment lines start with ` *`.
-      if ((m = line.match(/^ {4}(?:static )?(?:get |set )?([A-Za-z_$][\w$]*)\s*[(<]/))) {
-        add(cls, m[1]);
-      } else if ((m = line.match(/^ {4}(?:readonly )?([A-Za-z_$][\w$]*)\??:/))) {
-        add(cls, m[1]);
+      if ((m = line.match(/^ {4}(?:static )?(get |set )?([A-Za-z_$][\w$]*)\s*[(<]/))) {
+        add(cls, m[2], !m[1], m[1] === 'set ' ? '' : returnType(line));
+      } else if ((m = line.match(/^ {4}(?:readonly )?([A-Za-z_$][\w$]*)\??:(.*);/))) {
+        add(cls, m[1], false, m[2].trim());
       }
     }
   }
@@ -281,37 +301,285 @@ function walk(dir, ext, skip = () => false) {
   return out;
 }
 
+/** A type the checker can't tell: the receiver is matched by naming its class (step 3). */
+const UNKNOWN = null;
+/** A known type that is no exported class, such as `string` or `JsValue`. */
+const OTHER = '#other';
+/** Rust methods that return their receiver's type, as far as a member access is concerned. */
+const SAME_TYPE = new Set(['unwrap', 'expect', 'clone', 'as_ref', 'as_mut', 'to_owned', 'borrow', 'unwrap_or_else']);
+const NOT_VARIABLES = new Set(['self', 'Self', 'super', 'crate', 'this', 'None', 'Some', 'Ok', 'Err', 'true', 'false']);
+
 /**
- * The corpus unit of stripped `text`: `tokens`, its identifier-shaped words; `accessed`, the
- * words right after a `.` or `::` (whitespace allowed between, but not after a `..` range or a
- * `...` spread), i.e. used as a method, field or associated item; `called`, the words followed by
- * `(`; and `js`, whether it is a .mjs file.
+ * The model of the exported API that receiver types are read from: the class names, each class's
+ * members and the free functions, by JS name and by snake_case name.
  */
-function unit(label, text, js = false) {
-  const accessed = new Set();
-  for (const m of text.matchAll(/(?:(?<!\.)\.|::)\s*([A-Za-z_$][\w$]*)/g)) accessed.add(m[1]);
-  const called = new Set();
-  for (const m of text.matchAll(/([A-Za-z_$][\w$]*)\s*\(/g)) called.add(m[1]);
-  return { label, tokens: new Set(text.match(IDENT) ?? []), accessed, called, js };
+export function apiModel(bindings) {
+  const classes = new Set(bindings.filter((b) => b.cls).map((b) => b.cls));
+  const members = new Map();
+  const functions = new Map();
+  for (const b of bindings) {
+    const map = b.cls ? (members.get(b.cls) ?? members.set(b.cls, new Map()).get(b.cls)) : functions;
+    map.set(b.name, b);
+    map.set(snakeCase(b.name), b);
+  }
+  return { classes, members, functions };
 }
 
-/** The corpus under `root`: a list of `unit`s, one per counted file or test item. */
-export function corpus(root) {
+/** The type a .d.ts type string names: a class (`C`, `C | undefined`, `Promise<C>`) or `OTHER`. */
+function typeOf(api, written) {
+  if (!written) return UNKNOWN;
+  const inner = written.replace(/^Promise<(.*)>$/, '$1');
+  const parts = inner.split('|').map((t) => t.trim()).filter((t) => t !== 'undefined' && t !== 'null');
+  return parts.length === 1 && api.classes.has(parts[0]) ? parts[0] : OTHER;
+}
+
+/** The type a Rust type annotation names: `&mut C`, `Option<C>` or `Result<C, E>` is `C`. */
+function annotationType(api, written) {
+  const t = written.replace(/&\s*('\w+\s+)?(mut\s+)?/g, '').trim();
+  const m = t.match(/^(?:Option|Result)\s*<\s*([A-Za-z_]\w*)/) ?? t.match(/^([A-Za-z_]\w*)/);
+  return m && api.classes.has(m[1]) && !/^Vec\b/.test(t) ? m[1] : OTHER;
+}
+
+/** The index just past the bracket that closes the one at `text[i]`, or -1. */
+function closeOf(text, i) {
+  let depth = 0;
+  for (let j = i; j < text.length; j++) {
+    if ('([{'.includes(text[j])) depth++;
+    else if (')]}'.includes(text[j]) && --depth === 0) return j + 1;
+  }
+  return -1;
+}
+
+/**
+ * The type of the expression `expr` (stripped source), given the types of the unit's variables:
+ * a set of types, or `UNKNOWN`. It reads only a chain: a variable, a class (`C::f(...)`,
+ * `C.f(...)`, `new C(...)`, `new dart.C(...)`) or a free function call, then `.m(...)`, `.f`,
+ * `?` and the `SAME_TYPE` methods. Anything else, such as an operator or a block, is `UNKNOWN`.
+ */
+function exprType(api, vars, expr) {
+  let rest = expr.trim().replace(/^(?:&\s*(?:mut\s+)?|\*|await\s+)+/, '');
+  let types = UNKNOWN;
+  const lead = rest.match(/^(new\s+)?([A-Za-z_$][\w$]*)/);
+  if (!lead) return UNKNOWN;
+  rest = rest.slice(lead[0].length);
+  let name = lead[2];
+  // `dart.Gadget`: the package namespace, then a class.
+  const ns = rest.match(/^\s*\.\s*([A-Za-z_$][\w$]*)/);
+  if (!api.classes.has(name) && (vars.get(name) ?? UNKNOWN) === UNKNOWN && ns && api.classes.has(ns[1])) {
+    name = ns[1];
+    rest = rest.slice(ns[0].length);
+  }
+  const call = () => {
+    const m = rest.match(/^\s*(?:::\s*<[^>]*>\s*)?\(/);
+    if (!m) return false;
+    const end = closeOf(rest, m[0].length - 1);
+    if (end < 0) return false;
+    rest = rest.slice(end);
+    return true;
+  };
+  if (lead[1]) {
+    if (!api.classes.has(name) || !call()) return UNKNOWN;
+    types = new Set([name]);
+  } else if (api.classes.has(name)) {
+    // The class itself, the receiver of a static access (`C::m`, `C.m`).
+    if (rest.trim() === '') return new Set([name]);
+    const m = rest.match(/^\s*(?:::|\.)\s*([A-Za-z_$][\w$]*)/);
+    if (!m) return UNKNOWN;
+    rest = rest.slice(m[0].length);
+    const member = api.members.get(name)?.get(m[1]);
+    const type = m[1] === 'new' ? name : member ? typeOf(api, member.type) : UNKNOWN;
+    if (type === UNKNOWN) return UNKNOWN;
+    call();
+    types = new Set([type]);
+  } else if (vars.has(name)) {
+    types = vars.get(name);
+  } else if (api.functions.has(name) && call()) {
+    const type = typeOf(api, api.functions.get(name).type);
+    if (type === UNKNOWN) return UNKNOWN;
+    types = new Set([type]);
+  } else {
+    return UNKNOWN;
+  }
+  for (;;) {
+    rest = rest.replace(/^\s+/, '');
+    if (rest === '') return types;
+    if (types === UNKNOWN) return UNKNOWN;
+    if (rest[0] === '?') {
+      rest = rest.slice(1);
+      continue;
+    }
+    const m = rest.match(/^\.\s*([A-Za-z_$][\w$]*)/);
+    if (!m || m[0].startsWith('..')) return UNKNOWN;
+    rest = rest.slice(m[0].length);
+    call();
+    if (SAME_TYPE.has(m[1])) continue;
+    if (types.size !== 1) return UNKNOWN;
+    const [type] = types;
+    const member = type === OTHER ? undefined : api.members.get(type)?.get(m[1]);
+    if (!member) return UNKNOWN;
+    const next = typeOf(api, member.type);
+    if (next === UNKNOWN) return UNKNOWN;
+    types = new Set([next]);
+  }
+}
+
+/**
+ * The expression a member access at `dot` (the `.` or the first `:` of `::`) is made on: the chain
+ * back to its first word (`a.b(x)?.c`), or `null` if it doesn't start with a word (a block, an
+ * operator).
+ */
+function receiverAt(text, dot) {
+  let i = dot;
+  for (;;) {
+    while (i > 0 && /\s/.test(text[i - 1])) i--;
+    const c = text[i - 1];
+    if (c === '?') {
+      i--;
+    } else if (c === ')' || c === ']') {
+      let depth = 0;
+      let j = i - 1;
+      for (; j >= 0; j--) {
+        if (text[j] === ')' || text[j] === ']') depth++;
+        else if ((text[j] === '(' || text[j] === '[') && --depth === 0) break;
+      }
+      if (j < 0) return null;
+      i = j;
+      let k = i;
+      while (k > 0 && /\s/.test(text[k - 1])) k--;
+      if (!/[\w$>]/.test(text[k - 1] ?? '')) return text.slice(i, dot); // `(expr).m`
+    } else if (/[\w$]/.test(c ?? '')) {
+      while (i > 0 && /[\w$]/.test(text[i - 1])) i--;
+      let k = i;
+      while (k > 0 && /\s/.test(text[k - 1])) k--;
+      if (text[k - 1] === '.' && text[k - 2] !== '.') i = k - 1;
+      else if (text[k - 1] === ':' && text[k - 2] === ':') i = k - 2;
+      else {
+        // `new C(...)`, `new dart.C(...)`
+        const before = text.slice(Math.max(0, k - 4), k);
+        return before === 'new ' ? text.slice(k - 4, dot) : text.slice(i, dot);
+      }
+    } else {
+      return null;
+    }
+  }
+}
+
+/** The end of the statement or expression that starts at `from`: a `;`, or a JS line end, at depth 0. */
+function statementEnd(text, from, js) {
+  let depth = 0;
+  for (let j = from; j < text.length; j++) {
+    const c = text[j];
+    if ('([{'.includes(c)) depth++;
+    else if (')]}'.includes(c)) {
+      if (--depth < 0) return j;
+    } else if (depth === 0 && (c === ';' || (js && c === '\n' && !/^\s*\./.test(text.slice(j + 1))))) return j;
+  }
+  return text.length;
+}
+
+/**
+ * The types of the variables of stripped `text`: a map from name to a set of types, each a class
+ * name or `OTHER`, or to `UNKNOWN` if any binding of the name has a type the checker can't tell.
+ * Rust: `let x: T`, a parameter `x: T` (`T` capitalised), `let x = expr`; a `for`, closure or
+ * `Some(x)`-style pattern binds `UNKNOWN`. JS: `const|let|var x = expr`; a function or arrow
+ * parameter, a `for` variable or a destructured name binds `UNKNOWN`. Names never bound are not in
+ * the map, and are `UNKNOWN` too.
+ */
+function variableTypes(api, text, js) {
+  const vars = new Map();
+  const bind = (name, type) => {
+    if (NOT_VARIABLES.has(name)) return;
+    const prev = vars.has(name) ? vars.get(name) : new Set();
+    if (prev === UNKNOWN || type === UNKNOWN) vars.set(name, UNKNOWN);
+    else vars.set(name, new Set([...prev, ...type]));
+  };
+  const unknown = (pattern) => {
+    for (const m of pattern.matchAll(/[A-Za-z_$][\w$]*/g)) {
+      if (/^[a-z_$]/.test(m[0])) bind(m[0], UNKNOWN);
+    }
+  };
+  const lets = [];
+  if (js) {
+    for (const m of text.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=(?!=)/g)) lets.push(m);
+    for (const m of text.matchAll(/\b(?:const|let|var)\s*([{[][^=]*)=/g)) unknown(m[1]);
+    for (const m of text.matchAll(/\bfunction\b[^(]*\(([^)]*)\)/g)) unknown(m[1]);
+    for (const m of text.matchAll(/\(([^()]*)\)\s*=>/g)) unknown(m[1]);
+    for (const m of text.matchAll(/([A-Za-z_$][\w$]*)\s*=>/g)) unknown(m[1]);
+    for (const m of text.matchAll(/\bfor\s*\(\s*(?:const|let|var)\s+([^;=]*?)\s+(?:of|in)\b/g)) unknown(m[1]);
+    for (const m of text.matchAll(/\bcatch\s*\(([^)]*)\)/g)) unknown(m[1]);
+  } else {
+    for (const m of text.matchAll(/\blet\s+(?:mut\s+)?([a-z_]\w*)\s*:\s*([^=;]+?)\s*[=;]/g)) {
+      bind(m[1], new Set([annotationType(api, m[2])]));
+    }
+    for (const m of text.matchAll(/\blet\s+(?:mut\s+)?([a-z_]\w*)\s*=(?!=)/g)) lets.push(m);
+    for (const m of text.matchAll(/\blet\s+([^=;]*?[(\[{,][^=;]*?)\s*=/g)) unknown(m[1]);
+    for (const m of text.matchAll(/([a-z_]\w*)\s*:\s*&?\s*(?:'\w+\s+)?(?:mut\s+)?([A-Z]\w*(?:\s*<[^<>]*>)?)\s*(?=[,)|])/g)) {
+      if (!NOT_VARIABLES.has(m[2])) bind(m[1], new Set([annotationType(api, m[2])]));
+    }
+    for (const m of text.matchAll(/\bfor\s+([^;{]*?)\s+in\b/g)) unknown(m[1]);
+    for (const m of text.matchAll(/\|([^|]*)\|/g)) unknown(m[1].replace(/:[^,]*/g, ''));
+    for (const m of text.matchAll(/\b(?:Some|Ok|Err)\s*\(([^()]*)\)/g)) unknown(m[1]);
+  }
+  for (const m of lets) {
+    const from = m.index + m[0].length;
+    const type = exprType(api, vars, text.slice(from, statementEnd(text, from, js)));
+    bind(m[1], type);
+  }
+  return vars;
+}
+
+/**
+ * The corpus unit of stripped `text`: `tokens`, its identifier-shaped words; `accesses`, the
+ * member accesses (a word right after a `.` or `::`, whitespace allowed between, but not after a
+ * `..` range or a `...` spread), each `{ name, called, types }`, `called` if a `(` follows (or the
+ * access is a Rust path, `C::m`, which may be passed as a function) and `types` the receiver's
+ * type (a set, or `UNKNOWN`); `called`, the words followed by `(` that are not a definition
+ * (`fn f(`, `function f(`); and `js`, whether it is a .mjs file.
+ */
+function unit(api, label, text, js = false) {
+  // Rust variables are typed per `fn` (the innermost one around an access), as tests reuse names
+  // such as `leg` for values of different classes; JS variables per file.
+  const scopes = [{ from: 0, to: text.length, vars: variableTypes(api, text, js) }];
+  if (!js) {
+    for (const m of text.matchAll(/\bfn\s+[A-Za-z_]\w*[^{;]*\{/g)) {
+      const open = m.index + m[0].length - 1;
+      const to = closeOf(text, open);
+      if (to > 0) scopes.push({ from: m.index, to, vars: variableTypes(api, text.slice(m.index, to), js) });
+    }
+  }
+  const varsAt = (i) =>
+    scopes.filter((sc) => sc.from <= i && i < sc.to).reduce((a, b) => (b.to - b.from < a.to - a.from ? b : a)).vars;
+  const accesses = [];
+  for (const m of text.matchAll(/(?:(?<!\.)\.|::)\s*([A-Za-z_$][\w$]*)(\s*(?:::\s*<[^>]*>\s*)?\()?/g)) {
+    const receiver = receiverAt(text, m.index);
+    const path = m[0].startsWith('::');
+    const types = receiver === null ? UNKNOWN : exprType(api, varsAt(m.index), receiver);
+    accesses.push({ name: m[1], called: Boolean(m[2]) || path, types });
+  }
+  const called = new Set();
+  for (const m of text.matchAll(/(\bfn\s+|\bfunction\s+)?([A-Za-z_$][\w$]*)\s*\(/g)) {
+    if (!m[1]) called.add(m[2]);
+  }
+  return { label, tokens: new Set(text.match(IDENT) ?? []), accesses, called, js };
+}
+
+/** The corpus under `root`, read with the `api` model: a list of `unit`s, one per counted file or test item. */
+export function corpus(root, api) {
   const units = [];
   const rel = (f) => path.relative(root, f);
   for (const f of walk(path.join(root, 'tests'), '.rs')) {
-    units.push(unit(rel(f), stripRust(readFileSync(f, 'utf8'))));
+    units.push(unit(api, rel(f), stripRust(readFileSync(f, 'utf8'))));
   }
   for (const f of walk(path.join(root, 'src'), '.rs')) {
     testItems(stripRust(readFileSync(f, 'utf8'))).forEach((item, k) => {
-      units.push(unit(`${rel(f)} #[cfg(test)] item ${k + 1}`, item));
+      units.push(unit(api, `${rel(f)} #[cfg(test)] item ${k + 1}`, item));
     });
   }
   const isWasm = (u) => u.tokens.has('wasm_bindgen_test');
   const rust = units.filter(isWasm);
   const skipSelf = (entry) => entry.name.startsWith('check-binding-coverage');
   const mjs = walk(path.join(root, 'scripts'), '.mjs', skipSelf).map((f) =>
-    unit(rel(f), stripJs(readFileSync(f, 'utf8')), true),
+    unit(api, rel(f), stripJs(readFileSync(f, 'utf8')), true),
   );
   return [...rust, ...mjs];
 }
@@ -327,10 +595,17 @@ export function snakeCase(name) {
 /** Whether `binding` is covered by the corpus `units`, by the rules of step 3. */
 export function isCovered(binding, units) {
   const snake = snakeCase(binding.name);
-  const has = (set) => set.has(binding.name) || set.has(snake);
-  if (binding.cls === null) return units.some((u) => has(u.called) || (u.js && has(u.accessed)));
-  return units.some(
-    (u) => has(u.accessed) && u.tokens.has(binding.cls),
+  const named = (name) => name === binding.name || name === snake;
+  if (binding.cls === null) {
+    return units.some((u) => u.called.has(binding.name) || u.called.has(snake) || (u.js && u.accesses.some((a) => named(a.name))));
+  }
+  return units.some((u) =>
+    u.accesses.some(
+      (a) =>
+        named(a.name) &&
+        (a.called || !binding.method) &&
+        (a.types === UNKNOWN ? u.tokens.has(binding.cls) : a.types.has(binding.cls)),
+    ),
   );
 }
 
@@ -370,7 +645,7 @@ export function allowListIds(json, label = 'The allow-list') {
  */
 export function check({ dts, root, allow, allowLists }) {
   const bindings = exportedBindings(dts);
-  const units = corpus(root);
+  const units = corpus(root, apiModel(bindings));
   const covered = new Set(bindings.filter((b) => isCovered(b, units)).map((b) => b.id));
   const ids = new Set(bindings.map((b) => b.id));
   const problems = [];
