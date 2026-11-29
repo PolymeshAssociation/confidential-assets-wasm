@@ -1,7 +1,6 @@
 // The release version rules, shared by scripts/bump-version.mjs (npm run release:prepare) and the
 // release workflow's verify job (scripts/check-tag.mjs, scripts/changelog-section.mjs), so that a
-// version the bump accepts is exactly a tag the release accepts. See "Release flow" in
-// docs/RELEASE_HARNESS_REVIEW.md.
+// version the bump accepts is exactly a tag the release accepts. See RELEASING.md, section 3.
 
 /**
  * A release tag: `vX.Y.Z` (stable, npm dist-tag `latest`) or `vX.Y.Z-beta.N` (dist-tag `beta`),

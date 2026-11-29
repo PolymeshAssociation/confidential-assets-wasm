@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-// The release workflow's tag checks (.github/workflows/release.yml, verify job): step 4 of
-// "Release flow" in docs/RELEASE_HARNESS_REVIEW.md, except the changelog section, which
-// scripts/changelog-section.mjs checks.
+// The release workflow's tag checks (.github/workflows/release.yml, verify job; RELEASING.md, 3.4
+// step 10), except the changelog section, which scripts/changelog-section.mjs checks.
 //
 // Usage, in a clone with the full history, the remote branches and the tag object (actions/checkout
 // with fetch-depth: 0, then `git fetch --force origin "+refs/tags/$TAG:refs/tags/$TAG"`):

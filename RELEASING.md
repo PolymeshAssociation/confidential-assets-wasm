@@ -3,8 +3,7 @@
 This is the release runbook. A release maintainer, or anyone following it for a maintainer,
 follows it step by step. Each step gives the command, the output to expect, and what to do when
 it fails.
-The design, and the reasons behind it, are in
-[docs/RELEASE_HARNESS_REVIEW.md](docs/RELEASE_HARNESS_REVIEW.md).
+The design, and the reasons behind it, are in [docs/RELEASE_DESIGN.md](docs/RELEASE_DESIGN.md).
 
 In short:
 
@@ -19,35 +18,6 @@ Some steps need a release maintainer in person: anything signed with their key (
 a FIDO touch), anything on npm that needs their 2FA, and approving a deployment. They are marked
 **(maintainer)**. Anyone following the runbook for a maintainer can run every other step, and
 must stop and hand over at those.
-
-## What has and hasn't been tested
-
-The scripts and the workflows' shell steps have been run locally, and a dry run of a release
-(bump, build, pack, smoke test, `npm publish --dry-run`, the tag checks) passed. These parts have
-**not** been tested, and won't be until the first tagged release, `1.0.0-beta.1`:
-
-- npm trusted publishing (OIDC) from the `publish` job;
-- provenance (`--provenance`);
-- the `release` environment's approval;
-- the `verify` job's look-up of the `ci.yml` runs through the GitHub API, and the `github-release`
-  job's `gh release` calls;
-- the `gh pr list` and `gh pr view` look-ups in the local range check
-  ([3.1](#31-prepare-the-release-commit), step 1): that searching by SHA finds the merged pull
-  request for a commit fast-forwarded onto `release/v1`, and that its approvals are listed.
-
-A rehearsal on a fork (Step 3 of the design: a signed `v0.0.0-beta.1` tag, with publish switched to
-`npm publish --dry-run`) is still owed. Do it before `1.0.0-beta.1`. It tests the tag checks, the
-ruleset and the environment rule, but it can't test OIDC or provenance. Watch the first real
-release closely, and use the recovery steps below if a job fails.
-
-Still owed, as a follow-up: the pull request checks (`validate`, `commitlint`) run on
-`pull_request`, so they run the pull request's own scripts, and a pull request can change what
-they check. Until that changes, the boundary for the code is review plus the local range check in
-[3.1](#31-prepare-the-release-commit), step 1, and [3.4](#34-the-release-workflow), step 11.
-The follow-up: run `validate` under `pull_request_target` (check out the base, fetch the head SHA,
-run the base's script, read-only), once the fork rehearsal has confirmed that its check run
-satisfies the required status check. Optionally, also add a *Restrict updates* rule on `main` and
-`release/v1` with the `release-maintainers` team as the only bypass actor.
 
 ## Contents
 
@@ -120,12 +90,11 @@ Check all of these before a release. If one isn't true, stop and fix it first.
   in CI.
 - **npm**: you have your own npm account with 2FA turned on for login and for writes
   (npmjs.com → your avatar → *Account* → *Two-Factor Authentication*).
-- **The npm scope `@polymesh`** (decision D1). Today the npm account `polymesh` is a *user*, used
-  as a shared login. The plan is to convert it to an npm organisation, so that each maintainer uses
-  their own account with 2FA. **This conversion is pending team agreement.**
-  - If the team has agreed: convert it first (admin checklist, step 9). Then each maintainer
-    publishes and manages the package with their own account.
-  - If not (the fallback): the scope stays the `polymesh` user's. The first publish is done while
+- **The npm scope `@polymesh`.** The scope belongs to the npm account `polymesh`. Check which kind
+  of account it is on npmjs.com.
+  - If it is an npm organisation (admin checklist, step 9, done): each maintainer publishes and
+    manages the package with their own account.
+  - If it is still a *user* account, used as a shared login: the first publish is done while
     logged in as `polymesh`, with its 2FA. Then add each release maintainer as an owner (admin
     checklist, step 10), so that later work uses their own accounts.
   - The package name is `@polymesh/dart-wasm` either way.
@@ -133,13 +102,15 @@ Check all of these before a release. If one isn't true, stop and fix it first.
 ## 2. The first publish: 0.1.0, by hand
 
 npm can only configure trusted publishing for a package that already exists. So the first version,
-`0.1.0`, is published by hand by a maintainer with 2FA (decision D2). It has no provenance. It
+`0.1.0`, is published by hand by a maintainer with 2FA. It has no provenance. It
 becomes the `latest` dist-tag, and stays so until `1.0.0`. Tagged releases begin at
 `1.0.0-beta.1`. No npm token is ever created or stored.
 
-**When:** only after PR 11 and PR 12 are complete and fully reviewed, and this release harness
-(PR 13) is merged, because the build uses its packaging scripts. `Cargo.toml` and `package.json`
-are still at `0.1.0` then.
+**When:** once `release/v1` contains the packaging and release scripts
+(`scripts/assemble-package.mjs`, `scripts/smoke-package.mjs` and `scripts/check-release-range.sh`)
+and every change on it has been reviewed. The build uses the packaging scripts, and the first beta
+runs the range check from this commit's tree ([3.1](#31-prepare-the-release-commit), step 1).
+`Cargo.toml` and `package.json` are still at `0.1.0` then.
 
 1. Start from a clean clone of the reviewed commit:
 
@@ -184,13 +155,14 @@ are still at `0.1.0` then.
 4. **(maintainer)** Log in and publish. npm asks for your 2FA code.
 
    ```bash
-   npm login                  # your own account, or `polymesh` under the D1 fallback
+   npm login                  # your own account, or `polymesh` while the scope is a user's
    npm whoami
    npm publish polymesh-dart-wasm-0.1.0.tgz --access public --tag latest
    ```
 
    Don't pass `--provenance`: it only works inside CI. If npm refuses with a 403 or a scope error,
-   the account can't publish under `@polymesh`. Stop, and sort out the scope (precondition D1).
+   the account can't publish under `@polymesh`. Stop, and sort out the scope (see
+   [Preconditions](#1-preconditions)).
 
 5. Check it:
 
@@ -227,33 +199,95 @@ Betas are released from `release/v1` and get the npm dist-tag `beta`. The exampl
    pull request can change what they check. This check runs on your machine, with your own copy of
    the signer list, so a pull request can't change it.
 
+   **a. Set `sha` and `prev`.** `prev` is the last release:
+
    ```bash
    sha=$(git rev-parse origin/release/v1)
    prev=$(git describe --tags --abbrev=0 --match 'v*' "$sha")   # the last release tag
-   # The first beta has no earlier tag: use the 0.1.0 commit SHA kept in section 2, step 5.
-   #   prev=<0.1.0 SHA>
-   git -c gpg.ssh.allowedSignersFile="$HOME/.config/dart-wasm/commit-signers" \
-     log --format='%h %G? %an %s' "$prev..$sha"      # every line must show G
-   repo=PolymeshAssociation/confidential-assets-wasm
-   base=release/v1   # the branch the commits were merged into (main for a hotfix merged into main)
-   for c in $(git rev-list "$prev..$sha"); do
-     prs=$(gh pr list --repo "$repo" --state merged --base "$base" --search "$c" \
-       --json number --jq '[.[].number | tostring] | join(" ")')
-     echo "${c:0:12} merged PRs into $base: ${prs:-none}"
-     for n in $prs; do
-       gh pr view "$n" --repo "$repo" --json number,author,reviews --jq '"  #\(.number) by \(.author.login), approved by: \([.reviews[] | select(.state == "APPROVED") | .author.login] | unique | join(", "))"'
-     done
-   done
    ```
 
-   `gh pr list --search <sha>` finds the pull requests that contain the commit, whatever the
-   branch; `--base` keeps those merged into `$base`. (GitHub's `commits/<sha>/pulls` API isn't
-   used: it reports merged pull requests only for commits on the default branch, `main`, and beta
-   commits are on `release/v1`.) If a commit lists none into `release/v1`, try `base=main` for it
-   before treating it as unreviewed: a hotfix may have been merged into `main` first.
+   For the first beta only, there is no earlier tag. Set `prev` to the 0.1.0 commit instead, from
+   the record of the first publish (section 2, step 5):
 
-   Every commit must show `G`, and must list a merged pull request approved by someone other than
-   its author. If not:
+   ```bash
+   prev=<0.1.0 SHA>
+   ```
+
+   **b. Check that `prev` is the last published release.** For a release tag:
+
+   ```bash
+   echo "prev=$prev sha=$sha"
+   git -c gpg.ssh.allowedSignersFile="$HOME/.config/dart-wasm/tag-signers" \
+     tag -v "$prev" && echo "prev tag verified"
+   [ "$(npm view "@polymesh/dart-wasm@${prev#v}" version)" = "${prev#v}" ] &&
+     echo "prev is published"
+   ```
+
+   Expect `prev tag verified` and `prev is published`, and check that `prev` is the release you
+   know was published last. For the first beta, instead:
+
+   ```bash
+   echo "prev=$prev sha=$sha"
+   git -c gpg.ssh.allowedSignersFile="$HOME/.config/dart-wasm/commit-signers" \
+     log -1 --format='%H %G? %s' "$prev"                # expect: <0.1.0 SHA> G ...
+   git show "$prev:Cargo.toml" | grep -m1 '^version'    # expect: version = "0.1.0"
+   npm view @polymesh/dart-wasm@0.1.0 version           # expect: 0.1.0
+   npm view @polymesh/dart-wasm@0.1.0 gitHead           # expect: nothing, or the same SHA as prev
+   ```
+
+   npm doesn't reliably record the commit a tarball was built from, so for 0.1.0 the anchor is the
+   SHA recorded at the first publish: compare `prev` with that record, character by character. If
+   anything here doesn't match, stop: the range below would start at the wrong commit.
+
+   **c. Run the range check:**
+
+   ```bash
+   check=$(mktemp)
+   [ -n "$prev" ] && git show "$prev:scripts/check-release-range.sh" > "$check" &&
+     bash "$check" "$HOME/.config/dart-wasm/commit-signers" "$prev" "$sha"
+   echo "range check exit status: $?"   # must be 0
+   rm -f "$check"
+   ```
+
+   This runs `scripts/check-release-range.sh` as it was at the last release, not as it is on
+   `release/v1`, so a pull request since then can't change it. For each commit in `$prev..$sha`
+   it prints git's `%G?` letter, the short SHA and the subject. Then it prints each pull request
+   merged into `release/v1` that the search finds, with its author and each approval. An approval
+   covers the commit only if all of these hold:
+   - the commit is one of the pull request's commits;
+   - the approval was given on that commit or a descendant of it, so an approval of an older head
+     doesn't cover commits pushed after it;
+   - it is the approver's latest review that isn't a comment, so an approval that was withdrawn
+     or dismissed doesn't count;
+   - the approver has write access to the repository, and is neither the pull request's author
+     nor an author of the commit.
+
+   A hotfix merged into `main` first is covered by the reviewed pull request that brings it into
+   `release/v1` (section 4, step 5). Anything taken from the repository or from GitHub is printed
+   with non-printable characters as `?`. Expect, last:
+
+   ```
+   All <n> commits in <prev>..<sha> are signed by an allowed key, and each is covered by an approval by a writer other than its authors, in a pull request of PolymeshAssociation/confidential-assets-wasm merged into release/v1.
+   range check exit status: 0
+   ```
+
+   **Go by the exit status**, not only the text: anything other than `range check exit status: 0`
+   means stop. The script then lists each problem. If an approval's commit isn't in your clone,
+   it says so and gives the `git fetch origin <oid>` command to run before checking again. A pull
+   request with 100 or more commits or reviews can't be read in full, and fails the check: review
+   its commits by hand, as for a commit with no approval below.
+
+   What the check doesn't prove: that anyone read each commit. An approval shows only that a
+   writer other than the authors approved a head containing the commit, and one approval of a
+   large pull request covers all its commits.
+
+   If the script changed in the range (`git diff "$prev" "$sha" --
+   scripts/check-release-range.sh` prints a diff), review that change too: the next release runs
+   the new version. If `git show` says the path doesn't exist in `$prev`, the last release
+   predates the script: run the copy on `$sha` instead (`git show
+   "$sha:scripts/check-release-range.sh"`), after reading the whole script.
+
+   Every commit must show `G`, and must be covered by an approval. If not:
    - **A line isn't `G`** (`U`: fetch the signer file again first; see the letters in
      [Preconditions](#1-preconditions)): stop, and don't release. An unsigned or unknown-signed
      commit on `release/v1` means `validate` was bypassed or changed. Tell the other maintainers.
@@ -262,10 +296,11 @@ Betas are released from `release/v1` and get the npm dist-tag `beta`. The exampl
      only when the team has reviewed the commit's diff (`git show <sha>`) and agreed it is genuine,
      and say so in the release pull request. Otherwise revert it through a reviewed pull request,
      then start again.
-   - **A commit has no merged pull request, or its pull request has no approval**: stop. The commit
-     reached `release/v1` without review. Get a second maintainer to review its diff
-     (`git show <sha>`) now. If it is fine, say so in the release pull request and go on. If not,
-     revert it through a reviewed pull request, then start again.
+   - **No approval covers a commit** (no merged pull request, no approval by a writer other than
+     its authors, or only an approval of an older head): stop. The commit reached `release/v1`
+     without review. Get a second maintainer to review its diff (`git show <sha>`) now. If it is
+     fine, say so in the release pull request and go on. If not, revert it through a reviewed
+     pull request, then start again.
 
 2. Bump the version and write the changelog section:
 
@@ -415,11 +450,22 @@ Betas are released from `release/v1` and get the npm dist-tag `beta`. The exampl
     - the version is the one intended;
     - the run's `release-notes` artifact (on the run's summary page) holds the right changelog
       section;
-    - every commit the release adds is signed by an allowed key and came through a reviewed pull
-      request. Run the check from [3.1](#31-prepare-the-release-commit), step 1, yourself, on your
-      own machine, with `sha` set to the run's commit
-      (`sha=$(gh run view <run id> --json headSha --jq .headSha)`, after `git fetch origin`). Don't
-      rely on the pull request's checks for this: a pull request can change them.
+    - the range check passes: every commit the release adds is signed by an allowed key, and is
+      covered by an approval by a writer other than its authors in a pull request merged into
+      `release/v1`. Run it yourself, on your own machine. Set `sha` to the run's commit and
+      `prev` to the last release:
+
+      ```bash
+      git fetch origin --tags
+      sha=$(gh run view <run id> --json headSha --jq .headSha)
+      prev=$(git describe --tags --abbrev=0 --match 'v*' "$sha^")   # the last release tag
+      ```
+
+      For the first beta, set `prev=<0.1.0 SHA>` instead, from the record of the first publish.
+      Then run steps b and c of [3.1](#31-prepare-the-release-commit), step 1, unchanged. Check
+      that `prev` is the release you know was published last, and that the last line is
+      `range check exit status: 0`; anything else means reject. Don't rely on the pull request's
+      checks for this: a pull request can change them.
 
     Write down the integrity that `build` printed. After approval, `publish` prints the integrity
     of the tarball it downloaded (`The tarball is build's, ...` step) and fails if it differs from
@@ -440,7 +486,9 @@ A stable release, such as `1.0.0`, comes after a beta has been tried. It is prep
 `release/v1`, then `main` is fast-forwarded to it, and the tag goes on `main`. It gets the npm
 dist-tag `latest`.
 
-1. As in 3.1, start a branch from `origin/release/v1`, then run:
+1. As in 3.1, step 1, start a branch from `origin/release/v1` and run that step's checks,
+   including the range check, before going on: a stable release is checked the same way. Then
+   run:
 
    ```bash
    npm run release:prepare -- 1.0.0 --ignore-tags beta
@@ -466,9 +514,8 @@ dist-tag `latest`.
 
 4. Pull request into `release/v1`, wait for green, and fast-forward `release/v1`, as in 3.2.
 
-5. Fast-forward `main` to `release/v1`. Use the pull request from `release/v1` into `main` (PR 12's
-   held pull request is this one). Wait until its checks are green on the release commit, then
-   push:
+5. Fast-forward `main` to `release/v1`. Use the pull request from `release/v1` into `main`
+   (open one if there is none). Wait until its checks are green on the release commit, then push:
 
    ```bash
    git fetch origin
@@ -660,14 +707,14 @@ own pull request.
 
 ## 8. Admin checklist
 
-A GitHub organisation admin and an npm owner apply these settings once (decision D5). Steps 1 to 8
+A GitHub organisation admin and an npm owner apply these settings once. Steps 1 to 8
 are on GitHub, and steps 9 to 12 on npm. Steps 1 to 9 come before the first publish (`0.1.0`,
 [section 2](#2-the-first-publish-010-by-hand)); steps 10 to 12 need the package to exist, so they
 come after it, and before the first tagged release (`1.0.0-beta.1`). Do them in this order: the
 variables (step 2) must exist before the checks that read them are made required (step 8), or
 every pull request fails.
 
-1. **The `release-maintainers` team** (decision D4). Page: GitHub → organisation
+1. **The `release-maintainers` team.** Page: GitHub → organisation
    `PolymeshAssociation` → *Teams* → *New team*. Name it `release-maintainers` and add exactly
    F-OBrien, Neopallium and Lovesh (`lovesh`). Then, in the repository's *Settings* →
    *Collaborators and teams*, give the team the *Write* role, so its members can push tags and
@@ -698,7 +745,7 @@ every pull request fails.
 
    Then only that team can create, move or delete a release tag.
 
-5. **The `release` environment** (decision D3). Page: repository *Settings* → *Environments* →
+5. **The `release` environment.** Page: repository *Settings* → *Environments* →
    *New environment*, named `release`. Set:
    - *Required reviewers*: the `release-maintainers` team;
    - *Prevent self-review*: on;
@@ -731,15 +778,15 @@ every pull request fails.
    pull request before merging* to this ruleset. If the team wants it, put it in a second ruleset
    with the `release-maintainers` team as its only bypass actor.
 
-9. **Convert the npm account `polymesh` to an organisation** (decision D1, **pending team
-   agreement**). Page: npmjs.com, logged in as `polymesh` → the account's settings → *Convert to
+9. **Convert the npm account `polymesh` to an organisation**, if the team has agreed to it.
+   Page: npmjs.com, logged in as `polymesh` → the account's settings → *Convert to
    organization* (npm docs: "Converting your personal account to an organization"). Then invite
    each release maintainer's own npm account. If the team hasn't agreed, skip this step: the scope
    stays the `polymesh` user's, and step 10 adds the owners directly.
 
-10. **npm package owners = the release maintainers** (decision D4). Do this after the first
-    publish. Page: npmjs.com → package `@polymesh/dart-wasm` → *Settings* (with an organisation,
-    its *Members* and *Teams* pages). Or, from the command line, with 2FA:
+10. **npm package owners = the release maintainers.** Do this after the first publish. Page:
+    npmjs.com → package `@polymesh/dart-wasm` → *Settings* (with an organisation, its *Members*
+    and *Teams* pages). Or, from the command line, with 2FA:
 
     ```bash
     npm owner ls @polymesh/dart-wasm
@@ -747,8 +794,9 @@ every pull request fails.
     npm owner rm <npm user> @polymesh/dart-wasm      # anyone else
     ```
 
-    The owners must be exactly F-OBrien, Neopallium and Lovesh's own npm accounts. Under the D1
-    fallback, the shared `polymesh` login stays an owner, because it owns the scope.
+    The owners must be exactly F-OBrien, Neopallium and Lovesh's own npm accounts. If the scope is
+    still the `polymesh` user's (step 9 skipped), that shared login stays an owner, because it owns
+    the scope.
 
 11. **The npm trusted publisher.** Page: npmjs.com → package `@polymesh/dart-wasm` → *Settings* →
     *Trusted publishing* → *GitHub Actions*. Set:
