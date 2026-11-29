@@ -48,6 +48,20 @@ fn reencode<T1: Encode, T2: codec::Decode>(value: &T1) -> WasmResult<T2> {
     })
 }
 
+/// The signer of `newSigner`'s `seed`: a seed phrase, a private key or a derivation path. One
+/// that doesn't parse is a local failure of the caller's input, `InvalidInput`, not `Chain`.
+///
+/// The message leaves out the parser's error, which can quote the seed (sp-core's
+/// `InvalidCharacterInfo` holds the whole string), as `fromSecretKeyHex` leaves out the hex
+/// decoder's.
+fn signer_from_seed(seed: &str) -> WasmResult<DefaultSigner> {
+    DefaultSigner::from_string(seed, None).map_err(|_| {
+        WasmError::invalid_input(
+            "Failed to create signer: not a seed phrase, a private key or a derivation path",
+        )
+    })
+}
+
 /// Converts a value read from the chain to its native type, which has the same SCALE encoding.
 /// A chain value that doesn't convert is bad data from the node: `DecodeFailed`.
 pub(crate) fn from_chain<T1: Encode, T2: codec::Decode>(value: &T1) -> WasmResult<T2> {
@@ -155,7 +169,8 @@ pub(crate) fn tree_root_bytes<R: Encode>(
 ///
 /// # Transaction Finalization
 /// By default, all transactions wait for finalization before returning. This can be disabled
-/// via the `finalize` setter for faster testing (transactions return after being included in a block).
+/// via the `finalize` setter for faster testing (transactions return after being included in a
+/// block). Set it before `newSigner`: each signer takes the client's setting when it is created.
 ///
 /// # Example
 /// ```javascript
@@ -194,14 +209,11 @@ impl PolymeshClient {
     ///
     /// # Arguments
     /// * `url` - The WebSocket URL of the Polymesh node (e.g., `"ws://localhost:9944"` or `"wss://dev.polymesh.tech/dart/dev/"`).
-    ///   A value that isn't a string throws `InvalidInput`.
-    ///
-    /// # Returns
-    /// A connected `PolymeshClient` instance.
     ///
     /// # Errors
-    /// * Throws an error if the connection to the node fails.
-    /// * Throws an error if the node is unreachable or returns invalid metadata.
+    /// * Rejects with `InvalidInput` if `url` isn't a string.
+    /// * Rejects with `Chain` if the node is unreachable, the connection fails, or the node's
+    ///   metadata can't be read.
     ///
     /// # Example
     /// ```javascript
@@ -233,6 +245,9 @@ impl PolymeshClient {
     /// When set to `false`, transactions will return as soon as they are included in a block,
     /// which is faster but provides weaker guarantees.
     ///
+    /// The setting applies to the signers `newSigner` creates after it is set, and to the
+    /// development helpers' transactions. A signer already created keeps its own `finalize`.
+    ///
     /// # Arguments
     /// * `finalize` - Whether to wait for transaction finalization: a `boolean`. Anything else,
     ///   such as `"false"`, `0` or a Polkadot.js `bool` Codec, throws `InvalidInput` naming
@@ -262,17 +277,14 @@ impl PolymeshClient {
     /// The asset curve tree stores commitments to all confidential assets in the system.
     /// Use this to query asset leaf paths, roots, and build proofs for settlements.
     ///
-    /// # Returns
-    /// An `AssetCurveTree` instance for querying the asset tree.
-    ///
-    /// # Errors
-    /// * Throws an error if the curve tree cannot be initialized.
+    /// It makes no request to the node: the handle's methods read the tree.
     ///
     /// # Example
     /// ```javascript
     /// const client = await PolymeshClient.connect("ws://localhost:9944");
     /// const assetCurveTree = await client.getAssetCurveTree();
     /// const blockNumber = await assetCurveTree.getLastBlockNumber();
+    /// if (blockNumber === 0) throw new Error("the tree has no root yet");
     /// const assetPath = await assetCurveTree.getLeafPathAndRoot(assetLeafIndex, blockNumber);
     /// ```
     #[wasm_bindgen(js_name = getAssetCurveTree)]
@@ -288,17 +300,14 @@ impl PolymeshClient {
     /// The account curve tree stores commitments to all confidential account balances.
     /// Use this to query account leaf paths and build proofs for balance-related operations.
     ///
-    /// # Returns
-    /// An `AccountCurveTree` instance for querying the account tree.
-    ///
-    /// # Errors
-    /// * Throws an error if the curve tree cannot be initialized.
+    /// It makes no request to the node: the handle's methods read the tree.
     ///
     /// # Example
     /// ```javascript
     /// const client = await PolymeshClient.connect("ws://localhost:9944");
     /// const accountCurveTree = await client.getAccountCurveTree();
     /// const blockNumber = await accountCurveTree.getLastBlockNumber();
+    /// if (blockNumber === 0) throw new Error("the tree has no root yet");
     /// const accountPath = await accountCurveTree.getLeafPathAndRoot(accountLeafIndex, blockNumber);
     /// ```
     #[wasm_bindgen(js_name = getAccountCurveTree)]
@@ -313,11 +322,7 @@ impl PolymeshClient {
     ///
     /// The fee account curve tree stores commitments related to fee accounts.
     ///
-    /// # Returns
-    /// A `FeeAccountCurveTree` instance for querying the fee account tree.
-    ///
-    /// # Errors
-    /// * Throws an error if the curve tree cannot be initialized.
+    /// It makes no request to the node: the handle's methods read the tree.
     ///
     /// # Example
     /// ```javascript
@@ -339,14 +344,11 @@ impl PolymeshClient {
     /// hex-encoded private keys, and Substrate development accounts (e.g., "//Alice").
     ///
     /// # Arguments
-    /// * `s` - A seed phrase, private key, or development account identifier. A value that isn't
-    ///   a string throws `InvalidInput`.
-    ///
-    /// # Returns
-    /// A `PolymeshSigner` instance ready to submit transactions.
+    /// * `seed` - A seed phrase, private key, or development account identifier.
     ///
     /// # Errors
-    /// * Throws an error if the seed string cannot be parsed into a valid keypair.
+    /// * `InvalidInput` if `seed` isn't a string, or doesn't parse as a seed phrase, a key or a
+    ///   derivation path (`Failed to create signer: ...`; the message never quotes the seed).
     ///
     /// # Example
     /// ```javascript
@@ -361,11 +363,9 @@ impl PolymeshClient {
     #[wasm_bindgen(js_name = newSigner)]
     pub fn new_signer(
         &self,
-        #[wasm_bindgen(unchecked_param_type = "string")] s: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string")] seed: JsValue,
     ) -> Result<PolymeshSigner, JsValue> {
-        let s = parse_string(&s, "seed")?;
-        let signer = DefaultSigner::from_string(&s, None)
-            .map_err(|e| WasmError::chain(format!("Failed to create signer: {}", e)))?;
+        let signer = signer_from_seed(&parse_string(&seed, "seed")?)?;
         Ok(PolymeshSigner::new(signer, &self.api, self.finalize.get()))
     }
 
@@ -378,11 +378,10 @@ impl PolymeshClient {
     /// * `account` - An `AccountPublicKey` to look up the associated identity for.
     ///
     /// # Returns
-    /// A hexadecimal string representing the DID (e.g., `"0x1234..."`), or `null` if no
-    /// identity is found for this account.
+    /// The DID as `0x` hex, or `null` if the account has no identity.
     ///
     /// # Errors
-    /// * Throws an error if the blockchain query fails.
+    /// * Rejects with `Chain` if the query fails.
     ///
     /// # Example
     /// ```javascript
@@ -417,27 +416,20 @@ impl PolymeshClient {
 
     /// Get an asset's state by its Asset ID.
     ///
-    /// This method retrieves the full state of a confidential asset from the blockchain,
-    /// including the asset ID, mediators, and auditors. The asset state is needed to build
-    /// settlement proofs and other operations involving the asset.
+    /// The state holds the Asset ID, the encryption keys of the asset's auditors and mediators,
+    /// the mediators' account keys, and the frozen flag. Settlement legs and asset proofs take it.
     ///
     /// # Arguments
-    /// * `assetId` - The numeric ID of the asset to query.
-    ///   An integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput` naming
-    ///   `assetId`.
+    /// * `assetId` - The Asset ID, an integer `number` from 0 to 2^32 - 1.
     ///
-    /// # Returns
-    /// An `AssetState` object containing:
-    /// - The asset ID
-    /// - The list of mediators' encryption public keys
-    /// - The list of auditors' encryption public keys
+    /// The asset's keys and frozen flag are read at one block, the best block.
     ///
     /// # Errors
-    /// * Throws `Chain` if the asset doesn't exist on-chain or the blockchain query fails.
-    ///   The keys and the frozen flag are read at one block (the best block).
-    /// * Throws `DecodeFailed` if a stored mediator or auditor key isn't a valid key (not on the
-    ///   curve, or the identity), as `new AssetState(assetId, keys)` does:
-    ///   `Failed to decode asset keys of Asset ID {assetId}: enc_keys: ...`.
+    /// * Rejects with `InvalidInput` if `assetId` isn't an integer from 0 to 2^32 - 1.
+    /// * Rejects with `Chain` if the asset doesn't exist on-chain or the query fails.
+    /// * Rejects with `DecodeFailed` if a stored mediator or auditor key isn't a valid key (not on
+    ///   the curve, or the identity), as `new AssetState(assetId, keys)` does: `Failed to decode
+    ///   asset keys of Asset ID {assetId}: enc_keys: ...`.
     ///
     /// # Example
     /// ```javascript
@@ -553,18 +545,16 @@ impl PolymeshClient {
     ///   - Hex string with or without "0x" prefix (e.g., `"0x1234..."`)
     ///   - 32-byte `Uint8Array`
     ///
-    /// # Returns
-    /// A `SettlementLegsEncrypted` object containing all the encrypted legs of the settlement.
-    ///
     /// # Errors
-    /// * Throws `InvalidInput` if the settlement reference format is invalid.
-    /// * Throws `Chain` `settlement legs pruned` if the chain has a leg count for the settlement
-    ///   but no legs, `Chain` `settlement legs incomplete` if it has fewer legs than the count,
-    ///   `Chain` `settlement legs exceed the leg count` if it has more, and `Chain`
-    ///   `settlement legs without a leg count` if it has legs but no count. The count and the
-    ///   legs are read at one block (the best block), where Polymesh v8.2.1 is never in any of
-    ///   these states, so each means a corrupt read.
-    /// * Throws `Chain` if the blockchain query fails.
+    /// * Rejects with `InvalidInput` if the settlement reference format is invalid.
+    /// * Rejects with `Chain` `settlement legs pruned` if the chain has a leg count for the
+    ///   settlement but no legs, `Chain` `settlement legs incomplete` if it has fewer legs than the
+    ///   count, `Chain` `settlement legs exceed the leg count` if it has more, and `Chain`
+    ///   `settlement legs without a leg count` if it has legs but no count. The count and the legs
+    ///   are read at one block (the best block), where Polymesh v8.2.1 is never in any of these
+    ///   states, so each means a corrupt read.
+    /// * Rejects with `Chain` if the query fails, and `DecodeFailed` if a leg the node returns
+    ///   doesn't decode.
     ///
     /// A settlement the chain doesn't know (or has finalized, which removes its legs and leg
     /// count) has no legs: the result is empty.
@@ -585,7 +575,7 @@ impl PolymeshClient {
     ///
     ///     // Try to decrypt as sender
     ///     const decryptedLeg = encryptedLeg.tryDecrypt(senderKeys);
-    ///     if (decryptedLeg !== null) {
+    ///     if (decryptedLeg !== undefined) {
     ///         console.log('Leg', i, ':', decryptedLeg);
     ///     }
     /// }
@@ -653,24 +643,23 @@ impl PolymeshClient {
     ///
     /// # Arguments
     /// * `leafIndex` - The index of the leaf to retrieve, a `bigint`.
-    /// * `blockNumber` - The block number at which to query the tree state.
-    ///   An integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput` naming
-    ///   `blockNumber`.
+    /// * `blockNumber` - The block number at which to query the tree state: an integer `number`
+    ///   from 0 to 2^32 - 1; anything else rejects with `InvalidInput` naming `blockNumber`.
     ///
     /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded leaf, or `null` if the leaf doesn't exist.
+    /// The SCALE-encoded leaf, or `undefined` if the tree has no leaf at `leafIndex`.
     ///
     /// # Errors
-    /// * Throws `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is
-    ///   coerced or wrapped: `-1n`, `0` and `"0"` all throw), before any request to the node.
-    /// * Throws an error if the block number is invalid or too old.
-    /// * Throws an error if the blockchain query fails.
+    /// * Rejects with `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing
+    ///   is coerced or wrapped: `-1n`, `0` and `"0"` all reject), before any request to the node.
+    /// * Rejects with `Chain` if the node has no block `blockNumber` (`No block hash found for
+    ///   block number {n}`), no longer has its state, or the query fails.
     ///
     /// # Example
     /// ```javascript
     /// const blockNumber = 12345;
     /// const leaf = await client.getAccountLeaf(0n, blockNumber);
-    /// if (leaf !== null) {
+    /// if (leaf !== undefined) {
     ///     console.log('Leaf found, size:', leaf.length, 'bytes');
     /// }
     /// ```
@@ -721,17 +710,18 @@ impl PolymeshClient {
     ///
     /// # Arguments
     /// * `location` - A `Uint8Array` containing the SCALE-encoded location of the node in the tree.
-    /// * `blockNumber` - The block number at which to query the tree state.
-    ///   An integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput` naming
-    ///   `blockNumber`.
+    /// * `blockNumber` - The block number at which to query the tree state: an integer `number`
+    ///   from 0 to 2^32 - 1; anything else rejects with `InvalidInput` naming `blockNumber`.
     ///
     /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded inner node, or `null` if the node doesn't exist.
+    /// The SCALE-encoded inner node, or `undefined` if the tree has no node at `location`.
     ///
     /// # Errors
-    /// * Throws an error if the location cannot be decoded.
-    /// * Throws an error if the block number is invalid.
-    /// * Throws an error if the blockchain query fails.
+    /// * Rejects with `InvalidInput` if `location` isn't a `Uint8Array`.
+    /// * Rejects with `DecodeFailed` if `location` doesn't decode as a node location, or
+    ///   `TrailingBytes` if data follows it, before any request to the node.
+    /// * Rejects with `Chain` if the node has no block `blockNumber` (`No block hash found for
+    ///   block number {n}`), no longer has its state, or the query fails.
     #[wasm_bindgen(js_name = getAccountInnerNode)]
     pub async fn get_account_inner_node(
         &self,
@@ -785,8 +775,8 @@ impl PolymeshClient {
     /// building and validating zero-knowledge proofs about account states.
     ///
     /// # Arguments
-    /// * `blockNumber` - The block number for which to retrieve the tree root.
-    ///   An integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput` naming
+    /// * `blockNumber` - The block number for which to retrieve the tree root: an integer
+    ///   `number` from 0 to 2^32 - 1; anything else rejects with `InvalidInput` naming
     ///   `blockNumber`.
     ///
     /// # Returns
@@ -795,8 +785,8 @@ impl PolymeshClient {
     /// it was computed at (`TimestampedTreeRoot`); those are not included.
     ///
     /// # Errors
-    /// * Throws an error if no root exists for the specified block number.
-    /// * Throws an error if the blockchain query fails.
+    /// * Rejects with `Chain` if the chain has no root stored for `blockNumber`, or the query
+    ///   fails.
     ///
     /// # Example
     /// ```javascript
@@ -838,14 +828,11 @@ impl PolymeshClient {
     /// it: a Polymesh v8.2.1 chain starts at height 1.
     ///
     /// # Arguments
-    /// * `blockNumber` - Optional: an integer `number` from 0 to 2^32 - 1; anything else throws
-    ///   `InvalidInput` naming `blockNumber`.
-    ///
-    /// # Returns
-    /// The height, a `number` (a `u8`).
+    /// * `blockNumber` - Optional: an integer `number` from 0 to 2^32 - 1; anything else
+    ///   rejects with `InvalidInput` naming `blockNumber`.
     ///
     /// # Errors
-    /// * `Chain` if the block or the query fails.
+    /// * Rejects with `Chain` if the node has no block `blockNumber`, or the query fails.
     ///
     /// # Example
     /// ```javascript
@@ -878,14 +865,11 @@ impl PolymeshClient {
     /// passed to `AccountLeafPathBuilder`.
     ///
     /// # Arguments
-    /// * `blockNumber` - Optional: an integer `number` from 0 to 2^32 - 1; anything else throws
-    ///   `InvalidInput` naming `blockNumber`.
-    ///
-    /// # Returns
-    /// The height, a `number` (a `u8`).
+    /// * `blockNumber` - Optional: an integer `number` from 0 to 2^32 - 1; anything else
+    ///   rejects with `InvalidInput` naming `blockNumber`.
     ///
     /// # Errors
-    /// * `Chain` if the block or the query fails.
+    /// * Rejects with `Chain` if the node has no block `blockNumber`, or the query fails.
     ///
     /// # Example
     /// ```javascript
@@ -919,24 +903,23 @@ impl PolymeshClient {
     ///
     /// # Arguments
     /// * `leafIndex` - The index of the leaf to retrieve, a `bigint`.
-    /// * `blockNumber` - The block number at which to query the tree state.
-    ///   An integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput` naming
-    ///   `blockNumber`.
+    /// * `blockNumber` - The block number at which to query the tree state: an integer `number`
+    ///   from 0 to 2^32 - 1; anything else rejects with `InvalidInput` naming `blockNumber`.
     ///
     /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded leaf, or `null` if the leaf doesn't exist.
+    /// The SCALE-encoded leaf, or `undefined` if the tree has no leaf at `leafIndex`.
     ///
     /// # Errors
-    /// * Throws `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is
-    ///   coerced or wrapped: `-1n`, `0` and `"0"` all throw), before any request to the node.
-    /// * Throws an error if the block number is invalid or too old.
-    /// * Throws an error if the blockchain query fails.
+    /// * Rejects with `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing
+    ///   is coerced or wrapped: `-1n`, `0` and `"0"` all reject), before any request to the node.
+    /// * Rejects with `Chain` if the node has no block `blockNumber` (`No block hash found for
+    ///   block number {n}`), no longer has its state, or the query fails.
     ///
     /// # Example
     /// ```javascript
     /// const blockNumber = 12345;
     /// const leaf = await client.getAssetLeaf(0n, blockNumber);
-    /// if (leaf !== null) {
+    /// if (leaf !== undefined) {
     ///     console.log('Asset leaf found, size:', leaf.length, 'bytes');
     /// }
     /// ```
@@ -987,17 +970,18 @@ impl PolymeshClient {
     ///
     /// # Arguments
     /// * `location` - A `Uint8Array` containing the SCALE-encoded location of the node in the tree.
-    /// * `blockNumber` - The block number at which to query the tree state.
-    ///   An integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput` naming
-    ///   `blockNumber`.
+    /// * `blockNumber` - The block number at which to query the tree state: an integer `number`
+    ///   from 0 to 2^32 - 1; anything else rejects with `InvalidInput` naming `blockNumber`.
     ///
     /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded inner node, or `null` if the node doesn't exist.
+    /// The SCALE-encoded inner node, or `undefined` if the tree has no node at `location`.
     ///
     /// # Errors
-    /// * Throws an error if the location cannot be decoded.
-    /// * Throws an error if the block number is invalid.
-    /// * Throws an error if the blockchain query fails.
+    /// * Rejects with `InvalidInput` if `location` isn't a `Uint8Array`.
+    /// * Rejects with `DecodeFailed` if `location` doesn't decode as a node location, or
+    ///   `TrailingBytes` if data follows it, before any request to the node.
+    /// * Rejects with `Chain` if the node has no block `blockNumber` (`No block hash found for
+    ///   block number {n}`), no longer has its state, or the query fails.
     #[wasm_bindgen(js_name = getAssetInnerNode)]
     pub async fn get_asset_inner_node(
         &self,
@@ -1051,8 +1035,8 @@ impl PolymeshClient {
     /// building and validating settlement proofs that reference specific asset states.
     ///
     /// # Arguments
-    /// * `blockNumber` - The block number for which to retrieve the tree root.
-    ///   An integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput` naming
+    /// * `blockNumber` - The block number for which to retrieve the tree root: an integer
+    ///   `number` from 0 to 2^32 - 1; anything else rejects with `InvalidInput` naming
     ///   `blockNumber`.
     ///
     /// # Returns
@@ -1061,8 +1045,8 @@ impl PolymeshClient {
     /// it was computed at (`TimestampedTreeRoot`); those are not included.
     ///
     /// # Errors
-    /// * Throws an error if no root exists for the specified block number.
-    /// * Throws an error if the blockchain query fails.
+    /// * Rejects with `Chain` if the chain has no root stored for `blockNumber`, or the query
+    ///   fails.
     ///
     /// # Example
     /// ```javascript
@@ -1149,9 +1133,20 @@ impl PolymeshClient {
 impl PolymeshClient {
     /// Onboard a new signer (CDD + POLYX funding).
     ///
-    /// This is only supported on a development/test chains, and only built with the `dev-helpers`
-    /// feature. Alice transactions from one client run one after another. Alice transactions from
+    /// This is only supported on development/test chains, and only built with the `dev-helpers`
+    /// feature. Alice transactions from one client run one at a time. Alice transactions from
     /// other clients can still take the same nonce.
+    ///
+    /// The CDD registration and the funding (100,000 POLYX, transferred from Alice) go in one
+    /// `utility.batchAll`, so they land together or not at all. Call it only for a signer whose
+    /// `identity()` is `null`: a signer that already has an identity is refused.
+    ///
+    /// # Errors
+    /// * Rejects with `TransactionRefused` if the chain refuses the batch or one of its calls,
+    ///   its `dispatchError` naming the inner call's error (`'Identity.AlreadyLinked'` for a
+    ///   signer that already has an identity). Nothing was onboarded or funded.
+    /// * Rejects with `Chain` if the outcome is unknown, and `Internal` if a call couldn't be
+    ///   built.
     #[wasm_bindgen(js_name = onboardSigner)]
     pub async fn onboard_signer(
         &self,
@@ -1180,7 +1175,7 @@ impl PolymeshClient {
     /// Elsewhere the transaction fails or the claims are ignored. On other chains the trusted
     /// issuer calls `PolymeshSigner.addConfidentialRoleClaims`. If `requiredClaims(Mediator)` is
     /// unset on chain, mediators are checked against `requiredClaims(Auditor)`, so they need the
-    /// `"Auditor"` claim. Alice transactions from one client run one after another. Alice
+    /// `"Auditor"` claim. Alice transactions from one client run one at a time. Alice
     /// transactions from other clients can still take the same nonce.
     ///
     /// # Arguments
@@ -1188,9 +1183,10 @@ impl PolymeshClient {
     /// * `roles` - Any of `"AssetCreator"`, `"Auditor"` and `"Mediator"`.
     ///
     /// # Errors
-    /// * Throws `InvalidInput` if `roles` isn't an array of strings, is empty, or holds an
+    /// * Rejects with `InvalidInput` if `roles` isn't an array of strings, is empty, or holds an
     ///   unknown role, or if the signer has no identity.
-    /// * Throws `Chain` if the transaction fails.
+    /// * Rejects with `TransactionRefused` if the chain refused the transaction, or `Chain` if it
+    ///   failed otherwise.
     ///
     /// # Example
     /// ```javascript
@@ -1239,25 +1235,24 @@ impl FeeAccountCurveTree {
     /// all read at that one block, so they always match, and `rootBlock()` of the result names it.
     /// The chain refreshes the root of every tree that has one about every 10 minutes
     /// (`MinCurveTreeRootUpdateInterval`), even with no activity, so that block stays recent and
-    /// inside a pruning node's state window. A tree with no root yet throws `Chain`
+    /// inside a pruning node's state window. A tree with no root yet rejects with `Chain`
     /// `... The <tree> curve tree has no root yet`. A block number the node has no block for
-    /// throws `Chain` `... No block hash found for block number {n}`.
+    /// rejects with `Chain` `... No block hash found for block number {n}`.
     ///
     /// # Arguments
     /// * `leafIndex` - The index of the target leaf in the fee account tree, a `bigint`
     /// * `blockNumber` - Optional block number at which to query the tree state (the block of the
     ///   tree's last update if omitted or `null`, as above).
-    ///   Otherwise an integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput`
-    ///   naming `blockNumber`.
-    ///
-    /// # Returns
-    /// A `FeeAccountLeafPathAndRoot` containing the curve tree path and root.
+    ///   Otherwise an integer `number` from 0 to 2^32 - 1; anything else rejects with
+    ///   `InvalidInput` naming `blockNumber`.
     ///
     /// # Errors
-    /// * Throws `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is
-    ///   coerced or wrapped: `-1n`, `0` and `"0"` all throw), before any request to the node.
-    /// * Throws an error if the leaf path cannot be retrieved from the blockchain.
-    /// * Throws an error if the specified block number is invalid or too old.
+    /// * Rejects with `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing
+    ///   is coerced or wrapped: `-1n`, `0` and `"0"` all reject), before any request to the node.
+    /// * Rejects with `Chain` if the tree has no root yet, the node has no block `blockNumber` or
+    ///   no longer has its state, the tree has no root at that block, the tree lacks a node or
+    ///   leaf the path needs, or a query fails.
+    /// * Rejects with `DecodeFailed` if a value the node returns doesn't decode.
     ///
     /// # Example
     /// ```javascript
@@ -1308,18 +1303,19 @@ impl FeeAccountCurveTree {
     ///
     /// This is useful for determining which block to use when querying historical tree states.
     ///
-    /// # Returns
-    /// The block number as a `u32`.
+    /// `0` means the tree has no root yet (nothing has been inserted). Don't pass it to
+    /// `getLeafPathAndRoot`: an explicit block number skips the no-root check, and block 0 reads
+    /// the genesis state.
     ///
     /// # Errors
-    /// * Throws an error if the block number cannot be queried from the blockchain.
+    /// * Rejects with `Chain` if the query fails.
     ///
     /// # Example
     /// ```javascript
     /// const client = await PolymeshClient.connect("ws://localhost:9944");
     /// const feeAccountCurveTree = await client.getFeeAccountCurveTree();
     /// const lastBlock = await feeAccountCurveTree.getLastBlockNumber();
-    /// console.log(`Fee account tree last updated at block ${lastBlock}`);
+    /// console.log(`Fee account tree last updated at block ${lastBlock}`); // 0: no root yet
     /// ```
     #[wasm_bindgen(js_name = getLastBlockNumber)]
     pub async fn get_last_block_number(&self) -> Result<u32, JsValue> {
@@ -1358,25 +1354,24 @@ impl AccountCurveTree {
     /// all read at that one block, so they always match, and `rootBlock()` of the result names it.
     /// The chain refreshes the root of every tree that has one about every 10 minutes
     /// (`MinCurveTreeRootUpdateInterval`), even with no activity, so that block stays recent and
-    /// inside a pruning node's state window. A tree with no root yet throws `Chain`
+    /// inside a pruning node's state window. A tree with no root yet rejects with `Chain`
     /// `... The <tree> curve tree has no root yet`. A block number the node has no block for
-    /// throws `Chain` `... No block hash found for block number {n}`.
+    /// rejects with `Chain` `... No block hash found for block number {n}`.
     ///
     /// # Arguments
     /// * `leafIndex` - The index of the target leaf in the account tree, a `bigint` (typically from `accountAssetState.leafIndex()`)
     /// * `blockNumber` - Optional block number at which to query the tree state (the block of the
     ///   tree's last update if omitted or `null`, as above).
-    ///   Otherwise an integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput`
-    ///   naming `blockNumber`.
-    ///
-    /// # Returns
-    /// An `AccountLeafPathAndRoot` containing the curve tree path and root.
+    ///   Otherwise an integer `number` from 0 to 2^32 - 1; anything else rejects with
+    ///   `InvalidInput` naming `blockNumber`.
     ///
     /// # Errors
-    /// * Throws `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is
-    ///   coerced or wrapped: `-1n`, `0` and `"0"` all throw), before any request to the node.
-    /// * Throws an error if the leaf path cannot be retrieved from the blockchain.
-    /// * Throws an error if the specified block number is invalid or too old.
+    /// * Rejects with `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing
+    ///   is coerced or wrapped: `-1n`, `0` and `"0"` all reject), before any request to the node.
+    /// * Rejects with `Chain` if the tree has no root yet, the node has no block `blockNumber` or
+    ///   no longer has its state, the tree has no root at that block, the tree lacks a node or
+    ///   leaf the path needs, or a query fails.
+    /// * Rejects with `DecodeFailed` if a value the node returns doesn't decode.
     ///
     /// # Example
     /// ```javascript
@@ -1429,11 +1424,12 @@ impl AccountCurveTree {
     /// This is useful for determining which block to use when generating proofs.
     /// Proofs must reference a specific block's root to be valid.
     ///
-    /// # Returns
-    /// The block number as a `u32`.
+    /// `0` means the tree has no root yet (nothing has been inserted). Don't pass it to
+    /// `getLeafPathAndRoot`: an explicit block number skips the no-root check, and block 0 reads
+    /// the genesis state.
     ///
     /// # Errors
-    /// * Throws an error if the block number cannot be queried from the blockchain.
+    /// * Rejects with `Chain` if the query fails.
     ///
     /// # Example
     /// ```javascript
@@ -1441,6 +1437,7 @@ impl AccountCurveTree {
     /// const accountCurveTree = await client.getAccountCurveTree();
     /// const lastBlock = await accountCurveTree.getLastBlockNumber();
     /// console.log(`Account tree last updated at block ${lastBlock}`);
+    /// if (lastBlock === 0) throw new Error("the account tree has no root yet");
     ///
     /// // Use this block number for proof generation
     /// const pathAndRoot = await accountCurveTree.getLeafPathAndRoot(leafIndex, lastBlock);
@@ -1481,9 +1478,9 @@ impl AssetCurveTree {
     /// all read at that one block, so they always match, and `rootBlock()` of the result names it.
     /// The chain refreshes the root of every tree that has one about every 10 minutes
     /// (`MinCurveTreeRootUpdateInterval`), even with no activity, so that block stays recent and
-    /// inside a pruning node's state window. A tree with no root yet throws `Chain`
+    /// inside a pruning node's state window. A tree with no root yet rejects with `Chain`
     /// `... The <tree> curve tree has no root yet`. A block number the node has no block for
-    /// throws `Chain` `... No block hash found for block number {n}`.
+    /// rejects with `Chain` `... No block hash found for block number {n}`.
     ///
     /// This is commonly used when building settlement proofs, as the asset path is required
     /// to prove the asset state at a specific block.
@@ -1492,17 +1489,16 @@ impl AssetCurveTree {
     /// * `leafIndex` - The index of the target leaf in the asset tree, a `bigint` (typically from `assetState.leafIndex()`)
     /// * `blockNumber` - Optional block number at which to query the tree state (the block of the
     ///   tree's last update if omitted or `null`, as above).
-    ///   Otherwise an integer `number` from 0 to 2^32 - 1; anything else throws `InvalidInput`
-    ///   naming `blockNumber`.
-    ///
-    /// # Returns
-    /// An `AssetLeafPathAndRoot` containing the curve tree path and root.
+    ///   Otherwise an integer `number` from 0 to 2^32 - 1; anything else rejects with
+    ///   `InvalidInput` naming `blockNumber`.
     ///
     /// # Errors
-    /// * Throws `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is
-    ///   coerced or wrapped: `-1n`, `0` and `"0"` all throw), before any request to the node.
-    /// * Throws an error if the leaf path cannot be retrieved from the blockchain.
-    /// * Throws an error if the specified block number is invalid or too old.
+    /// * Rejects with `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing
+    ///   is coerced or wrapped: `-1n`, `0` and `"0"` all reject), before any request to the node.
+    /// * Rejects with `Chain` if the tree has no root yet, the node has no block `blockNumber` or
+    ///   no longer has its state, the tree has no root at that block, the tree lacks a node or
+    ///   leaf the path needs, or a query fails.
+    /// * Rejects with `DecodeFailed` if a value the node returns doesn't decode.
     ///
     /// # Example
     /// ```javascript
@@ -1555,11 +1551,12 @@ impl AssetCurveTree {
     /// A settlement with legs in several assets needs every asset path at the same block: read
     /// this once and pass it to each `getLeafPathAndRoot`.
     ///
-    /// # Returns
-    /// The block number as a `u32`.
+    /// `0` means the tree has no root yet (nothing has been inserted). Don't pass it to
+    /// `getLeafPathAndRoot`: an explicit block number skips the no-root check, and block 0 reads
+    /// the genesis state.
     ///
     /// # Errors
-    /// * Throws an error if the block number cannot be queried from the blockchain.
+    /// * Rejects with `Chain` if the query fails.
     ///
     /// # Example
     /// ```javascript
@@ -1568,6 +1565,7 @@ impl AssetCurveTree {
     ///
     /// // Read several assets' paths at one block
     /// const blockNumber = await assetCurveTree.getLastBlockNumber();
+    /// if (blockNumber === 0) throw new Error("the tree has no root yet");
     /// const pathA = await assetCurveTree.getLeafPathAndRoot(stateA.leafIndex(), blockNumber);
     /// const pathB = await assetCurveTree.getLeafPathAndRoot(stateB.leafIndex(), blockNumber);
     /// const settlementBuilder = new SettlementBuilder("Transfer", blockNumber, pathA.root());
@@ -1665,6 +1663,28 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> ValidateCurveTreeRoot<L
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A seed that doesn't parse is `InvalidInput` (the caller's input), and the message doesn't
+    /// quote it, though the parser's error does. A development account path and a mnemonic
+    /// parse.
+    #[test]
+    fn a_bad_seed_is_invalid_input() {
+        let Err(e) = signer_from_seed("not a valid seed //") else {
+            panic!("a bad seed must be rejected")
+        };
+        assert_eq!(e.code, ErrorCode::InvalidInput);
+        assert!(
+            e.message.starts_with("Failed to create signer: "),
+            "{}",
+            e.message
+        );
+        assert!(!e.message.contains("not a valid seed"), "{}", e.message);
+        assert!(signer_from_seed("//TestIssuer").is_ok());
+        assert!(signer_from_seed(
+            "bottom drive obey lake curtain smoke basket hold race lonely fit walk"
+        )
+        .is_ok());
+    }
 
     /// A tree with no root (last update at block 0) is `Chain`, never a read of genesis state.
     #[test]

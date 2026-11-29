@@ -163,10 +163,6 @@ export class AccountAssetRegistration {
      * After submitting the registration proof on-chain, record the leaf index from the
      * transaction results with `setLeafIndex()`. A registration has no pending state to commit.
      *
-     * # Returns
-     * An `AccountAssetState` object that can be used to track the account's
-     * confidential balance and generate future proofs.
-     *
      * # Example
      * ```javascript
      * const accountState = registration.accountAssetState();
@@ -181,13 +177,9 @@ export class AccountAssetRegistration {
      */
     accountAssetState(): AccountAssetState;
     /**
-     * Gets the registration proof as a batched proof (containing a single proof).
-     *
-     * This is useful if you want to combine multiple registration proofs into a single
-     * batched transaction later.
-     *
-     * # Returns
-     * A `BatchedAccountAssetRegistrationProof` containing this single proof.
+     * The registration proof as a `BatchedAccountAssetRegistrationProof` holding this one proof:
+     * the argument of the chain's `confidentialAssets.registerAccountAssets` extrinsic, for
+     * submitting with Polkadot.js (`toHex()`).
      *
      * # Example
      * ```javascript
@@ -196,10 +188,7 @@ export class AccountAssetRegistration {
      */
     batchedProof(): BatchedAccountAssetRegistrationProof;
     /**
-     * Gets the registration proof that can be submitted to the blockchain.
-     *
-     * # Returns
-     * An `AccountAssetRegistrationProof` object.
+     * The registration proof, to submit with `PolymeshSigner.registerAccountAsset()`.
      *
      * # Example
      * ```javascript
@@ -235,7 +224,9 @@ export class AccountAssetRegistrationProof {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): AccountAssetRegistrationProof;
@@ -244,15 +235,12 @@ export class AccountAssetRegistrationProof {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): AccountAssetRegistrationProof;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -351,7 +339,9 @@ export class AccountAssetState {
      *   const amount = u.kind === 'AssetMinting' ? u.amount : decryptedLegAmount(u.leg);
      *   state.applyObservedTransition({
      *     kind: u.kind,
-     *     amount, // leave out for ReceiverAffirmation, SenderUpdateCounter, ReceiverRevertAffirmation
+     *     // Leave `amount` out for ReceiverAffirmation, SenderUpdateCounter and
+     *     // ReceiverRevertAffirmation.
+     *     amount,
      *     newCommitment: u.leaf.value,
      *     leafIndex: BigInt(u.leaf.leafIndex),
      *   });
@@ -360,16 +350,7 @@ export class AccountAssetState {
      */
     applyObservedTransition(transition: ObservedTransition): void;
     /**
-     * Gets the asset ID associated with this account state.
-     *
-     * # Returns
-     * The numeric asset ID (as a number).
-     *
-     * # Example
-     * ```javascript
-     * const assetId = accountState.assetId();
-     * console.log('Asset ID:', assetId);
-     * ```
+     * The Asset ID of the asset this state is for.
      */
     assetId(): number;
     /**
@@ -387,13 +368,10 @@ export class AccountAssetState {
      *   - Hex string with or without "0x" prefix (e.g., "0x1234...")
      *   - 32-byte `Uint8Array`
      * * `amount` - The amount to mint. Accepts:
-     *   - JavaScript number (e.g., `1000`)
+     *   - JavaScript number that is a safe integer (e.g., `1000`)
      *   - JavaScript BigInt (e.g., `1000n`)
      *   - Decimal string (e.g., `"1000"`)
      *   - Hex string with 0x prefix (e.g., `"0x3e8"`)
-     *
-     * # Returns
-     * An `AssetMintingProof` that can be submitted to the blockchain.
      *
      * # Errors
      * * Throws `ProofFailed` if the proof generation fails.
@@ -418,16 +396,8 @@ export class AccountAssetState {
      */
     assetMintingProof(keys: AccountKeys, path: AccountLeafPathAndRoot, did: DidLike, amount: BalanceLike): AssetMintingProof;
     /**
-     * Gets the current confidential balance for this account asset.
-     *
-     * # Returns
-     * The balance, as a `bigint`.
-     *
-     * # Example
-     * ```javascript
-     * const balance = accountState.balance();
-     * console.log('Current balance:', balance);
-     * ```
+     * The current state's confidential balance. A pending state's balance counts only once it is
+     * committed.
      */
     balance(): bigint;
     /**
@@ -486,9 +456,6 @@ export class AccountAssetState {
      * sender or receiver affirmation adds one; a claim, a sender counter update, a sender revert
      * or a receiver revert takes one away. Instant affirmations leave it unchanged.
      *
-     * # Returns
-     * The counter, as a `number`.
-     *
      * # Errors
      * * Throws `Internal` if the counter does not fit in 32 bits (only a corrupted state can
      *   have such a counter).
@@ -502,9 +469,10 @@ export class AccountAssetState {
     /**
      * Drops the pending state change, keeping the current state and the leaf index.
      *
-     * Use it when the transaction a proof was built for failed or was never submitted, and after
-     * a proof builder throws: DART sets the pending state before generating the proof, so a
-     * build that fails partway may still leave one.
+     * Use it when the chain refused the transaction a proof was built for (`TransactionRefused`),
+     * when the transaction was never submitted, and after a proof builder throws: DART sets the
+     * pending state before generating the proof, so a build that fails partway may still leave
+     * one. After a `Chain` error the outcome is unknown: keep the pending state and resync.
      *
      * # Returns
      * `true` if a pending state was dropped, `false` if there was none.
@@ -515,11 +483,13 @@ export class AccountAssetState {
      *   const results = await signer.mintAsset(mintingProof);
      *   accountState.commitPendingState(results.leafIndex());
      * } catch (e) {
-     *   // The chain refused the transaction, so nothing changed on chain. If the outcome is
-     *   // unknown instead (a client-side failure after the transaction may have landed), keep
-     *   // the pending state: look up `mintingProof.nullifier()` on chain, and resync with
-     *   // `applyObservedTransition` if it landed, or discard once you know it didn't.
-     *   accountState.discardPendingState();
+     *   // Any code but `Chain` means nothing changed on chain: discard. A `Chain` error is an
+     *   // unknown outcome (the transaction may have landed): keep the pending state, look up
+     *   // `mintingProof.nullifier()` on chain, and resync with `applyObservedTransition` if it
+     *   // landed, or discard once you know it didn't.
+     *   if (e.code !== 'Chain') {
+     *     accountState.discardPendingState();
+     *   }
      *   throw e;
      * }
      * ```
@@ -530,9 +500,6 @@ export class AccountAssetState {
      *
      * # Arguments
      * * `bytes` - A `Uint8Array` from `toBytes()`.
-     *
-     * # Returns
-     * The deserialized `AccountAssetState` object.
      *
      * # Errors
      * * `UnsupportedStateVersion` if the bytes were saved by a pre-v1 build (message "state saved
@@ -558,9 +525,6 @@ export class AccountAssetState {
      * A pending state exists after generating a proof but before committing the
      * transaction results. This is useful to prevent generating multiple proofs
      * before committing the first one.
-     *
-     * # Returns
-     * `true` if there's a pending state change, `false` otherwise.
      *
      * # Example
      * ```javascript
@@ -630,10 +594,6 @@ export class AccountAssetState {
      * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
-     *
-     * # Returns
-     * An `InstantReceiverAffirmationProof` that can be submitted via
-     * `PolymeshSigner.instantReceiverAffirmation()`.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
@@ -747,10 +707,6 @@ export class AccountAssetState {
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
      *
-     * # Returns
-     * An `InstantSenderAffirmationProof` that can be submitted via
-     * `PolymeshSigner.instantSenderAffirmation()`.
-     *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
      *   is invalid. The arguments are checked before the leg is decrypted.
@@ -810,10 +766,7 @@ export class AccountAssetState {
      * The leaf index is the position of the account's current state commitment in the account
      * curve tree, needed to fetch the tree path for the next proof. It is set by
      * `setLeafIndex()` after registration and by `commitPendingState()` after each later
-     * transaction.
-     *
-     * # Returns
-     * The leaf index as a `bigint`, or `undefined` if it has not been set yet.
+     * transaction. It is `undefined` until one of them sets it.
      *
      * # Example
      * ```javascript
@@ -867,9 +820,8 @@ export class AccountAssetState {
      * in a settlement leg.
      *
      * As the receiver in a confidential asset transfer, you must affirm the settlement leg
-     * by proving you can receive the assets. This doesn't immediately credit your balance;
-     * you must call `receiverClaimProof()` after both parties have affirmed to actually
-     * claim the transferred assets.
+     * by proving you can receive the assets. This doesn't credit your balance: once the
+     * settlement has executed, claim the amount with `receiverClaimProof()`.
      *
      * # Arguments
      * * `keys` - The account keys proving ownership of this account.
@@ -883,8 +835,7 @@ export class AccountAssetState {
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
      *
-     * # Returns
-     * A `ReceiverAffirmationProof` that can be submitted via `PolymeshSigner.receiverAffirmation()`.
+     * Submit the proof with `PolymeshSigner.receiverAffirmation()`.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
@@ -918,9 +869,10 @@ export class AccountAssetState {
      * Generates a zero-knowledge proof for the receiver to claim assets from an affirmed
      * settlement leg.
      *
-     * After both the sender and receiver have affirmed a settlement leg, the receiver must
-     * generate and submit a claim proof to actually receive the transferred assets into their
-     * confidential balance. This is the final step in a confidential asset transfer.
+     * Once the settlement has executed (every party of every leg, mediators included, has
+     * affirmed), the receiver submits a claim proof to receive the leg amount into its
+     * confidential balance. The proof also takes away the pending transaction counter that the
+     * receiver's affirmation added (see `counter()`).
      *
      * # Arguments
      * * `keys` - The account keys proving ownership of this account.
@@ -934,8 +886,7 @@ export class AccountAssetState {
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
      *
-     * # Returns
-     * A `ReceiverClaimProof` that can be submitted via `PolymeshSigner.receiverClaim()`.
+     * Submit the proof with `PolymeshSigner.receiverClaim()`.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
@@ -947,7 +898,7 @@ export class AccountAssetState {
      *
      * # Example
      * ```javascript
-     * // After both parties have affirmed, the receiver can claim
+     * // Once the settlement has executed, the receiver can claim
      * const settlementLegs = await client.getSettlementLegs(settlementRef);
      * const encryptedLeg = settlementLegs.getLeg(0);
      * const leafIndex = receiverAccountState.leafIndex();
@@ -988,7 +939,8 @@ export class AccountAssetState {
      *
      * This method checks only that `counter()` is above 0; it can't see the settlement's or the
      * leg's status on chain. A revert the chain refuses still builds a proof and leaves a pending
-     * state: if the transaction fails, call `discardPendingState()`.
+     * state: if the chain refuses it (`TransactionRefused`), call `discardPendingState()`; on
+     * `Chain` (an unknown outcome), keep it and resync.
      *
      * Submit the proof with `PolymeshSigner.receiverRevert()`, or as the
      * `confidentialAssets.receiverRevertAffirmation` extrinsic with Polkadot.js
@@ -1021,10 +973,6 @@ export class AccountAssetState {
      * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
-     *
-     * # Returns
-     * A `ReceiverRevertAffirmationProof` that can be submitted via
-     * `PolymeshSigner.receiverRevert()`.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
@@ -1082,9 +1030,6 @@ export class AccountAssetState {
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
      *
-     * # Returns
-     * A `SenderAffirmationProof` that can be submitted via `PolymeshSigner.senderAffirmation()`.
-     *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
      *   is invalid. The arguments are checked before the leg is decrypted.
@@ -1114,12 +1059,11 @@ export class AccountAssetState {
      */
     senderAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck): SenderAffirmationProof;
     /**
-     * Generates a zero-knowledge proof for the sender to update their transaction counter
-     * without transferring assets.
+     * Generates a zero-knowledge proof for the sender to finish a leg after the settlement has
+     * executed.
      *
-     * This is used to increment the sender's transaction counter for a settlement leg
-     * without actually transferring the locked assets. This can be useful in certain
-     * settlement workflows where the counter needs to be updated separately.
+     * The proof takes away the pending transaction counter that the sender's affirmation added
+     * (see `counter()`). The balance is unchanged: the affirmation already took the leg amount.
      *
      * # Arguments
      * * `keys` - The account keys proving ownership of this account.
@@ -1133,8 +1077,7 @@ export class AccountAssetState {
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
      *
-     * # Returns
-     * A `SenderCounterUpdateProof` that can be submitted to the blockchain.
+     * Submit the proof with `PolymeshSigner.senderCounterUpdate()`.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
@@ -1176,8 +1119,9 @@ export class AccountAssetState {
      *   `InvalidAffirmationStatusTransition`.
      *
      * This method can't see the settlement's or the leg's status on chain. A revert the chain
-     * refuses still builds a proof and leaves a pending state: if the transaction fails, call
-     * `discardPendingState()`.
+     * refuses still builds a proof and leaves a pending state: if the chain refuses it
+     * (`TransactionRefused`), call `discardPendingState()`; on `Chain` (an unknown outcome),
+     * keep it and resync.
      *
      * The chain's refusals (dispatch errors, Polymesh v8.2.1), for the sender:
      * * `SettlementAlreadyExecuted` - the settlement is neither pending nor rejected: it has
@@ -1205,8 +1149,7 @@ export class AccountAssetState {
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
      *
-     * # Returns
-     * A `SenderRevertAffirmationProof` that can be submitted to the blockchain.
+     * Submit the proof with `PolymeshSigner.senderRevert()`.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
@@ -1275,9 +1218,6 @@ export class AccountAssetState {
      * The bytes are versioned: the 4-byte magic `DWAS`, a 1-byte format version (currently 1),
      * then the SCALE-encoded state and leaf index.
      *
-     * # Returns
-     * A `Uint8Array` containing the versioned state.
-     *
      * # Example
      * ```javascript
      * const bytes = accountState.toBytes();
@@ -1334,9 +1274,8 @@ export class AccountAssetState {
      * # Arguments
      * * `count` - How many nullifiers to compute: a number that is an integer from 1 to 256.
      *
-     * # Returns
-     * The nullifiers, each `0x` + the lowercase hex of its 32-byte SCALE encoding, as
-     * `nullifier()` returns it.
+     * Each nullifier is `0x` + the lowercase hex of its 32-byte SCALE encoding, as `nullifier()`
+     * returns it.
      *
      * # Errors
      * * Throws an `InvalidInput` error if `count` isn't a number that is an integer from 1 to
@@ -1383,7 +1322,7 @@ export class AccountKeys {
      * the asset while maintaining confidentiality.
      *
      * # Arguments
-     * * `assetId` - The numeric identifier of the confidential asset.
+     * * `assetId` - The Asset ID, an integer `number` from 0 to 2^32 - 1.
      * * `did` - The identity ID (DID) of the account holder. Accepts:
      *   - Hex string with or without "0x" prefix (e.g., "0x1234...")
      *   - 32-byte `Uint8Array`
@@ -1392,11 +1331,12 @@ export class AccountKeys {
      *   state from the keys, so a host that registers with a counter other than 0 must keep it
      *   to recover the state.
      *
-     * # Returns
-     * An `AccountAssetRegistration` containing both the proof and the initial account state.
+     * The result holds the proof, to submit with `PolymeshSigner.registerAccountAsset()`, and
+     * the account's initial state.
      *
      * # Errors
-     * * Throws `InvalidInput` if the DID isn't 32 bytes as a `Uint8Array` or hex.
+     * * Throws `InvalidInput` if `assetId` isn't an integer `number` from 0 to 2^32 - 1, or the
+     *   DID isn't 32 bytes as a `Uint8Array` or hex.
      * * Throws an `InvalidInput` error if `counter` isn't `undefined` or a number that is an
      *   integer from 0 to 65535. Nothing is coerced.
      * * Throws `ProofFailed` if proof generation fails.
@@ -1424,8 +1364,7 @@ export class AccountKeys {
      *   - Hex string with or without "0x" prefix (e.g., "0x1234...")
      *   - 32-byte `Uint8Array`
      *
-     * # Returns
-     * An `AccountRegistrationProof` that can be submitted to the blockchain.
+     * Submit the proof with `PolymeshSigner.registerAccount()`.
      *
      * # Errors
      * * Throws `InvalidInput` if the DID isn't 32 bytes as a `Uint8Array` or hex.
@@ -1489,9 +1428,6 @@ export class AccountKeys {
      * The encryption key pair is used to decrypt settlement leg information and
      * encrypted transaction data.
      *
-     * # Returns
-     * An `EncryptionKeyPair` object containing the encryption secret key.
-     *
      * # Example
      * ```javascript
      * const encryptionKeys = keys.encryptionKeyPair();
@@ -1504,15 +1440,17 @@ export class AccountKeys {
      * Restores account keys from the private key returned by `toSecretKeyHex()`.
      *
      * # Arguments
-     * * `hex` - The private key hex, with or without a `0x` prefix.
+     * * `secretKeyHex` - The private key hex, with or without a `0x` prefix.
      *
      * # Errors
-     * * Throws an error if the hex is invalid, or isn't exactly one SCALE-encoded `AccountKeys`
-     *   (trailing bytes are rejected).
-     * * Throws an error if the keys aren't consistent: a public key that isn't a valid point, a
-     *   zero secret key, or a public key that doesn't match its secret key.
+     * * Throws `InvalidInput` if `secretKeyHex` isn't a string or isn't hex (`Invalid secret key
+     *   hex`; the message never quotes the input).
+     * * Throws `DecodeFailed` if the bytes aren't one SCALE-encoded `AccountKeys`, or
+     *   `TrailingBytes` if data follows them.
+     * * Throws `DecodeFailed` if a public key isn't a valid point or a secret key is zero, and
+     *   `KeyMismatch` if a public key doesn't match its secret key.
      */
-    static fromSecretKeyHex(hex: string): AccountKeys;
+    static fromSecretKeyHex(secretKeyHex: string): AccountKeys;
     /**
      * Generates a mediator's affirmation, or rejection, of a settlement leg.
      *
@@ -1531,8 +1469,7 @@ export class AccountKeys {
      *   `InstantSettlementProof`, as 32 bytes (hex string or `Uint8Array`, e.g.
      *   `PolymeshSigner.accountIdBytes()`). Omit it for a standalone transaction.
      *
-     * # Returns
-     * A `MediatorAffirmationProof` that can be submitted to the blockchain.
+     * Submit the proof with `PolymeshSigner.mediatorAffirmation()`.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, if one of their fields
@@ -1541,6 +1478,7 @@ export class AccountKeys {
      * * Throws `DecryptFailed` if decryption fails.
      * * Throws `AssetMismatch` or `AmountMismatch` if the asset ID or amount does not match.
      * * Throws `NotMediator` if the account is not a mediator for the leg.
+     * * Throws `ProofFailed` if proof generation fails.
      *
      * # Example
      * ```javascript
@@ -1558,9 +1496,6 @@ export class AccountKeys {
      *
      * Public keys can be safely shared and are used for account registration,
      * receiving settlements, and encryption.
-     *
-     * # Returns
-     * An `AccountPublicKeys` object containing both the account public key and encryption public key.
      *
      * # Example
      * ```javascript
@@ -1599,7 +1534,9 @@ export class AccountLeafPathAndRoot {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): AccountLeafPathAndRoot;
@@ -1608,16 +1545,13 @@ export class AccountLeafPathAndRoot {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): AccountLeafPathAndRoot;
     /**
      * The block of the account tree root this path ends at, read from the path (no request to the
      * node). A proof built from it names the same block as its `rootBlock()`.
-     *
-     * # Returns
-     * The block number, a `number`.
      *
      * # Example
      * ```javascript
@@ -1628,9 +1562,6 @@ export class AccountLeafPathAndRoot {
     rootBlock(): number;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -1663,6 +1594,7 @@ export class AccountLeafPathAndRoot {
  * ```javascript
  * const accountCurveTree = await client.getAccountCurveTree();
  * const blockNumber = await accountCurveTree.getLastBlockNumber();
+ * if (blockNumber === 0) throw new Error("the tree has no root yet");
  * const leafIndex = accountState.leafIndex();
  *
  * // Create the builder
@@ -1701,12 +1633,10 @@ export class AccountLeafPathBuilder {
      * Constructs the complete curve tree path from the target leaf to the root, including the root value.
      * This is used when generating zero-knowledge proofs about account states.
      *
-     * # Returns
-     * An `AccountLeafPathAndRoot` instance containing both the curve tree path and the root.
-     *
      * # Errors
-     * * Throws an error if required leaves, nodes, or root have not been set.
-     * * Throws an error if the path cannot be constructed.
+     * * `InvalidInput` if the root isn't set, or the path can't be built from the leaves and
+     *   nodes set, for example when a node it needs is missing (`Failed to build account leaf
+     *   path and root: ...`).
      *
      * # Example
      * ```javascript
@@ -1739,10 +1669,8 @@ export class AccountLeafPathBuilder {
     /**
      * Returns the `L` parameter of the account tree.
      *
-     * This represents the branching factor (arity) of the tree - how many children each node has.
-     *
-     * # Returns
-     * The tree arity as a number: 64 for the account tree in DART v1.
+     * The tree's arity, how many children each inner node has: 64 for the account tree in DART
+     * v1.
      *
      * # Example
      * ```javascript
@@ -1752,12 +1680,8 @@ export class AccountLeafPathBuilder {
      */
     l(): number;
     /**
-     * Gets the list of leaf indices that need to be queried from the blockchain.
-     *
-     * Returns all sibling leaf indices along the path to the target leaf.
-     *
-     * # Returns
-     * An array of leaf indices (as numbers).
+     * The indices of the leaves the path needs: the target leaf and its siblings. These are the
+     * indices from `minLeafIndex()` up to, not including, `maxLeafIndex()`.
      *
      * # Example
      * ```javascript
@@ -1773,10 +1697,8 @@ export class AccountLeafPathBuilder {
     /**
      * Returns the `M` parameter of the account tree.
      *
-     * This represents the maximum number of children stored in each compressed inner node.
-     *
-     * # Returns
-     * The compression parameter as a number: 1 in DART v1.
+     * The compression parameter, the number of children each compressed inner node stores: 1 in
+     * DART v1.
      *
      * # Example
      * ```javascript
@@ -1786,12 +1708,8 @@ export class AccountLeafPathBuilder {
      */
     m(): number;
     /**
-     * Gets the maximum leaf index that needs to be queried.
-     *
-     * Combined with `minLeafIndex()`, this defines a range of leaves to query.
-     *
-     * # Returns
-     * The maximum leaf index as a number (exclusive - use `i < maxLeaf` in loops).
+     * One past the last leaf index the path needs (exclusive): read the leaves `i` with
+     * `minLeafIndex() <= i < maxLeafIndex()`.
      *
      * # Example
      * ```javascript
@@ -1806,12 +1724,8 @@ export class AccountLeafPathBuilder {
      */
     maxLeafIndex(): bigint;
     /**
-     * Gets the minimum leaf index that needs to be queried.
-     *
-     * Combined with `maxLeafIndex()`, this defines a range of leaves to query.
-     *
-     * # Returns
-     * The minimum leaf index as a number.
+     * The first leaf index the path needs (inclusive). With `maxLeafIndex()`, which is
+     * exclusive, it gives the range of leaves to read.
      *
      * # Example
      * ```javascript
@@ -1830,36 +1744,29 @@ export class AccountLeafPathBuilder {
      *
      * # Arguments
      * * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from account state)
-     * * `height` - The height of the tree at `block_number`: read it with
+     * * `height` - The height of the tree at `blockNumber`: read it with
      *   `PolymeshClient.getAccountTreeHeight(blockNumber)`. The chain grows the tree as it fills (a Polymesh
      *   v8.2.1 chain starts at 1), so don't hard-code it.
      * * `blockNumber` - The block number at which to build the path
      *
-     * # Returns
-     * A new `AccountLeafPathBuilder` instance ready to collect tree data.
-     *
      * # Errors
-     * * `InvalidInput` if `leaf_index` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
-     *   or wrapped: `-1n`, `0` and `"0"` all throw), or if `height` or `block_number` isn't an
-     *   integer `number` in range.
+     * * `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+     *   or wrapped: `-1n`, `0` and `"0"` all throw), if `height` isn't an integer `number` from
+     *   0 to 255, or if `blockNumber` isn't an integer `number` from 0 to 2^32 - 1.
      *
      * # Example
      * ```javascript
      * const accountCurveTree = await client.getAccountCurveTree();
      * const blockNumber = await accountCurveTree.getLastBlockNumber();
+     * if (blockNumber === 0) throw new Error("the tree has no root yet");
      * const leafIndex = accountState.leafIndex();
      * const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
      * ```
      */
     constructor(leafIndex: bigint, height: number, blockNumber: number);
     /**
-     * Gets the list of inner node locations that need to be queried from the blockchain.
-     *
-     * Returns an array of SCALE-encoded node locations. These should be used to query
-     * the on-chain storage for inner nodes.
-     *
-     * # Returns
-     * An array of `Uint8Array` values, each representing a SCALE-encoded node location.
+     * The SCALE-encoded locations of the inner nodes the path needs, to read from the chain and
+     * pass to `setNodeAtIndex` by their index in this array.
      *
      * # Example
      * ```javascript
@@ -1881,7 +1788,7 @@ export class AccountLeafPathBuilder {
      *   prefix), or `null`/`undefined` to remove it
      *
      * # Errors
-     * * `InvalidInput` if `leaf_index` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+     * * `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
      *   or wrapped: `-1n`, `0` and `"0"` all throw).
      * * `InvalidInput` if the leaf is not a `Uint8Array`, a hex string, `null` or `undefined`
      *   (a number or an array is not coerced).
@@ -1901,12 +1808,13 @@ export class AccountLeafPathBuilder {
      * The location index corresponds to the position in the array returned by `nodeLocations()`.
      *
      * # Arguments
-     * * `locationIndex` - The index in the node locations array
+     * * `locationIndex` - The index in the `nodeLocations()` array, an integer `number`
      * * `node` - The SCALE-encoded inner node, as a `Uint8Array` or a hex string (`0x`, `0X` or no
      *   prefix), or `null`/`undefined` to remove it
      *
      * # Errors
-     * * Throws an error if the location index is out of bounds.
+     * * `InvalidInput` if `locationIndex` isn't an integer `number` from 0 to 2^32 - 1, or is
+     *   not less than the length of `nodeLocations()`.
      * * `InvalidInput` if the node is not a `Uint8Array`, a hex string, `null` or `undefined`
      *   (a number or an array is not coerced).
      * * `DecodeFailed` if the node data cannot be decoded, or `TrailingBytes` if data follows it.
@@ -1968,7 +1876,9 @@ export class AccountPublicKey {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): AccountPublicKey;
@@ -1977,7 +1887,7 @@ export class AccountPublicKey {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): AccountPublicKey;
@@ -1991,15 +1901,12 @@ export class AccountPublicKey {
      *   - A 32-byte `Uint8Array` or `ArrayBuffer`
      *   - A Polkadot.js `Codec` object whose `.toU8a()` returns a 32-byte `Uint8Array`
      *
-     * # Returns
-     * A new `AccountPublicKey` object.
-     *
      * # Errors
      * * `InvalidInput` if the input is none of these forms: a number, an array, an
      *   `EncryptionPublicKey` or `AccountPublicKeys`, an object whose getter or `toU8a()`
      *   throws, or a string that isn't hex.
-     * * `DecodeFailed` if the bytes are not one key or not a point on the curve, and
-     *   `TrailingBytes` if data follows the key.
+     * * `DecodeFailed` if the bytes are not one key, not a point on the curve, or the identity,
+     *   and `TrailingBytes` if data follows the key.
      *
      * # Example
      * ```javascript
@@ -2018,9 +1925,6 @@ export class AccountPublicKey {
     constructor(value: AccountPublicKeyLike);
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -2055,10 +1959,7 @@ export class AccountPublicKeys {
     free(): void;
     [Symbol.dispose](): void;
     /**
-     * Extracts the account public key component.
-     *
-     * # Returns
-     * The `AccountPublicKey` used for account identification in the curve tree.
+     * The account public key, which identifies the account and signs its affirmations.
      *
      * # Example
      * ```javascript
@@ -2067,10 +1968,7 @@ export class AccountPublicKeys {
      */
     accountPublicKey(): AccountPublicKey;
     /**
-     * Extracts the encryption public key component.
-     *
-     * # Returns
-     * The `EncryptionPublicKey` used for encrypting data to this account.
+     * The encryption public key, which settlement legs are encrypted to for this account.
      *
      * # Example
      * ```javascript
@@ -2082,7 +1980,9 @@ export class AccountPublicKeys {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): AccountPublicKeys;
@@ -2091,7 +1991,7 @@ export class AccountPublicKeys {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): AccountPublicKeys;
@@ -2107,14 +2007,11 @@ export class AccountPublicKeys {
      *   - An object `{ accountPublicKey, encryptionPublicKey }`, each field in any form the
      *     `AccountPublicKey` and `EncryptionPublicKey` constructors accept (the `toJs()` form)
      *
-     * # Returns
-     * A new `AccountPublicKeys` object.
-     *
      * # Errors
      * * `InvalidInput` if the input is none of these forms (a number, an array, another key
      *   class, an object whose getter or `toU8a()` throws), or a hex string isn't hex.
-     * * `DecodeFailed` if the bytes don't decode as the two keys or a key is not a point on the
-     *   curve, and `TrailingBytes` if data follows them.
+     * * `DecodeFailed` if the bytes don't decode as the two keys, or a key is not a point on the
+     *   curve or is the identity, and `TrailingBytes` if data follows them.
      *
      * # Example
      * ```javascript
@@ -2134,9 +2031,6 @@ export class AccountPublicKeys {
     constructor(keys: AccountPublicKeysLike);
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -2144,17 +2038,19 @@ export class AccountPublicKeys {
      */
     toHex(): string;
     /**
-     * Exports the public keys as a JsValue for interoperability.
+     * The public keys as a plain object of `0x` hex strings, the object form the constructor
+     * takes.
+     *
+     * # Errors
+     * * `Internal` if serialization fails, which indicates a bug.
      */
     toJs(): { accountPublicKey: string; encryptionPublicKey: string };
     /**
-     * Exports the public keys as a JSON string for debugging purposes.
-     *
-     * # Returns
-     * A JSON string representation of the public keys.
+     * The public keys as a JSON string, `{"encryptionPublicKey":"0x…","accountPublicKey":"0x…"}`,
+     * for debugging.
      *
      * # Errors
-     * * Throws an error if serialization to JSON fails.
+     * * `Internal` if serialization fails, which indicates a bug.
      *
      * # Example
      * ```javascript
@@ -2173,8 +2069,8 @@ export class AccountPublicKeys {
  * # Example
  * ```javascript
  * const proof = accountKeys.accountRegistrationProof(myDid);
- * const result = await signer.registerAccount(proof);
- * console.log('Account registered with leaf index:', result.leafIndex());
+ * const blockHash = await signer.registerAccount(proof);
+ * console.log('Account registered in block:', blockHash);
  * ```
  */
 export class AccountRegistrationProof {
@@ -2185,7 +2081,9 @@ export class AccountRegistrationProof {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): AccountRegistrationProof;
@@ -2194,15 +2092,12 @@ export class AccountRegistrationProof {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): AccountRegistrationProof;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -2225,7 +2120,9 @@ export class AssetLeafPath {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): AssetLeafPath;
@@ -2234,15 +2131,12 @@ export class AssetLeafPath {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): AssetLeafPath;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -2266,7 +2160,9 @@ export class AssetLeafPathAndRoot {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): AssetLeafPathAndRoot;
@@ -2275,7 +2171,7 @@ export class AssetLeafPathAndRoot {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): AssetLeafPathAndRoot;
@@ -2283,9 +2179,6 @@ export class AssetLeafPathAndRoot {
      * The asset's curve tree path, without the root: what `SettlementBuilder.addAssetPath`
      * takes. With `root()` and `rootBlock()` it builds a settlement from one
      * `getLeafPathAndRoot` read, so the path, the root and the block all come from one block.
-     *
-     * # Returns
-     * An `AssetLeafPath`.
      *
      * # Example
      * ```javascript
@@ -2296,15 +2189,11 @@ export class AssetLeafPathAndRoot {
      */
     path(): AssetLeafPath;
     /**
-     * Extracts the asset tree root from the path and root.
-     *
-     * The root represents the commitment to all asset states in the tree at a specific block.
-     *
-     * # Returns
-     * An `AssetTreeRoot` instance.
+     * The asset tree root this path ends at: the commitment to every asset state in the tree at
+     * `rootBlock()`. A `SettlementBuilder` takes it.
      *
      * # Errors
-     * * Throws an error if the root cannot be extracted from the path.
+     * * `DecodeFailed` if the path's root doesn't decode (`Failed to get asset tree root: ...`).
      *
      * # Example
      * ```javascript
@@ -2319,9 +2208,6 @@ export class AssetLeafPathAndRoot {
      * node). It is the block a `SettlementBuilder` built with this path's `root()` takes, and the
      * block the settlement proof names (`SettlementProof.rootBlock()`).
      *
-     * # Returns
-     * The block number, a `number`.
-     *
      * # Example
      * ```javascript
      * const pathAndRoot = await assetCurveTree.getLeafPathAndRoot(leafIndex);
@@ -2331,9 +2217,6 @@ export class AssetLeafPathAndRoot {
     rootBlock(): number;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -2363,6 +2246,7 @@ export class AssetLeafPathAndRoot {
  * ```javascript
  * const assetCurveTree = await client.getAssetCurveTree();
  * const blockNumber = await assetCurveTree.getLastBlockNumber();
+ * if (blockNumber === 0) throw new Error("the tree has no root yet");
  * const leafIndex = assetState.leafIndex();
  *
  * // Create the builder
@@ -2401,12 +2285,9 @@ export class AssetLeafPathBuilder {
      * Constructs the curve tree path from the target leaf to the root using the leaves and nodes
      * that have been set. The root itself is not included in the result.
      *
-     * # Returns
-     * An `AssetLeafPath` instance containing the curve tree path.
-     *
      * # Errors
-     * * Throws an error if required leaves or nodes have not been set.
-     * * Throws an error if the path cannot be constructed.
+     * * `InvalidInput` if the path can't be built from the leaves and nodes set, for example
+     *   when a node it needs is missing (`Failed to build asset leaf path: ...`).
      *
      * # Example
      * ```javascript
@@ -2422,12 +2303,10 @@ export class AssetLeafPathBuilder {
      * Constructs the complete curve tree path from the target leaf to the root, including the root value.
      * This is the most common method used as proofs typically require both the path and the root.
      *
-     * # Returns
-     * An `AssetLeafPathAndRoot` instance containing both the curve tree path and the root.
-     *
      * # Errors
-     * * Throws an error if required leaves, nodes, or root have not been set.
-     * * Throws an error if the path cannot be constructed.
+     * * `InvalidInput` if the root isn't set, or the path can't be built from the leaves and
+     *   nodes set, for example when a node it needs is missing (`Failed to build asset leaf path
+     *   and root: ...`).
      *
      * # Example
      * ```javascript
@@ -2460,10 +2339,7 @@ export class AssetLeafPathBuilder {
     /**
      * Returns the `L` parameter of the asset tree.
      *
-     * This represents the branching factor (arity) of the tree - how many children each node has.
-     *
-     * # Returns
-     * The tree arity as a number: 64 for the asset tree in DART v1.
+     * The tree's arity, how many children each inner node has: 64 for the asset tree in DART v1.
      *
      * # Example
      * ```javascript
@@ -2473,12 +2349,8 @@ export class AssetLeafPathBuilder {
      */
     l(): number;
     /**
-     * Gets the list of leaf indices that need to be queried from the blockchain.
-     *
-     * Returns all sibling leaf indices along the path to the target leaf.
-     *
-     * # Returns
-     * An array of leaf indices (as numbers).
+     * The indices of the leaves the path needs: the target leaf and its siblings. These are the
+     * indices from `minLeafIndex()` up to, not including, `maxLeafIndex()`.
      *
      * # Example
      * ```javascript
@@ -2494,10 +2366,8 @@ export class AssetLeafPathBuilder {
     /**
      * Returns the `M` parameter of the asset tree.
      *
-     * This represents the maximum number of children stored in each compressed inner node.
-     *
-     * # Returns
-     * The compression parameter as a number: 1 in DART v1.
+     * The compression parameter, the number of children each compressed inner node stores: 1 in
+     * DART v1.
      *
      * # Example
      * ```javascript
@@ -2507,12 +2377,8 @@ export class AssetLeafPathBuilder {
      */
     m(): number;
     /**
-     * Gets the maximum leaf index that needs to be queried.
-     *
-     * Combined with `minLeafIndex()`, this defines a range of leaves to query.
-     *
-     * # Returns
-     * The maximum leaf index as a number (exclusive - use `i < maxLeaf` in loops).
+     * One past the last leaf index the path needs (exclusive): read the leaves `i` with
+     * `minLeafIndex() <= i < maxLeafIndex()`.
      *
      * # Example
      * ```javascript
@@ -2527,12 +2393,8 @@ export class AssetLeafPathBuilder {
      */
     maxLeafIndex(): bigint;
     /**
-     * Gets the minimum leaf index that needs to be queried.
-     *
-     * Combined with `maxLeafIndex()`, this defines a range of leaves to query.
-     *
-     * # Returns
-     * The minimum leaf index as a number.
+     * The first leaf index the path needs (inclusive). With `maxLeafIndex()`, which is
+     * exclusive, it gives the range of leaves to read.
      *
      * # Example
      * ```javascript
@@ -2551,36 +2413,29 @@ export class AssetLeafPathBuilder {
      *
      * # Arguments
      * * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from `assetState.leafIndex()`)
-     * * `height` - The height of the tree at `block_number`: read it with
+     * * `height` - The height of the tree at `blockNumber`: read it with
      *   `PolymeshClient.getAssetTreeHeight(blockNumber)`. The chain grows the tree as it fills (a Polymesh
      *   v8.2.1 chain starts at 1), so don't hard-code it.
      * * `blockNumber` - The block number at which to build the path
      *
-     * # Returns
-     * A new `AssetLeafPathBuilder` instance ready to collect tree data.
-     *
      * # Errors
-     * * `InvalidInput` if `leaf_index` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
-     *   or wrapped: `-1n`, `0` and `"0"` all throw), or if `height` or `block_number` isn't an
-     *   integer `number` in range.
+     * * `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+     *   or wrapped: `-1n`, `0` and `"0"` all throw), if `height` isn't an integer `number` from
+     *   0 to 255, or if `blockNumber` isn't an integer `number` from 0 to 2^32 - 1.
      *
      * # Example
      * ```javascript
      * const assetCurveTree = await client.getAssetCurveTree();
      * const blockNumber = await assetCurveTree.getLastBlockNumber();
+     * if (blockNumber === 0) throw new Error("the tree has no root yet");
      * const leafIndex = assetState.leafIndex();
      * const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
      * ```
      */
     constructor(leafIndex: bigint, height: number, blockNumber: number);
     /**
-     * Gets the list of inner node locations that need to be queried from the blockchain.
-     *
-     * Returns an array of SCALE-encoded node locations. These should be used to query
-     * the on-chain storage for inner nodes.
-     *
-     * # Returns
-     * An array of `Uint8Array` values, each representing a SCALE-encoded node location.
+     * The SCALE-encoded locations of the inner nodes the path needs, to read from the chain and
+     * pass to `setNodeAtIndex` by their index in this array.
      *
      * # Example
      * ```javascript
@@ -2602,7 +2457,7 @@ export class AssetLeafPathBuilder {
      *   prefix), or `null`/`undefined` to remove it
      *
      * # Errors
-     * * `InvalidInput` if `leaf_index` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+     * * `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
      *   or wrapped: `-1n`, `0` and `"0"` all throw).
      * * `InvalidInput` if the leaf is not a `Uint8Array`, a hex string, `null` or `undefined`
      *   (a number or an array is not coerced).
@@ -2622,12 +2477,13 @@ export class AssetLeafPathBuilder {
      * The location index corresponds to the position in the array returned by `nodeLocations()`.
      *
      * # Arguments
-     * * `locationIndex` - The index in the node locations array
+     * * `locationIndex` - The index in the `nodeLocations()` array, an integer `number`
      * * `node` - The SCALE-encoded inner node, as a `Uint8Array` or a hex string (`0x`, `0X` or no
      *   prefix), or `null`/`undefined` to remove it
      *
      * # Errors
-     * * Throws an error if the location index is out of bounds.
+     * * `InvalidInput` if `locationIndex` isn't an integer `number` from 0 to 2^32 - 1, or is
+     *   not less than the length of `nodeLocations()`.
      * * `InvalidInput` if the node is not a `Uint8Array`, a hex string, `null` or `undefined`
      *   (a number or an array is not coerced).
      * * `DecodeFailed` if the node data cannot be decoded, or `TrailingBytes` if data follows it.
@@ -2675,7 +2531,7 @@ export class AssetLeafPathBuilder {
  *
  * # Example
  * ```javascript
- * const mintingProof = accountState.assetMintingProof(keys, path, 1000000n);
+ * const mintingProof = accountState.assetMintingProof(keys, path, did, 1000000n);
  * const results = await issuer.mintAsset(mintingProof);
  * accountState.commitPendingState(results.leafIndex());
  * ```
@@ -2688,7 +2544,9 @@ export class AssetMintingProof {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): AssetMintingProof;
@@ -2697,7 +2555,7 @@ export class AssetMintingProof {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): AssetMintingProof;
@@ -2722,9 +2580,6 @@ export class AssetMintingProof {
     rootBlock(): number;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -2753,10 +2608,9 @@ export class AssetMintingProof {
 /**
  * Represents the confidential asset state stored in the asset curve tree.
  *
- * This type contains the asset's unique identifier and the encryption public keys
- * of all mediators and auditors associated with the asset. This information is needed
- * to encrypt settlement legs so that mediators and auditors can decrypt and verify
- * confidential transactions.
+ * This type contains the Asset ID, the encryption public keys of the asset's auditors and
+ * mediators, the mediators' account public keys, and whether the asset is frozen. Settlement legs
+ * are encrypted to these keys, so that the mediators and auditors can decrypt them.
  *
  * # Examples
  * ```javascript
@@ -2778,16 +2632,7 @@ export class AssetState {
     free(): void;
     [Symbol.dispose](): void;
     /**
-     * Gets the unique asset identifier.
-     *
-     * # Returns
-     * The asset ID as a number.
-     *
-     * # Example
-     * ```javascript
-     * const assetId = assetState.assetId();
-     * console.log('Asset ID:', assetId);
-     * ```
+     * The Asset ID.
      */
     assetId(): number;
     /**
@@ -2806,7 +2651,9 @@ export class AssetState {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): AssetState;
@@ -2815,7 +2662,7 @@ export class AssetState {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): AssetState;
@@ -2834,11 +2681,8 @@ export class AssetState {
     /**
      * Gets the leaf index of this asset in the asset curve tree.
      *
-     * The leaf index is used to retrieve the asset's curve tree path for settlement proofs.
-     * Currently this is the same as the asset ID, but may change in future versions.
-     *
-     * # Returns
-     * The leaf index as a `bigint` (u64).
+     * It is the Asset ID, as a `bigint`: the chain inserts each asset at the leaf of its ID. Pass
+     * it to `AssetCurveTree.getLeafPathAndRoot` for a settlement's asset path.
      *
      * # Example
      * ```javascript
@@ -2849,10 +2693,7 @@ export class AssetState {
      */
     leafIndex(): bigint;
     /**
-     * Gets the number of mediators associated with this asset.
-     *
-     * # Returns
-     * The count of mediators as a number.
+     * The number of the asset's mediators (their account public keys).
      *
      * # Example
      * ```javascript
@@ -2865,7 +2706,7 @@ export class AssetState {
      * `confidentialAssets.assetFrozen(assetId)` values.
      *
      * # Arguments
-     * * `assetId` - The unique identifier for this confidential asset (as a number).
+     * * `assetId` - The Asset ID, an integer `number` from 0 to 2^32 - 1.
      * * `assetKeys` - An `AssetKeysLike`: the SCALE-encoded `AssetKeys` as a hex string, a
      *   `Uint8Array`, an `ArrayBuffer` or a Polkadot.js `Codec` (the chain's `Keys` value, such
      *   as `keys.unwrap()`), or an object `{ encKeys, mediators }` (or `enc_keys`, the chain's
@@ -2876,10 +2717,8 @@ export class AssetState {
      *   `false`. Pass a boolean, such as the chain's `assetFrozen(assetId).isSome`, not the
      *   Codec itself.
      *
-     * # Returns
-     * A new `AssetState` object.
-     *
      * # Errors
+     * * `InvalidInput` if `assetId` isn't an integer `number` from 0 to 2^32 - 1.
      * * `DecodeFailed` if the bytes don't decode, or any key isn't a point on the curve or is the
      *   identity, and `TrailingBytes` if the bytes have data after the keys.
      * * In the object form, a key that doesn't parse throws what it throws on its own (same
@@ -2905,9 +2744,6 @@ export class AssetState {
     constructor(assetId: number, assetKeys: AssetKeysLike, frozen?: boolean | null);
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -2915,13 +2751,10 @@ export class AssetState {
      */
     toHex(): string;
     /**
-     * Exports the asset state as a JSON string for debugging purposes.
-     *
-     * # Returns
-     * A JSON string representation of the asset state.
+     * The asset state as a JSON string, for debugging.
      *
      * # Errors
-     * * Throws an error if serialization to JSON fails.
+     * * `Internal` if serialization fails, which indicates a bug.
      *
      * # Example
      * ```javascript
@@ -2945,7 +2778,9 @@ export class AssetTreeRoot {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): AssetTreeRoot;
@@ -2954,15 +2789,12 @@ export class AssetTreeRoot {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): AssetTreeRoot;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -2972,16 +2804,19 @@ export class AssetTreeRoot {
 }
 
 /**
- * A batched collection of account asset registration proofs for multiple accounts.
+ * Account asset registration proofs in the form the chain's
+ * `confidentialAssets.registerAccountAssets` extrinsic takes.
  *
- * This allows registering multiple accounts for an asset in a single transaction,
- * which is more efficient than registering each account individually.
+ * `AccountAssetRegistration.batchedProof()` gives one holding a single proof, to submit with
+ * Polkadot.js; `PolymeshSigner.registerAccountAsset()` makes this wrapping itself. This API has
+ * no way to combine several registrations into one.
  *
  * # Example
  * ```javascript
- * // Typically created from individual registration proofs
  * const batchedProof = registration.batchedProof();
- * const bytes = batchedProof.toBytes();
+ * await api.tx.confidentialAssets
+ *   .registerAccountAssets(batchedProof.toHex())
+ *   .signAndSend(account);
  * ```
  */
 export class BatchedAccountAssetRegistrationProof {
@@ -2992,7 +2827,9 @@ export class BatchedAccountAssetRegistrationProof {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): BatchedAccountAssetRegistrationProof;
@@ -3001,15 +2838,12 @@ export class BatchedAccountAssetRegistrationProof {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): BatchedAccountAssetRegistrationProof;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -3107,7 +2941,9 @@ export class EncryptionPublicKey {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): EncryptionPublicKey;
@@ -3116,7 +2952,7 @@ export class EncryptionPublicKey {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): EncryptionPublicKey;
@@ -3130,15 +2966,12 @@ export class EncryptionPublicKey {
      *   - A 32-byte `Uint8Array` or `ArrayBuffer`
      *   - A Polkadot.js `Codec` object whose `.toU8a()` returns a 32-byte `Uint8Array`
      *
-     * # Returns
-     * A new `EncryptionPublicKey` object.
-     *
      * # Errors
      * * `InvalidInput` if the input is none of these forms: a number, an array, an
      *   `AccountPublicKey` or `AccountPublicKeys`, an object whose getter or `toU8a()` throws,
      *   or a string that isn't hex.
-     * * `DecodeFailed` if the bytes are not one key or not a point on the curve, and
-     *   `TrailingBytes` if data follows the key.
+     * * `DecodeFailed` if the bytes are not one key, not a point on the curve, or the identity,
+     *   and `TrailingBytes` if data follows the key.
      *
      * # Example
      * ```javascript
@@ -3157,9 +2990,6 @@ export class EncryptionPublicKey {
     constructor(value: EncryptionPublicKeyLike);
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -3182,7 +3012,9 @@ export class FeeAccountLeafPathAndRoot {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): FeeAccountLeafPathAndRoot;
@@ -3191,16 +3023,13 @@ export class FeeAccountLeafPathAndRoot {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): FeeAccountLeafPathAndRoot;
     /**
      * The block of the fee account tree root this path ends at, read from the path (no request to the
      * node). A proof built from it is against this block's root.
-     *
-     * # Returns
-     * The block number, a `number`.
      *
      * # Example
      * ```javascript
@@ -3211,9 +3040,6 @@ export class FeeAccountLeafPathAndRoot {
     rootBlock(): number;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -3226,8 +3052,8 @@ export class FeeAccountLeafPathAndRoot {
  * Zero-knowledge proof that the receiver affirms a settlement leg and receives its amount at
  * once.
  *
- * Built by `AccountAssetState.instantReceiverAffirmationProof()`. The receiver's balance goes up by
- * the leg amount and its pending transaction counter is unchanged: no `receiverClaimProof()`
+ * Built by `AccountAssetState.instantReceiverAffirmationProof()`. The receiver's balance goes up
+ * by the leg amount and its pending transaction counter is unchanged: no `receiverClaimProof()`
  * follows.
  *
  * The chain accepts it only as the settlement's **last pending affirmation**: every other party
@@ -3268,7 +3094,9 @@ export class InstantReceiverAffirmationProof {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): InstantReceiverAffirmationProof;
@@ -3277,7 +3105,7 @@ export class InstantReceiverAffirmationProof {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): InstantReceiverAffirmationProof;
@@ -3304,9 +3132,6 @@ export class InstantReceiverAffirmationProof {
     rootBlock(): number;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -3335,9 +3160,9 @@ export class InstantReceiverAffirmationProof {
 /**
  * Zero-knowledge proof that the sender affirms a settlement leg and sends its amount at once.
  *
- * Built by `AccountAssetState.instantSenderAffirmationProof()`. The sender's balance goes down by the
- * leg amount and its pending transaction counter is unchanged: no `senderCounterUpdateProof()`
- * follows.
+ * Built by `AccountAssetState.instantSenderAffirmationProof()`. The sender's balance goes down by
+ * the leg amount and its pending transaction counter is unchanged: no
+ * `senderCounterUpdateProof()` follows.
  *
  * The chain accepts it only as the settlement's **last pending affirmation**: every other party
  * of every leg, mediators included, must have affirmed already, or it fails with
@@ -3377,7 +3202,9 @@ export class InstantSenderAffirmationProof {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): InstantSenderAffirmationProof;
@@ -3386,7 +3213,7 @@ export class InstantSenderAffirmationProof {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): InstantSenderAffirmationProof;
@@ -3413,9 +3240,6 @@ export class InstantSenderAffirmationProof {
     rootBlock(): number;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -3453,7 +3277,9 @@ export class InstantSettlementProof {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): InstantSettlementProof;
@@ -3462,7 +3288,7 @@ export class InstantSettlementProof {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): InstantSettlementProof;
@@ -3476,9 +3302,6 @@ export class InstantSettlementProof {
     settlementRef(): any;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -3594,13 +3417,10 @@ export class LegBuilder {
      * * `receiver` - The receiver's account public keys (`AccountPublicKeys`).
      * * `asset` - The asset state containing mediator and auditor encryption keys (`AssetState`).
      * * `amount` - The amount to transfer. Accepts:
-     *   - JavaScript number (e.g., `1000`)
+     *   - JavaScript number that is a safe integer (e.g., `1000`)
      *   - JavaScript BigInt (e.g., `1000n`)
      *   - Decimal string (e.g., `"1000"`)
      *   - Hex string with 0x prefix (e.g., `"0x3e8"`)
-     *
-     * # Returns
-     * A new `LegBuilder` instance.
      *
      * # Errors
      * * Throws `InvalidInput` if the amount isn't a valid `BalanceLike`.
@@ -3678,8 +3498,7 @@ export class MasterSeed {
      * # Arguments
      * * `account` - The account index, an integer from 0 to 2^31 - 1.
      *
-     * # Returns
-     * The account's `AccountKeys`. The same seed and account always give the same keys.
+     * The same seed and account always give the same keys.
      *
      * # Errors
      * * Throws an `InvalidInput` error if `account` isn't a number that is an integer from 0 to
@@ -3700,29 +3519,32 @@ export class MasterSeed {
      * * `seed` - At least 32 bytes.
      *
      * # Errors
-     * * Throws an error if the seed is shorter than 32 bytes.
+     * * Throws `InvalidInput` if `seed` isn't a `Uint8Array`, or is shorter than 32 bytes
+     *   (`Invalid master seed: ...`).
      */
     static fromBytes(seed: Uint8Array): MasterSeed;
     /**
      * Creates a MasterSeed from a BIP-39 mnemonic (English wordlist).
      *
-     * The phrase and passphrase are NFKD-normalised and the phrase's whitespace is ignored, per
+     * The mnemonic and passphrase are NFKD-normalised and the mnemonic's whitespace is ignored, per
      * BIP-39. The 64-byte BIP-39 seed (PBKDF2-HMAC-SHA512, 2048 rounds) is the master seed.
      *
      * # Arguments
-     * * `phrase` - A 12, 15, 18, 21 or 24-word mnemonic.
+     * * `mnemonic` - A 12, 15, 18, 21 or 24-word mnemonic.
      * * `passphrase` - The optional BIP-39 passphrase. Defaults to the empty string.
      *
      * # Errors
-     * * Throws an error if a word isn't in the English wordlist, the word count is wrong, or
-     *   the checksum doesn't match.
+     * * Throws `InvalidInput` if `mnemonic` or `passphrase` isn't a string (`passphrase` may also
+     *   be `null` or `undefined`), or `mnemonic` isn't a valid mnemonic: a word isn't in the
+     *   English wordlist, the word count is wrong, or the checksum doesn't match
+     *   (`Invalid mnemonic: ...`).
      *
      * # Example
      * ```javascript
      * const masterSeed = MasterSeed.fromMnemonic(mnemonic, "optional passphrase");
      * ```
      */
-    static fromMnemonic(phrase: string, passphrase?: string | null): MasterSeed;
+    static fromMnemonic(mnemonic: string, passphrase?: string | null): MasterSeed;
     /**
      * The derivation path template, `m/44'/595'/{account}'/0/0`.
      */
@@ -3730,22 +3552,24 @@ export class MasterSeed {
 }
 
 /**
- * Zero-knowledge proof for mediator affirmation of a settlement.
+ * Zero-knowledge proof that a mediator of a settlement leg accepts or rejects it.
  *
- * Mediators (also called auditors) are special parties that can observe and validate
- * confidential settlements. They generate this proof to affirm a settlement using their
- * encryption keys. This allows them to audit the settlement without blocking it.
+ * A mediator is a party the asset names, whose affirmation every leg of the asset needs before
+ * the settlement executes; a rejection rejects the settlement. (An auditor only decrypts legs,
+ * and affirms nothing.) The mediator builds this proof with
+ * `AccountKeys.mediatorAffirmationProof()`, which decrypts the leg with its keys first.
  *
  * # Example
  * ```javascript
- * // Decrypt and verify the settlement leg as mediator
- * const decryptedLeg = encryptedLeg.decrypt(mediatorEncryptionKey);
- *
- * // Mediator generates affirmation proof (implementation dependent on use case)
- * const proof = ...; // Generated through mediator-specific flow
+ * const proof = mediatorKeys.mediatorAffirmationProof(
+ *   { settlementRef, legId },
+ *   encryptedLeg,
+ *   true, // accept
+ *   { assetId },
+ * );
  *
  * // Submit the affirmation
- * const result = await mediator.mediatorAffirmation(proof);
+ * const blockHash = await mediator.mediatorAffirmation(proof);
  * ```
  */
 export class MediatorAffirmationProof {
@@ -3756,7 +3580,9 @@ export class MediatorAffirmationProof {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): MediatorAffirmationProof;
@@ -3765,7 +3591,7 @@ export class MediatorAffirmationProof {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): MediatorAffirmationProof;
@@ -3782,9 +3608,6 @@ export class MediatorAffirmationProof {
     legRef(): LegRef;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -3823,7 +3646,9 @@ export class ReceiverAffirmationProof {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): ReceiverAffirmationProof;
@@ -3832,7 +3657,7 @@ export class ReceiverAffirmationProof {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): ReceiverAffirmationProof;
@@ -3859,9 +3684,6 @@ export class ReceiverAffirmationProof {
     rootBlock(): number;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -3890,9 +3712,10 @@ export class ReceiverAffirmationProof {
 /**
  * Zero-knowledge proof for claiming assets from a settlement leg.
  *
- * After a settlement leg has been affirmed by both sender and receiver, the receiver
- * generates this proof to claim the transferred assets. This updates the receiver's
- * on-chain balance commitment. The proof is submitted via the `receiverClaim` transaction.
+ * Once the settlement has executed (every party of every leg, mediators included, has
+ * affirmed), the receiver generates this proof to claim the leg amount. This updates the
+ * receiver's on-chain balance commitment. The proof is submitted via the `receiverClaim`
+ * transaction.
  *
  * # Example
  * ```javascript
@@ -3917,7 +3740,9 @@ export class ReceiverClaimProof {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): ReceiverClaimProof;
@@ -3926,7 +3751,7 @@ export class ReceiverClaimProof {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): ReceiverClaimProof;
@@ -3953,9 +3778,6 @@ export class ReceiverClaimProof {
     rootBlock(): number;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -3993,9 +3815,10 @@ export class ReceiverClaimProof {
  * releases the receiver's affirmation). Once the settlement has executed the chain refuses it
  * (`SettlementAlreadyExecuted`), and the receiver claims the leg instead. The other refusals
  * (`AlreadyFinalized`, `InvalidAffirmationStatusTransition`, `LegNotFound`, ...) are listed on
- * `AccountAssetState.receiverRevertAffirmationProof()` and in the README's "Revert refusals". The library can't check
- * the settlement's status, so a refused revert still builds a proof: if the transaction fails,
- * call `discardPendingState()`.
+ * `AccountAssetState.receiverRevertAffirmationProof()` and in the README's "Revert refusals".
+ * The library can't check the settlement's status, so a refused revert still builds a proof: if
+ * the chain refuses it (`TransactionRefused`), call `discardPendingState()`; on `Chain` (an
+ * unknown outcome), keep it and resync.
  *
  * Submit it with `PolymeshSigner.receiverRevert()`, or as the
  * `confidentialAssets.receiverRevertAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
@@ -4023,7 +3846,9 @@ export class ReceiverRevertAffirmationProof {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): ReceiverRevertAffirmationProof;
@@ -4032,7 +3857,7 @@ export class ReceiverRevertAffirmationProof {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): ReceiverRevertAffirmationProof;
@@ -4059,9 +3884,6 @@ export class ReceiverRevertAffirmationProof {
     rootBlock(): number;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -4117,7 +3939,9 @@ export class SenderAffirmationProof {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): SenderAffirmationProof;
@@ -4126,7 +3950,7 @@ export class SenderAffirmationProof {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): SenderAffirmationProof;
@@ -4153,9 +3977,6 @@ export class SenderAffirmationProof {
     rootBlock(): number;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -4182,11 +4003,11 @@ export class SenderAffirmationProof {
 }
 
 /**
- * Zero-knowledge proof for updating the sender's counter after leg affirmation.
+ * Zero-knowledge proof that finishes the sender's leg after the settlement has executed.
  *
- * After the sender has affirmed a settlement leg, they may need to update their counter
- * if there are changes to the settlement. This proof allows updating the counter without
- * revealing sensitive information. Submitted via the `senderCounterUpdate` transaction.
+ * It takes away the pending transaction counter that the sender's affirmation added; the balance
+ * is unchanged, as the affirmation already took the leg amount. Submitted via the
+ * `senderCounterUpdate` transaction.
  *
  * # Example
  * ```javascript
@@ -4211,7 +4032,9 @@ export class SenderCounterUpdateProof {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): SenderCounterUpdateProof;
@@ -4220,7 +4043,7 @@ export class SenderCounterUpdateProof {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): SenderCounterUpdateProof;
@@ -4247,9 +4070,6 @@ export class SenderCounterUpdateProof {
     rootBlock(): number;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -4288,8 +4108,10 @@ export class SenderCounterUpdateProof {
  * (`SettlementAlreadyExecuted`), and the sender updates its counter with
  * `senderCounterUpdateProof()` instead. The other refusals (`AlreadyFinalized`,
  * `InvalidAffirmationStatusTransition`, `LegNotFound`, ...) are listed on
- * `AccountAssetState.senderRevertAffirmationProof()` and in the README's "Revert refusals". The library can't check the settlement's status, so a
- * refused revert still builds a proof: if the transaction fails, call `discardPendingState()`.
+ * `AccountAssetState.senderRevertAffirmationProof()` and in the README's "Revert refusals". The
+ * library can't check the settlement's status, so a refused revert still builds a proof: if the
+ * chain refuses it (`TransactionRefused`), call `discardPendingState()`; on `Chain` (an unknown
+ * outcome), keep it and resync.
  *
  * Submit it with `PolymeshSigner.senderRevert()`.
  *
@@ -4316,7 +4138,9 @@ export class SenderRevertAffirmationProof {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): SenderRevertAffirmationProof;
@@ -4325,7 +4149,7 @@ export class SenderRevertAffirmationProof {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): SenderRevertAffirmationProof;
@@ -4352,9 +4176,6 @@ export class SenderRevertAffirmationProof {
     rootBlock(): number;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -4414,8 +4235,9 @@ export class SettlementBuilder {
      * If multiple legs use the same asset, only add the path once.
      *
      * # Arguments
-     * * `assetId` - The numeric identifier of the asset.
-     * * `path` - The asset's curve tree path in the asset curve tree.
+     * * `assetId` - The Asset ID, an integer `number` from 0 to 2^32 - 1.
+     * * `path` - The asset's curve tree path in the asset curve tree, from the same tree root as
+     *   the builder's `root` (`AssetLeafPathAndRoot.path()`).
      *
      * # Errors
      * * Throws `DecodeFailed` if the path cannot be decoded.
@@ -4453,13 +4275,13 @@ export class SettlementBuilder {
      * asset path) add what is missing and call `build` again. Each call encrypts the legs with
      * fresh randomness, so two successful calls give two different proofs.
      *
+     * Submit the proof with `PolymeshSigner.createSettlement()`, or, built with a `submitter`,
+     * bundle it with `InstantSettlementProofBuilder`.
+     *
      * # Arguments
      * * `submitter` - Optional account ID of the signer that submits the proof inside an
      *   `InstantSettlementProof`, as 32 bytes (hex string or `Uint8Array`, e.g.
      *   `PolymeshSigner.accountIdBytes()`). Omit it for a standalone transaction.
-     *
-     * # Returns
-     * A `SettlementProof` ready to be submitted on-chain.
      *
      * # Errors
      * * `ProofFailed` if proof generation fails (e.g., missing asset paths).
@@ -4481,9 +4303,6 @@ export class SettlementBuilder {
      *   - A `Uint8Array`, stored as is.
      * * `blockNumber` - The block number at which the asset tree root was captured (as a number).
      * * `root` - The asset tree root at the specified block number.
-     *
-     * # Returns
-     * A new `SettlementBuilder` instance.
      *
      * # Errors
      * * Throws `InvalidInput` if the memo isn't a string or a `Uint8Array`, or `blockNumber`
@@ -4603,13 +4422,10 @@ export class SettlementLegEncrypted {
      * SCALE encoding with its length prefix), use `fromHex()` instead.
      *
      * The payload is validated, so an invalid leg fails here rather than
-     * silently returning `null` from a later `tryDecrypt()`.
+     * silently returning `undefined` from a later `tryDecrypt()`.
      *
      * # Arguments
      * * `hex` - A bare payload hex string (with or without "0x" prefix).
-     *
-     * # Returns
-     * The deserialized `SettlementLegEncrypted`.
      *
      * # Errors
      * * Throws `InvalidInput` if the hex string is invalid, and `DecodeFailed` (or
@@ -4626,7 +4442,9 @@ export class SettlementLegEncrypted {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      *
      * This expects the SCALE encoding (compact length prefix + payload bytes): the format `toBytes()`/`toHex()` produce and the chain storage value's SCALE encoding. If your hex is the bare payload without the length prefix (e.g. from polkadot-js `Bytes.toHex()` or an indexer such as SubQuery), use `fromBareHex()` instead.
@@ -4637,7 +4455,7 @@ export class SettlementLegEncrypted {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      *
      * This expects the SCALE encoding (compact length prefix + payload bytes): the format `toBytes()`/`toHex()` produce and the chain storage value's SCALE encoding. If your hex is the bare payload without the length prefix (e.g. from polkadot-js `Bytes.toHex()` or an indexer such as SubQuery), use `fromBareHex()` instead.
@@ -4681,10 +4499,10 @@ export class SettlementLegEncrypted {
      */
     identifyRole(keys: AccountKeys): "Sender" | "Receiver" | undefined;
     /**
-     * Returns the mediator index of `affirmation_key` in this leg, without decrypting the leg.
+     * Returns the mediator index of `affirmationKey` in this leg, without decrypting the leg.
      *
-     * Each mediator entry of the leg is checked with `encryption_key` for an encryption of
-     * `affirmation_key`. This works for any account, including a sender or receiver that also
+     * Each mediator entry of the leg is checked with `encryptionKey` for an encryption of
+     * `affirmationKey`. This works for any account, including a sender or receiver that also
      * mediates the leg, for which `tryDecrypt` reports only the participant role.
      *
      * # Arguments
@@ -4697,7 +4515,7 @@ export class SettlementLegEncrypted {
      * account is not a mediator of the leg.
      *
      * # Errors
-     * * Throws `DecodeFailed` if the leg or `affirmation_key` cannot be decoded.
+     * * Throws `DecodeFailed` if the leg or `affirmationKey` cannot be decoded.
      *
      * # Example
      * ```javascript
@@ -4712,9 +4530,6 @@ export class SettlementLegEncrypted {
     mediatorIndex(encryptionKey: EncryptionKeyPair, affirmationKey: AccountPublicKey): number | undefined;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -4730,11 +4545,10 @@ export class SettlementLegEncrypted {
      * * `accountKeys` - The account keys to use for decryption.
      *
      * # Returns
-     * * `Some(SettlementLeg)` if decryption succeeded (you are the sender or receiver).
-     * * `None` if you are not the sender or receiver of this leg.
+     * The decrypted leg, or `undefined` if the keys are neither its sender nor its receiver.
      *
      * # Errors
-     * * Throws a `DecryptFailed` error if the leg is malformed or fails to decrypt for your role.
+     * * `DecryptFailed` if the leg is malformed or doesn't decrypt for the keys' role.
      *
      * # Example
      * ```javascript
@@ -4771,8 +4585,7 @@ export class SettlementLegEncrypted {
      *     search, whose time grows with the bound: pass the asset's total supply.
      *
      * # Returns
-     * * The decrypted `SettlementLeg`.
-     * * `undefined` if `keys` can't decrypt the leg (not a party).
+     * The decrypted leg, or `undefined` if `keys` can't decrypt it (not a party).
      *
      * # Errors
      * * `InvalidInput` if `options` is not a plain object (such as the positional arguments of
@@ -4806,9 +4619,8 @@ export class SettlementLegEncrypted {
 /**
  * A collection of decrypted (or partially decrypted) settlement legs.
  *
- * This type represents the result of attempting to decrypt multiple legs. Each leg
- * may be `Some` (successfully decrypted) or `None` (not decrypted, either because
- * you don't have the right keys or you're not involved in that leg).
+ * This type represents the result of attempting to decrypt multiple legs. `getLeg(i)` is the
+ * decrypted leg, or `undefined` for a leg the keys couldn't decrypt (not a party to it).
  *
  * # Example
  * ```javascript
@@ -4837,8 +4649,8 @@ export class SettlementLegs {
      * * `index` - The zero-based index of the leg to retrieve.
      *
      * # Returns
-     * * `Some(SettlementLeg)` if the index is valid and the leg was successfully decrypted.
-     * * `None` if the index is out of bounds or the leg could not be decrypted.
+     * The decrypted leg, or `undefined` if the leg wasn't decrypted or `index` is not less than
+     * `legCount()`.
      *
      * # Errors
      * * Throws an `InvalidInput` error if `index` isn't a `number` that is an integer from 0 to
@@ -4856,15 +4668,7 @@ export class SettlementLegs {
      */
     getLeg(index: number): SettlementLeg | undefined;
     /**
-     * Gets the total number of legs (both decrypted and not decrypted).
-     *
-     * # Returns
-     * The count of legs as a number.
-     *
-     * # Example
-     * ```javascript
-     * console.log('Total legs:', decryptedLegs.legCount());
-     * ```
+     * The total number of legs, decrypted or not.
      */
     legCount(): number;
 }
@@ -4899,7 +4703,9 @@ export class SettlementLegsEncrypted {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): SettlementLegsEncrypted;
@@ -4908,7 +4714,7 @@ export class SettlementLegsEncrypted {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): SettlementLegsEncrypted;
@@ -4919,8 +4725,7 @@ export class SettlementLegsEncrypted {
      * * `index` - The zero-based index of the leg to retrieve.
      *
      * # Returns
-     * * `Some(SettlementLegEncrypted)` if the index is valid.
-     * * `None` if the index is out of bounds.
+     * The leg, or `undefined` if `index` is not less than `legCount()`.
      *
      * # Errors
      * * Throws an `InvalidInput` error if `index` isn't a `number` that is an integer from 0 to
@@ -4936,22 +4741,11 @@ export class SettlementLegsEncrypted {
      */
     getLeg(index: number): SettlementLegEncrypted | undefined;
     /**
-     * Gets the number of encrypted legs.
-     *
-     * # Returns
-     * The count of legs as a number.
-     *
-     * # Example
-     * ```javascript
-     * console.log('Number of legs:', encryptedLegs.legCount());
-     * ```
+     * The number of encrypted legs.
      */
     legCount(): number;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -4961,18 +4755,16 @@ export class SettlementLegsEncrypted {
     /**
      * Attempts to decrypt all legs using account keys.
      *
-     * This method tries to decrypt each leg. Successfully decrypted legs (where you are
-     * the sender or receiver) will be `Some`, while legs you're not involved in will be `None`.
+     * This method tries to decrypt each leg as `SettlementLegEncrypted.tryDecrypt` does: the
+     * result's `getLeg(i)` is the decrypted leg where these keys are its sender or receiver, and
+     * `undefined` for the other legs.
      *
      * # Arguments
      * * `accountKeys` - The account keys to use for decryption.
      *
-     * # Returns
-     * A `SettlementLegs` object where each leg is either decrypted (`Some`) or not (`None`).
-     *
      * # Errors
-     * * Throws a `DecryptFailed` error naming the first leg that is malformed or fails to
-     *   decrypt for your role.
+     * * `DecryptFailed` (`Failed to decrypt leg {index}: …`) for the first leg that is malformed
+     *   or doesn't decrypt for these keys' role.
      *
      * # Example
      * ```javascript
@@ -5037,7 +4829,7 @@ export class SettlementLegsEncrypted {
  * ```javascript
  * const proof = settlementBuilder.build();
  * const result = await signer.createSettlement(proof);
- * console.log('Settlement created:', result.settlementId());
+ * console.log('Settlement created:', result.settlementRef());
  * ```
  */
 export class SettlementProof {
@@ -5050,9 +4842,6 @@ export class SettlementProof {
      * The encrypted legs contain the transfer details that can only be decrypted
      * by the involved parties (sender, receiver, mediators, auditors).
      *
-     * # Returns
-     * A `SettlementLegsEncrypted` object containing all encrypted legs.
-     *
      * # Example
      * ```javascript
      * const encryptedLegs = proof.encryptedLegs();
@@ -5064,7 +4853,9 @@ export class SettlementProof {
      * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
      *
      * # Errors
-     * * `DecodeFailed` if the bytes don't decode.
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
      * * `TrailingBytes` if data follows the encoded value.
      */
     static fromBytes(bytes: Uint8Array): SettlementProof;
@@ -5073,27 +4864,16 @@ export class SettlementProof {
      * The `0x` (or `0X`) prefix is optional.
      *
      * # Errors
-     * * `InvalidInput` if the string isn't hex.
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): SettlementProof;
     /**
-     * Gets the number of legs in this settlement.
-     *
-     * # Returns
-     * The count of transfer legs as a number.
-     *
-     * # Example
-     * ```javascript
-     * console.log('Settlement has', proof.legCount(), 'legs');
-     * ```
+     * The number of legs in this settlement.
      */
     legCount(): number;
     /**
-     * Gets the settlement memo/description.
-     *
-     * # Returns
-     * The memo's bytes, as a `Uint8Array`.
+     * The settlement memo's bytes, as `SettlementBuilder` was given it.
      *
      * # Example
      * ```javascript
@@ -5103,10 +4883,8 @@ export class SettlementProof {
      */
     memo(): Uint8Array;
     /**
-     * Gets the settlement memo as text.
-     *
-     * # Returns
-     * The memo as a string if its bytes are valid UTF-8, or `undefined` otherwise.
+     * The settlement memo as text: a string if its bytes are valid UTF-8, or `undefined`
+     * otherwise.
      *
      * # Example
      * ```javascript
@@ -5134,9 +4912,6 @@ export class SettlementProof {
     settlementRef(): any;
     /**
      * Serializes the value to its SCALE encoding.
-     *
-     * # Returns
-     * A `Uint8Array` containing the SCALE-encoded value.
      */
     toBytes(): Uint8Array;
     /**
@@ -5154,19 +4929,17 @@ export class SettlementProof {
  * * `json` - The key file's JSON text.
  * * `password` - The password it was written with.
  *
- * # Returns
- * A `DecryptedKeyFile` holding the account keys, name and derivation path.
- *
  * # Errors
- * * "Invalid password or corrupted key file" if the password is wrong or the encrypted data was
- *   modified. The two can't be told apart.
- * * "Unsupported key file" if the file isn't a DART key file, or uses a version, encoding or
- *   scrypt parameters this library doesn't support.
- * * "Invalid key file: ..." if the file is malformed.
- * * "Key file public keys don't match its encrypted keys" if the clear-text public keys were
- *   changed.
- * * "Corrupted key file: ..." if the decrypted data isn't valid account keys, or its public keys
- *   don't match its secret keys.
+ * * `InvalidPassword` `Invalid password or corrupted key file` if the password is wrong or the
+ *   encrypted data was modified. The two can't be told apart.
+ * * `UnsupportedFormat` `Unsupported key file` if the file isn't a DART key file, or uses a
+ *   version, encoding or scrypt parameters this library doesn't support.
+ * * `InvalidInput` `Invalid key file: ...` if the file is malformed, and `InvalidInput` if
+ *   `json` or `password` isn't a string.
+ * * `KeyMismatch` `Key file public keys don't match its encrypted keys` if the clear-text public
+ *   keys were changed.
+ * * `DecodeFailed` `Corrupted key file: the decrypted keys are invalid` if the decrypted data
+ *   isn't valid account keys, or its public keys don't match its secret keys.
  *
  * # Example
  * ```javascript
@@ -5194,13 +4967,15 @@ export function decryptKeyFile(json: string, password: string): DecryptedKeyFile
  * * `derivationPath` - The path the keys were derived at, `m/44'/595'/{account}'/0/0`. Give it
  *   when the keys came from `MasterSeed.deriveAccountKeys(account)`; leave it out otherwise.
  *
- * # Returns
- * The key file, as JSON text.
+ * The key file is returned as JSON text.
  *
  * # Errors
- * * Throws an error if `password` is empty.
- * * Throws an error if `derivationPath` isn't `m/44'/595'/{account}'/0/0` with an account from 0
- *   to 2147483647.
+ * * `InvalidInput` if `password` or `name` isn't a string, or `derivationPath` isn't a string,
+ *   `null` or `undefined`.
+ * * `InvalidInput` if `password` is empty, or `derivationPath` isn't `m/44'/595'/{account}'/0/0`
+ *   with an account from 0 to 2147483647.
+ * * `Internal` if the system random number generator is unavailable, or on an internal failure
+ *   (a bug), such as the key encryption failing.
  *
  * # Example
  * ```javascript
@@ -5217,14 +4992,13 @@ export function encryptKeyFile(keys: AccountKeys, password: string, name: string
  * * `words` - The number of words: 12, 15, 18, 21 or 24. Defaults to 24 when omitted
  *   (`undefined`).
  *
- * # Returns
- * The mnemonic, its words separated by single spaces.
+ * The words of the mnemonic are separated by single spaces.
  *
  * # Errors
  * * Throws an `InvalidInput` error if `words` isn't the number 12, 15, 18, 21 or 24
  *   (`Invalid words: expected 12, 15, 18, 21 or 24, not …`). Nothing is coerced: `null`,
  *   `false`, `"12"` and `12.5` are rejected.
- * * Throws an error if the system random number generator is unavailable.
+ * * Throws `Internal` if the system random number generator is unavailable.
  *
  * # Example
  * ```javascript
@@ -5240,9 +5014,6 @@ export function generateMnemonic(words?: number): string;
  *
  * It runs automatically when the module loads (`#[wasm_bindgen(start)]`) and is also
  * exported, so callers may call it again. It is idempotent: later calls do nothing.
- * Without this guard a second call re-registered the global logger, and `wasm_logger`
- * reported "attempted to set a logger after the logging system was already initialized"
- * with `console.error`.
  */
 export function init(): void;
 
@@ -5260,9 +5031,6 @@ export function init(): void;
  * * `nullifier` - A nullifier as `nullifier()` or `upcomingNullifiers()` returns it: 32 bytes of
  *   hex, with an optional `0x` or `0X` prefix and digits in either case.
  *
- * # Returns
- * The prefix, a `number` from 0 to 65535.
- *
  * # Errors
  * * Throws an `InvalidInput` error if `nullifier` isn't a string of hex. Nothing is coerced: a
  *   number, `bigint` or `Uint8Array` is rejected.
@@ -5276,6 +5044,6 @@ export function init(): void;
 export function nullifierPrefix(nullifier: string): number;
 
 /**
- * Get the version of the polymesh-dart-wasm library
+ * The version of this library, as in its `package.json` (the crate version).
  */
 export function version(): string;

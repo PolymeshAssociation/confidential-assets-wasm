@@ -523,8 +523,15 @@ fn string_arguments_reject_non_strings() {
         );
         message(AccountPublicKey::from_hex_js(v.clone()).map(|_| ()));
         message(SettlementLegEncrypted::from_bare_hex_js(v.clone()).map(|_| ()));
-        message(AccountKeys::from_secret_key_hex_js(v.clone()).map(|_| ()));
-        message(MasterSeed::from_mnemonic_js(v.clone(), None).map(|_| ()));
+        // Each message names the JS parameter.
+        assert_eq!(
+            message(AccountKeys::from_secret_key_hex_js(v.clone()).map(|_| ())),
+            "Invalid secretKeyHex: expected a string"
+        );
+        assert_eq!(
+            message(MasterSeed::from_mnemonic_js(v.clone(), None).map(|_| ())),
+            "Invalid mnemonic: expected a string"
+        );
         message(decrypt_key_file_js(v.clone(), JsValue::from_str("pw")).map(|_| ()));
         message(decrypt_key_file_js(JsValue::from_str("{}"), v.clone()).map(|_| ()));
     }

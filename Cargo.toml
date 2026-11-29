@@ -140,7 +140,7 @@ ark-ff = { version = "0.5", default-features = false }
 # 3.9.1 or later, the first release whose storage queries keep `Compact` value types
 # (`SettlementLegCount` is a `Compact<u32>`); the macro itself accepts 3.8. A build dependency is a
 # host dependency like the macro, so it adds no target build. Remove it once a
-# polymesh-api-codegen-macro release requires 3.9.1 (requested upstream).
+# polymesh-api-codegen-macro release requires 3.9.1 (to be requested upstream).
 polymesh-api-codegen = { version = "3.9.1", default-features = false, optional = true }
 
 [dev-dependencies]

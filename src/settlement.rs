@@ -63,9 +63,6 @@ impl SettlementBuilder {
     /// * `blockNumber` - The block number at which the asset tree root was captured (as a number).
     /// * `root` - The asset tree root at the specified block number.
     ///
-    /// # Returns
-    /// A new `SettlementBuilder` instance.
-    ///
     /// # Errors
     /// * Throws `InvalidInput` if the memo isn't a string or a `Uint8Array`, or `blockNumber`
     ///   isn't an integer from 0 to 2^32 - 1.
@@ -113,8 +110,9 @@ impl SettlementBuilder {
     /// If multiple legs use the same asset, only add the path once.
     ///
     /// # Arguments
-    /// * `assetId` - The numeric identifier of the asset.
-    /// * `path` - The asset's curve tree path in the asset curve tree.
+    /// * `assetId` - The Asset ID, an integer `number` from 0 to 2^32 - 1.
+    /// * `path` - The asset's curve tree path in the asset curve tree, from the same tree root as
+    ///   the builder's `root` (`AssetLeafPathAndRoot.path()`).
     ///
     /// # Errors
     /// * Throws `DecodeFailed` if the path cannot be decoded.
@@ -150,13 +148,13 @@ impl SettlementBuilder {
     /// asset path) add what is missing and call `build` again. Each call encrypts the legs with
     /// fresh randomness, so two successful calls give two different proofs.
     ///
+    /// Submit the proof with `PolymeshSigner.createSettlement()`, or, built with a `submitter`,
+    /// bundle it with `InstantSettlementProofBuilder`.
+    ///
     /// # Arguments
     /// * `submitter` - Optional account ID of the signer that submits the proof inside an
     ///   `InstantSettlementProof`, as 32 bytes (hex string or `Uint8Array`, e.g.
     ///   `PolymeshSigner.accountIdBytes()`). Omit it for a standalone transaction.
-    ///
-    /// # Returns
-    /// A `SettlementProof` ready to be submitted on-chain.
     ///
     /// # Errors
     /// * `ProofFailed` if proof generation fails (e.g., missing asset paths).
@@ -293,13 +291,10 @@ impl LegBuilder {
     /// * `receiver` - The receiver's account public keys (`AccountPublicKeys`).
     /// * `asset` - The asset state containing mediator and auditor encryption keys (`AssetState`).
     /// * `amount` - The amount to transfer. Accepts:
-    ///   - JavaScript number (e.g., `1000`)
+    ///   - JavaScript number that is a safe integer (e.g., `1000`)
     ///   - JavaScript BigInt (e.g., `1000n`)
     ///   - Decimal string (e.g., `"1000"`)
     ///   - Hex string with 0x prefix (e.g., `"0x3e8"`)
-    ///
-    /// # Returns
-    /// A new `LegBuilder` instance.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if the amount isn't a valid `BalanceLike`.
@@ -365,15 +360,7 @@ wasm_codec!(SettlementLegsEncrypted, inner: Vec<NativeLegEncrypted>, "encrypted 
 
 #[wasm_bindgen]
 impl SettlementLegsEncrypted {
-    /// Gets the number of encrypted legs.
-    ///
-    /// # Returns
-    /// The count of legs as a number.
-    ///
-    /// # Example
-    /// ```javascript
-    /// console.log('Number of legs:', encryptedLegs.legCount());
-    /// ```
+    /// The number of encrypted legs.
     #[wasm_bindgen(js_name = legCount)]
     pub fn leg_count(&self) -> usize {
         self.inner.len()
@@ -385,8 +372,7 @@ impl SettlementLegsEncrypted {
     /// * `index` - The zero-based index of the leg to retrieve.
     ///
     /// # Returns
-    /// * `Some(SettlementLegEncrypted)` if the index is valid.
-    /// * `None` if the index is out of bounds.
+    /// The leg, or `undefined` if `index` is not less than `legCount()`.
     ///
     /// # Errors
     /// * Throws an `InvalidInput` error if `index` isn't a `number` that is an integer from 0 to
@@ -413,18 +399,16 @@ impl SettlementLegsEncrypted {
 
     /// Attempts to decrypt all legs using account keys.
     ///
-    /// This method tries to decrypt each leg. Successfully decrypted legs (where you are
-    /// the sender or receiver) will be `Some`, while legs you're not involved in will be `None`.
+    /// This method tries to decrypt each leg as `SettlementLegEncrypted.tryDecrypt` does: the
+    /// result's `getLeg(i)` is the decrypted leg where these keys are its sender or receiver, and
+    /// `undefined` for the other legs.
     ///
     /// # Arguments
     /// * `accountKeys` - The account keys to use for decryption.
     ///
-    /// # Returns
-    /// A `SettlementLegs` object where each leg is either decrypted (`Some`) or not (`None`).
-    ///
     /// # Errors
-    /// * Throws a `DecryptFailed` error naming the first leg that is malformed or fails to
-    ///   decrypt for your role.
+    /// * `DecryptFailed` (`Failed to decrypt leg {index}: …`) for the first leg that is malformed
+    ///   or doesn't decrypt for these keys' role.
     ///
     /// # Example
     /// ```javascript
@@ -511,9 +495,8 @@ impl SettlementLegsEncrypted {
 
 /// A collection of decrypted (or partially decrypted) settlement legs.
 ///
-/// This type represents the result of attempting to decrypt multiple legs. Each leg
-/// may be `Some` (successfully decrypted) or `None` (not decrypted, either because
-/// you don't have the right keys or you're not involved in that leg).
+/// This type represents the result of attempting to decrypt multiple legs. `getLeg(i)` is the
+/// decrypted leg, or `undefined` for a leg the keys couldn't decrypt (not a party to it).
 ///
 /// # Example
 /// ```javascript
@@ -537,15 +520,7 @@ pub struct SettlementLegs {
 
 #[wasm_bindgen]
 impl SettlementLegs {
-    /// Gets the total number of legs (both decrypted and not decrypted).
-    ///
-    /// # Returns
-    /// The count of legs as a number.
-    ///
-    /// # Example
-    /// ```javascript
-    /// console.log('Total legs:', decryptedLegs.legCount());
-    /// ```
+    /// The total number of legs, decrypted or not.
     #[wasm_bindgen(js_name = legCount)]
     pub fn leg_count(&self) -> usize {
         self.legs.len()
@@ -557,8 +532,8 @@ impl SettlementLegs {
     /// * `index` - The zero-based index of the leg to retrieve.
     ///
     /// # Returns
-    /// * `Some(SettlementLeg)` if the index is valid and the leg was successfully decrypted.
-    /// * `None` if the index is out of bounds or the leg could not be decrypted.
+    /// The decrypted leg, or `undefined` if the leg wasn't decrypted or `index` is not less than
+    /// `legCount()`.
     ///
     /// # Errors
     /// * Throws an `InvalidInput` error if `index` isn't a `number` that is an integer from 0 to
@@ -617,7 +592,7 @@ wasm_codec!(
 /// Decodes the SCALE encoding of an encrypted leg (compact length prefix + payload), as
 /// `toBytes()`/`toHex()` produce it and as the chain stores it, for `fromBytes` and `fromHex`.
 /// With the `decode_checks` feature the payload is validated too, so an invalid leg fails here
-/// rather than silently returning `null` from a later `tryDecrypt()`. Hex of the bare payload
+/// rather than silently returning `undefined` from a later `tryDecrypt()`. Hex of the bare payload
 /// (polkadot-js `Bytes.toHex()`, an indexer) goes through `fromBareHex()` instead.
 fn decode_leg_encrypted(bytes: &[u8]) -> WasmResult<NativeLegEncrypted> {
     let inner: NativeLegEncrypted = decode_exact_with(bytes, |_| {
@@ -654,13 +629,10 @@ impl SettlementLegEncrypted {
     /// SCALE encoding with its length prefix), use `fromHex()` instead.
     ///
     /// The payload is validated, so an invalid leg fails here rather than
-    /// silently returning `null` from a later `tryDecrypt()`.
+    /// silently returning `undefined` from a later `tryDecrypt()`.
     ///
     /// # Arguments
     /// * `hex` - A bare payload hex string (with or without "0x" prefix).
-    ///
-    /// # Returns
-    /// The deserialized `SettlementLegEncrypted`.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if the hex string is invalid, and `DecodeFailed` (or
@@ -689,11 +661,10 @@ impl SettlementLegEncrypted {
     /// * `accountKeys` - The account keys to use for decryption.
     ///
     /// # Returns
-    /// * `Some(SettlementLeg)` if decryption succeeded (you are the sender or receiver).
-    /// * `None` if you are not the sender or receiver of this leg.
+    /// The decrypted leg, or `undefined` if the keys are neither its sender nor its receiver.
     ///
     /// # Errors
-    /// * Throws a `DecryptFailed` error if the leg is malformed or fails to decrypt for your role.
+    /// * `DecryptFailed` if the leg is malformed or doesn't decrypt for the keys' role.
     ///
     /// # Example
     /// ```javascript
@@ -739,8 +710,7 @@ impl SettlementLegEncrypted {
     ///     search, whose time grows with the bound: pass the asset's total supply.
     ///
     /// # Returns
-    /// * The decrypted `SettlementLeg`.
-    /// * `undefined` if `keys` can't decrypt the leg (not a party).
+    /// The decrypted leg, or `undefined` if `keys` can't decrypt it (not a party).
     ///
     /// # Errors
     /// * `InvalidInput` if `options` is not a plain object (such as the positional arguments of
@@ -779,10 +749,10 @@ impl SettlementLegEncrypted {
         Ok(options.decrypt(&self.inner, keys)?)
     }
 
-    /// Returns the mediator index of `affirmation_key` in this leg, without decrypting the leg.
+    /// Returns the mediator index of `affirmationKey` in this leg, without decrypting the leg.
     ///
-    /// Each mediator entry of the leg is checked with `encryption_key` for an encryption of
-    /// `affirmation_key`. This works for any account, including a sender or receiver that also
+    /// Each mediator entry of the leg is checked with `encryptionKey` for an encryption of
+    /// `affirmationKey`. This works for any account, including a sender or receiver that also
     /// mediates the leg, for which `tryDecrypt` reports only the participant role.
     ///
     /// # Arguments
@@ -795,7 +765,7 @@ impl SettlementLegEncrypted {
     /// account is not a mediator of the leg.
     ///
     /// # Errors
-    /// * Throws `DecodeFailed` if the leg or `affirmation_key` cannot be decoded.
+    /// * Throws `DecodeFailed` if the leg or `affirmationKey` cannot be decoded.
     ///
     /// # Example
     /// ```javascript
@@ -963,7 +933,7 @@ impl SettlementLeg {
 /// ```javascript
 /// const proof = settlementBuilder.build();
 /// const result = await signer.createSettlement(proof);
-/// console.log('Settlement created:', result.settlementId());
+/// console.log('Settlement created:', result.settlementRef());
 /// ```
 #[wasm_bindgen]
 pub struct SettlementProof {
@@ -974,10 +944,7 @@ wasm_codec!(SettlementProof, inner: NativeSettlementProof, "settlement proof");
 
 #[wasm_bindgen]
 impl SettlementProof {
-    /// Gets the settlement memo/description.
-    ///
-    /// # Returns
-    /// The memo's bytes, as a `Uint8Array`.
+    /// The settlement memo's bytes, as `SettlementBuilder` was given it.
     ///
     /// # Example
     /// ```javascript
@@ -989,10 +956,8 @@ impl SettlementProof {
         self.inner.memo.to_vec()
     }
 
-    /// Gets the settlement memo as text.
-    ///
-    /// # Returns
-    /// The memo as a string if its bytes are valid UTF-8, or `undefined` otherwise.
+    /// The settlement memo as text: a string if its bytes are valid UTF-8, or `undefined`
+    /// otherwise.
     ///
     /// # Example
     /// ```javascript
@@ -1016,15 +981,7 @@ impl SettlementProof {
         self.inner.root_block
     }
 
-    /// Gets the number of legs in this settlement.
-    ///
-    /// # Returns
-    /// The count of transfer legs as a number.
-    ///
-    /// # Example
-    /// ```javascript
-    /// console.log('Settlement has', proof.legCount(), 'legs');
-    /// ```
+    /// The number of legs in this settlement.
     #[wasm_bindgen(js_name = legCount)]
     pub fn leg_count(&self) -> usize {
         self.inner.legs.len()
@@ -1034,9 +991,6 @@ impl SettlementProof {
     ///
     /// The encrypted legs contain the transfer details that can only be decrypted
     /// by the involved parties (sender, receiver, mediators, auditors).
-    ///
-    /// # Returns
-    /// A `SettlementLegsEncrypted` object containing all encrypted legs.
     ///
     /// # Example
     /// ```javascript
@@ -1207,8 +1161,11 @@ impl DecryptOptions {
     /// `AccountPublicKeys` or an `EncryptionPublicKey`, the same encoded length, is
     /// `InvalidInput`), its error prefixed `Invalid affirmationKey: `.
     fn parse(options: Option<JsValue>) -> WasmResult<DecryptOptions> {
-        let Some(options) =
-            OptionsObject::parse_optional(options, "decrypt options", "{ maxAmount }")?
+        let Some(options) = OptionsObject::parse_optional(
+            options,
+            "options",
+            "{ affirmationKey?, maxAssetId?, maxAmount? }",
+        )?
         else {
             return Ok(DecryptOptions::default());
         };
@@ -1959,7 +1916,7 @@ mod tests {
             account_key.clone(),
             js_eval("return () => {};"),
         ] {
-            invalid(Some(bad), "Invalid decrypt options: ");
+            invalid(Some(bad), "Invalid options: ");
         }
 
         // A throwing getter, a throwing `Proxy` trap and a revoked `Proxy` are `InvalidInput`,
@@ -1968,13 +1925,13 @@ mod tests {
             Some(js_eval(
                 "return { get maxAmount() { throw new Error('getter'); } };",
             )),
-            "Invalid decrypt options: ",
+            "Invalid options: ",
         );
         for bad in [
             js_eval("return new Proxy({}, { get() { throw new Error('trap'); } });"),
             js_eval("const r = Proxy.revocable({}, {}); r.revoke(); return r.proxy;"),
         ] {
-            invalid(Some(bad), "Invalid decrypt options: ");
+            invalid(Some(bad), "Invalid options: ");
         }
         assert_eq!(
             leg.try_decrypt_as_mediator_or_auditor(&enc, None)

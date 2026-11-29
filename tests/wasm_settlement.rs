@@ -1056,6 +1056,14 @@ fn leg_args_are_parsed_strictly() {
         build(leg_ref_of("0x1234"), good_check()),
         invalid("Invalid settlementRef: Byte array must be 32 bytes (64 hex characters)")
     );
+    // Hex that doesn't decode fails at the hex decoder, before the length check.
+    assert_eq!(
+        build(leg_ref_of("0x123"), good_check()),
+        invalid(
+            "Invalid settlementRef: Failed to decode byte array from hex string: Odd number of \
+             digits"
+        )
+    );
     assert_eq!(
         build(
             js("({ get settlementRef() { throw new Error('boom') }, legId: 0 })"),
@@ -1068,13 +1076,11 @@ fn leg_args_are_parsed_strictly() {
     // shape fails earlier; a number here is rejected.
     assert_eq!(
         build(leg_ref(), JsValue::from(ASSET_ID)),
-        invalid("Invalid leg check: expected an object such as { assetId, amount? }, not 0")
+        invalid("Invalid check: expected an object such as { assetId, amount? }, not 0")
     );
     assert_eq!(
         build(leg_ref(), JsValue::UNDEFINED),
-        invalid(
-            "Invalid leg check: expected an object such as { assetId, amount? }, not undefined"
-        )
+        invalid("Invalid check: expected an object such as { assetId, amount? }, not undefined")
     );
     assert_eq!(
         build(leg_ref(), js("({ amount: 250n })")),

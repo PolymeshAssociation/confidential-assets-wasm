@@ -1,136 +1,107 @@
-# Quick Start Guide - Polymesh DART WASM
+# Quickstart: Polymesh DART WASM
 
-Get up and running with Polymesh DART WASM bindings in minutes!
-
-## Important: Chain Integration is Optional
-
-This library generates zero-knowledge proofs for confidential transactions. You have flexibility in how you submit these proofs to the blockchain:
-
-- **With Polkadot.js (Recommended)**: Lightweight, flexible, minimal dependencies
-- **With PolymeshClient** (Testing/Development only): Requires `./build_with_rust_client.sh` script
-- **Your own chain client**: Use any solution that works for you
-
-The core WASM APIs (proof generation, key management) work independently and don't require PolymeshClient.
+Two programs: a first one that runs with nothing but the npm package, and the flow every confidential transaction follows, from keys to a committed account state. The rules behind them (values, errors, the pending state, backups) are in [README.md](README.md); the generated `.d.ts` is the per-method reference.
 
 This release targets DART v1 and a chain running the DART v1 confidential-assets pallet. If you are upgrading from the DART v0.1 release, read [MIGRATION.md](MIGRATION.md).
 
-## Installation
-
-### For NPM/Yarn users
+## Install
 
 ```bash
 npm install @polymesh/dart-wasm
 ```
 
-This installs the default build with core proof generation APIs.
+Node.js 22 or later. Node.js and bundlers import `@polymesh/dart-wasm`, which loads the WASM module on import; a browser without a bundler imports `@polymesh/dart-wasm/web` and awaits its `init()` first ([Loading the module](README.md#loading-the-module)).
 
-### For local development with PolymeshClient (optional)
+## First program: keys and a backup
 
-If you want to use `PolymeshClient` and `PolymeshSigner` for testing:
+Create `app.mjs`:
 
-```bash
-cd polymesh-dart-wasm
-./build_with_rust_client.sh
+```javascript
+import { MasterSeed, decryptKeyFile, encryptKeyFile, generateMnemonic } from '@polymesh/dart-wasm';
+
+// A new BIP-39 mnemonic: the user's backup of every account's keys.
+const mnemonic = generateMnemonic();
+const seed = MasterSeed.fromMnemonic(mnemonic);
+const keys = seed.deriveAccountKeys(0); // account 0, at m/44'/595'/0'/0/0
+seed.clear(); // zero the seed once the keys are derived
+
+// The public keys are what the account shares.
+const pubKeys = keys.publicKeys();
+console.log('Account public key:', pubKeys.accountPublicKey().toHex());
+console.log('Encryption public key:', pubKeys.encryptionPublicKey().toHex());
+
+// To keep the keys on a device, store a password-encrypted key file, not the mnemonic.
+// It takes about a second and 128 MiB of memory.
+const json = encryptKeyFile(keys, 'a long password', 'Account 0', "m/44'/595'/0'/0/0");
+const file = decryptKeyFile(json, 'a long password'); // throws InvalidPassword if wrong
+const restored = file.accountKeys();
+console.log('Restored:', restored.publicKeys().accountPublicKey().toHex() === pubKeys.accountPublicKey().toHex());
+file.free();
+restored.clear();
+keys.clear();
 ```
 
-`FEATURES=dev-helpers ./build_with_rust_client.sh` adds the development-chain helpers (`onboardSigner`, `onboardConfidentialRoles`). The examples in `examples/` load a Node.js build with them from `pkg-node-client/`: `npm run build:node:client`.
-
-### Standard local development build
-
 ```bash
-cd polymesh-dart-wasm
-./build.sh
+node app.mjs
 ```
 
-## Your First DART Application
+### In a browser, without a bundler
 
-### Browser (Vanilla JavaScript)
-
-Create an HTML file:
+The web build needs `await init()` before any other call. This page maps the package name to the installed file with an import map; serve it from the directory that holds `node_modules/`:
 
 ```html
 <!DOCTYPE html>
 <html>
 <head>
-    <title>My First DART App</title>
+    <meta charset="utf-8">
+    <title>My first DART page</title>
+    <script type="importmap">
+        { "imports": { "@polymesh/dart-wasm/web": "./node_modules/@polymesh/dart-wasm/web/polymesh_dart_wasm.js" } }
+    </script>
 </head>
 <body>
-    <h1>Polymesh DART Demo</h1>
-    <button id="createKeys">Create Keys</button>
+    <button id="createKeys">Create keys</button>
     <pre id="output"></pre>
-
     <script type="module">
-        import init, { MasterSeed, generateMnemonic }
-            from './pkg-web/polymesh_dart_wasm.js';
+        import init, { MasterSeed, generateMnemonic } from '@polymesh/dart-wasm/web';
 
-        // Initialize WASM
-        await init();
+        await init(); // loads polymesh_dart_wasm_bg.wasm from next to the module
 
         document.getElementById('createKeys').onclick = () => {
-            // Generate a mnemonic and derive account 0's keys
-            const mnemonic = generateMnemonic();
-            const keys = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0);
+            const seed = MasterSeed.fromMnemonic(generateMnemonic());
+            const keys = seed.deriveAccountKeys(0);
+            seed.clear();
             const pubKeys = keys.publicKeys();
-
-            // Display results
             document.getElementById('output').textContent =
-                'Mnemonic: ' + mnemonic + '\n\n' +
-                'Public Keys:\n' + JSON.stringify({
-                  accountKey: pubKeys.accountPublicKey().toHex(),
-                  encryptionKey: pubKeys.encryptionPublicKey().toHex()
-                }, null, 2);
+                'Account public key: ' + pubKeys.accountPublicKey().toHex() + '\n' +
+                'Encryption public key: ' + pubKeys.encryptionPublicKey().toHex();
+            keys.clear();
         };
     </script>
 </body>
 </html>
 ```
 
-Serve with a local server:
 ```bash
-python3 -m http.server 8000
-# Visit http://localhost:8000
+python3 -m http.server 8000   # then open http://localhost:8000/
 ```
 
-### Node.js
+With a bundler, import `@polymesh/dart-wasm` instead, with no `init()`, and configure the bundler as in [Bundlers](README.md#bundlers).
 
-Create `app.js`:
+### In TypeScript
 
-```javascript
-const { MasterSeed, generateMnemonic } =
-    require('./pkg-node/polymesh_dart_wasm.js');
-
-// Generate a mnemonic and derive account 0's keys
-const mnemonic = generateMnemonic();
-console.log('Mnemonic:', mnemonic);
-
-const keys = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0);
-const pubKeys = keys.publicKeys();
-
-console.log('Account public key:', pubKeys.accountPublicKey().toHex());
-console.log('Encryption public key:', pubKeys.encryptionPublicKey().toHex());
-```
-
-Run it:
-```bash
-node app.js
-```
-
-### TypeScript (Node.js)
-
-Create `app.ts`. The Node.js build loads the WASM module on import, so there is no `init()` to await (only the web build, used in the browser example above, has the default-export loader):
+The same types come with every build. Create `app.ts`:
 
 ```typescript
 import { AccountKeys, AccountPublicKeys, MasterSeed, generateMnemonic } from '@polymesh/dart-wasm';
 
 function main(): void {
-    // Generate keys
     const mnemonic: string = generateMnemonic();
     const seed: MasterSeed = MasterSeed.fromMnemonic(mnemonic);
     const keys: AccountKeys = seed.deriveAccountKeys(0);
     seed.clear();
     const pubKeys: AccountPublicKeys = keys.publicKeys();
 
-    console.log('Mnemonic:', mnemonic);
     console.log('Account key:', pubKeys.accountPublicKey().toHex());
     console.log('Encryption key:', pubKeys.encryptionPublicKey().toHex());
 }
@@ -138,246 +109,136 @@ function main(): void {
 main();
 ```
 
-Compile and run. The `.d.ts` uses `Symbol.dispose`, so the compiler needs the `esnext` library (or `esnext.disposable`), or `@types/node`, which also declares it; here `dom` supplies `console` without `@types/node`:
+The `.d.ts` uses `Symbol.dispose`, so the compiler needs the `esnext` library (or `esnext.disposable`), or `@types/node`, which also declares it; here `dom` supplies `console` without `@types/node`:
+
 ```bash
 tsc --module commonjs --target es2022 --lib esnext,dom app.ts
 node app.js
 ```
 
-The same program is `examples/node-example-typescript.ts` (importing the local `pkg-node/` build), which `npm run examples:check` type-checks. In a browser bundle with the web build, import from `@polymesh/dart-wasm/web`, add `import init from '@polymesh/dart-wasm/web'` and `await init()` before the first call.
+The repository's [`examples/node-example-typescript.ts`](https://github.com/PolymeshAssociation/confidential-assets-wasm/blob/main/examples/node-example-typescript.ts) is this program, type-checked by `npm run examples:check`.
 
-## Common Use Cases
+## The transaction flow
 
-### 1. Create and Store Account Keys
+Every transaction that changes an account's confidential balance follows the same steps:
 
-```javascript
-import { MasterSeed, generateMnemonic } from '@polymesh/dart-wasm';
+1. Read the account's current curve tree path from the chain.
+2. Build the proof from the account's `AccountAssetState`. The state now holds the result as a **pending state**.
+3. Submit the proof with your chain client.
+4. Commit or discard the pending state, by the transaction's outcome. Getting this step wrong loses track of the balance.
 
-// Generate a mnemonic. The user writes it down: it recovers every account's keys.
-const mnemonic = generateMnemonic();
-const keys = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0);
+The program below takes an account from registration to a mint, a transfer and an auditor's view of it. The library has no chain client: `chain.*` stands for your own code, with Polkadot.js for example ([Chain clients](README.md#chain-clients)). It is not part of the library. `chain.submit(call, proofHex)` submits `confidentialAssets.<call>(proofHex)` and resolves with the outcome:
 
-// Later: Recreate the same keys from the mnemonic
-const restoredKeys = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0);
-```
-
-### 2. Share Public Keys
+- `{ status: 'included', leafIndex, commitment, settlementRef }`: the transaction is in a block, and succeeded. `leafIndex` (a `bigint`) and `commitment` are from its `ConfidentialAssets.AccountStateUpdated` event, `settlementRef` from `SettlementCreated`.
+- `{ status: 'refused', dispatchError }`: the transaction is in a block with a dispatch error, so it changed nothing on chain but the fee.
+- `{ status: 'unknown' }`: the submission failed, the connection closed, or the client lost track of the transaction before it was in a block (or, if you wait for finality, finalized), or it is in a block but its result can't be read. It may have landed.
 
 ```javascript
-// Get public keys to share
-const pubKeys = keys.publicKeys();
-const accountPubKey = pubKeys.accountPublicKey();
-const encryptionPubKey = pubKeys.encryptionPublicKey();
+import { LegBuilder, MasterSeed, SettlementBuilder } from '@polymesh/dart-wasm';
 
-// Export as JSON for display
-console.log('Share these public keys:');
-console.log({
-  account: accountPubKey.toHex(),
-  encryption: encryptionPubKey.toHex()
-});
-```
+/** Throws unless `outcome` is `included`: for the transactions that leave no pending state. */
+function included(outcome, what) {
+  if (outcome.status !== 'included') {
+    throw new Error(`${what}: ${outcome.status} ${outcome.dispatchError ?? ''}`);
+  }
+  return outcome;
+}
 
-### 3. Register Account on-Chain (Proof Generation)
+/**
+ * Builds a proof that spends `state` with `build`, submits it as `call`, and commits or discards
+ * `state`'s pending state by the outcome. Every proof that leaves a pending state goes through it.
+ */
+async function transact(state, call, build) {
+  let proof;
+  try {
+    proof = build();
+  } catch (e) {
+    state.discardPendingState(); // a builder that fails partway may leave a pending state
+    throw e;
+  }
+  const outcome = await chain.submit(call, proof.toHex());
+  switch (outcome.status) {
+    case 'included':
+      state.commitPendingState(outcome.leafIndex);
+      if (state.commitment() !== outcome.commitment) throw new Error('state out of sync');
+      store.save(state.toBytes()); // persist after every commit
+      return outcome;
+    case 'refused':
+      state.discardPendingState(); // nothing changed on chain
+      throw new Error(`${call} refused: ${outcome.dispatchError}`);
+    case 'unknown':
+      // Keep the pending state: the transaction may have landed, or may still land. Before the
+      // next proof, look up proof.nullifier() on chain. Once it is spent, replay the update
+      // with state.applyObservedTransition (README "Recovering state"); once you know the
+      // transaction didn't land (its mortal era has passed and the nullifier is unspent),
+      // discard.
+      throw new Error(`${call} outcome unknown: resync on nullifier ${proof.nullifier()}`);
+  }
+}
 
-```javascript
-import { MasterSeed } from '@polymesh/dart-wasm';
+const seed = MasterSeed.fromMnemonic(mnemonic);
+const keys = seed.deriveAccountKeys(0);
+seed.clear();
+const did = await chain.identity(); // the signer's identity (DID), 32 bytes
 
-// Your keys and DID
-const keys = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0);
-const myDid = '0x1234...'; // Your identity
+// 1. Register the account keys, once per account.
+included(await chain.submit('registerAccounts', keys.accountRegistrationProof(did).toHex()), 'registerAccounts');
 
-// Generate registration proof (without submitting to chain)
-const proof = keys.accountRegistrationProof(myDid);
-const proofBytes = proof.toBytes();
-const proofHex = proof.toHex();
+// 2. Register the account for the asset. A registration has no pending state: set the leaf index.
+const registration = keys.accountAssetRegistration(assetId, did);
+const registered = included(
+  await chain.submit('registerAccountAssets', registration.batchedProof().toHex()),
+  'registerAccountAssets',
+);
+const state = registration.accountAssetState();
+state.setLeafIndex(registered.leafIndex);
+store.save(state.toBytes());
 
-console.log('Generated proof - ready to submit to chain');
-// Now use your chain client (Polkadot.js, PolymeshClient, etc.)
-// to submit this proof
-```
+// 3. Mint 1000 to the account (the asset's issuer mints to its own account).
+// `chain.accountLeafPathAndRoot` returns an AccountLeafPathAndRoot, built with AccountLeafPathBuilder.
+const path = await chain.accountLeafPathAndRoot(state.leafIndex());
+await transact(state, 'mintAsset', () => state.assetMintingProof(keys, path, did, 1000n));
 
-### 4. Work with Asset States
+// 4. Transfer 250 to another account in a settlement, and affirm it as the sender.
+// `chain.assetLeafPathAndRoot` returns an AssetLeafPathAndRoot, built with AssetLeafPathBuilder.
+const assetPath = await chain.assetLeafPathAndRoot(assetId);
+const builder = new SettlementBuilder('invoice 42', assetPath.rootBlock(), assetPath.root());
+builder.addAssetPath(assetId, assetPath.path());
+builder.addLeg(new LegBuilder(keys.publicKeys(), receiverPublicKeys, assetState, 250n));
+const settlement = builder.build();
+const created = included(await chain.submit('createSettlement', settlement.toHex()), 'createSettlement');
 
-An `AssetState` holds the asset's encryption keys (`encKeys`, one per auditor and mediator) and its mediators' account public keys (`mediators`). It matches the chain's `confidentialAssets.keys(assetId)` storage value.
-
-```javascript
-import { AssetState } from '@polymesh/dart-wasm';
-
-// Option A: From a Polkadot.js chain query (SCALE bytes)
-const assetId = 42;
-const assetKeys = await api.query.confidentialAssets.keys(assetId);
-const frozen = await api.query.confidentialAssets.assetFrozen(assetId);
-const assetState = new AssetState(assetId, assetKeys.unwrap().toU8a(), frozen.isSome);
-
-// Option B: From hex strings
-const assetStateFromHex = new AssetState(assetId, {
-  encKeys: ['0x5678...', '0xabcd...'], // auditor and mediator encryption public keys
-  mediators: ['0x1234...'],            // mediator account public keys
-});
-
-console.log('Asset ID:', assetState.assetId());
-console.log('Mediators:', assetState.mediatorCount());
-console.log('Encryption keys:', assetState.encryptionKeyCount());
-
-// Without a third argument the constructor sets frozen = false. Pass the chain's frozen
-// status as a boolean (`frozen.isSome` above), never the Codec itself, which throws
-// InvalidInput; or use PolymeshClient.getAssetState.
-console.log('Frozen:', assetState.isFrozen());
-
-// Export asset state
-const assetBytes = assetState.toBytes();
-```
-
-### 5. Deterministic Key Generation
-
-```javascript
-import { MasterSeed } from '@polymesh/dart-wasm';
-
-// The same mnemonic and account always produce the same keys
-const keys1 = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0);
-const keys2 = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0);
-
-// These will be identical
-console.assert(
-  keys1.publicKeys().accountPublicKey().toHex() ===
-  keys2.publicKeys().accountPublicKey().toHex()
+const leg = settlement.encryptedLegs().getLeg(0);
+const senderPath = await chain.accountLeafPathAndRoot(state.leafIndex());
+await transact(state, 'senderAffirmation', () =>
+  state.senderAffirmationProof(
+    keys,
+    senderPath,
+    { settlementRef: created.settlementRef, legId: 0 },
+    leg,
+    { assetId, amount: 250n }, // the leg must be for this asset and amount
+  ),
 );
 
-// Several accounts from one mnemonic, at path m/44'/595'/{account}'/0/0
-const masterSeed = MasterSeed.fromMnemonic(mnemonic);
-const account0 = masterSeed.deriveAccountKeys(0);
-const account1 = masterSeed.deriveAccountKeys(1);
-```
-
-### 6. Decrypt a Settlement Leg as an Auditor or Mediator
-
-```javascript
-import { SettlementLegsEncrypted } from '@polymesh/dart-wasm';
-
-const legs = SettlementLegsEncrypted.fromBytes(encryptedLegBytes);
-
-// Auditor: the encryption key pair is enough. The role is always `Auditor`.
-const auditorView = legs.tryDecryptAsMediatorOrAuditor(auditorKeys.encryptionKeyPair());
-
-// Mediator: also pass the account public key, or the role comes back as `Auditor`.
-const mediatorView = legs.tryDecryptAsMediatorOrAuditor(mediatorKeys.encryptionKeyPair(), {
-  affirmationKey: mediatorKeys.publicKeys().accountPublicKey(),
+// 5. An auditor of the asset reads the legs with its encryption key pair.
+const legs = settlement.encryptedLegs().tryDecryptAsMediatorOrAuditor(auditorKeys.encryptionKeyPair(), {
+  maxAmount: totalSupply, // bounds the decryption time
 });
-
-for (let i = 0; i < mediatorView.legCount(); i++) {
-  const leg = mediatorView.getLeg(i); // undefined if this key can't decrypt leg i
-  if (leg) {
-    // 'Mediator', with roleIndex the index the chain records its affirmation under
-    console.log(i, leg.role, leg.roleIndex, leg.amount); // amount is a bigint
-  }
+for (let i = 0; i < legs.legCount(); i++) {
+  const decrypted = legs.getLeg(i); // undefined if this key can't decrypt leg i
+  if (decrypted) console.log(i, decrypted.role, decrypted.assetId, decrypted.amount); // amount is a bigint
 }
 ```
 
-### 7. Back Up Keys
+The receiver affirms the same way (`receiverAffirmationProof`), and so does a mediator (`AccountKeys.mediatorAffirmationProof`). Once the settlement has executed, the receiver claims (`receiverClaimProof`) and the sender updates its counter (`senderCounterUpdateProof`), each through the same `transact` step. [Flows](README.md#flows) lists the other transactions, and [Pending state](README.md#pending-state-commit-or-discard) states the rule for `PolymeshSigner`'s error codes.
 
-Store a password-encrypted key file, not the mnemonic or the secret keys:
+The repository's examples run this flow against a local development chain: [`examples/node-example.js`](https://github.com/PolymeshAssociation/confidential-assets-wasm/blob/main/examples/node-example.js) (mint, affirm, claim, counter update) and [`examples/node-example-instant-and-revert.js`](https://github.com/PolymeshAssociation/confidential-assets-wasm/blob/main/examples/node-example-instant-and-revert.js) (instant affirmations, a revert, and a refused transaction whose pending state is discarded). They use the `PolymeshClient` build from source; [DEVELOPMENT.md](https://github.com/PolymeshAssociation/confidential-assets-wasm/blob/main/DEVELOPMENT.md#integration-tests-against-a-local-chain) explains how to run them.
 
-```javascript
-import { encryptKeyFile, decryptKeyFile } from '@polymesh/dart-wasm';
+## Next steps
 
-const json = encryptKeyFile(keys, password, 'My account', "m/44'/595'/0'/0/0"); // ~1 s, 128 MiB
-const restored = decryptKeyFile(json, password).accountKeys(); // InvalidPassword if wrong
-```
-
-See [Backing up keys](README.md#backing-up-keys).
-
-### 8. Amounts Are BigInts
-
-```javascript
-const balance = accountState.balance(); // always a bigint
-const amount = 250n;                    // pass amounts as bigints (or safe-integer numbers)
-if (balance >= amount) { /* ... */ }
-accountState.setLeafIndex(BigInt(leafIndexFromIndexer)); // leaf indices are bigints too
-```
-
-## Next Steps
-
-1. **Read the Full Documentation**: See [README.md](README.md) for complete API reference
-2. **Explore Examples**: Check the `examples/` directory for more complex scenarios
-3. **Development Guide**: Read [DEVELOPMENT.md](DEVELOPMENT.md) for integration patterns
-4. **Upgrading from DART v0.1**: Read [MIGRATION.md](MIGRATION.md)
-5. **Learn DART**: Review the [P-DART paper](https://assets.polymesh.network/P-DART-v1.pdf) for protocol details
-6. **Chain Integration**: 
-   - See [README.md - Using with Polkadot.js](README.md#using-with-polkadotjs-without-polymeshclient) for examples
-   - See [DEVELOPMENT.md](DEVELOPMENT.md) for PolymeshClient integration (optional)
-
-## Troubleshooting
-
-### Issue: "Cannot find module '@polymesh/dart-wasm'"
-
-Make sure you've built the package or installed it via npm:
-```bash
-cd polymesh-dart-wasm
-./build.sh
-```
-
-### Issue: "WASM module not initialized"
-
-In the browser (the `pkg-web` build), call the default export `init()` before using other functions. The Node.js and bundler builds load the module on import and need no call:
-```javascript
-await init(); // Important!
-const keys = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0); // Now this works
-```
-
-### Issue: Bundler errors with WASM
-
-Update your bundler config to support WASM modules. See [DEVELOPMENT.md](DEVELOPMENT.md) for specific bundler configurations.
-
-### Issue: "Proof generation" or "Proof verification" errors
-
-Ensure your input data is valid:
-- DIDs should be 32 bytes (64 hex characters)
-- Asset IDs should be valid numbers
-- Keys should come from the same mnemonic
-- `AssetState` keys should come from the chain's `confidentialAssets.keys(assetId)`
-- Proofs and encrypted legs from the DART v0.1 release do not verify on a DART v1 chain. Regenerate them
-
-### Issue: `Invalid leafIndex: expected a bigint from 0 to 2^64 - 1, not 5`
-
-A leaf index was passed as a `number` (or a string, or a `bigint` out of range). Leaf indices are 64-bit values: pass a `bigint`, `5n` or `BigInt(value)`, such as the one `leafIndex()` returns. The error is an `InvalidInput` `DartWasmError` (see [Errors](README.md#errors)).
-
-### Issue: "Invalid mnemonic"
-
-`MasterSeed.fromMnemonic(phrase)` requires a valid BIP-39 mnemonic from the English wordlist: 12, 15, 18, 21 or 24 words with a correct checksum; otherwise it throws an `InvalidInput` error (`Invalid mnemonic: ...`). Generate one with `generateMnemonic()`.
-
-### Issue: `MissingRequiredClaim` when creating an asset
-
-The chain requires the asset creator, auditors and mediators to hold DART role claims from a trusted claim issuer. See [Role Claims](README.md#role-claims). On a development chain, call `client.onboardConfidentialRoles(signer, ["AssetCreator"])` for the issuer and `client.onboardConfidentialRoles(signer, ["Auditor", "Mediator"])` for auditors and mediators; `onboardConfidentialRoles` exists only in a build with the `dev-helpers` feature (`FEATURES=dev-helpers ./build_with_rust_client.sh`). On other chains the trusted issuer calls `trustedIssuer.addConfidentialRoleClaims(did, roles)` for each identity.
-
-## Getting Help
-
-- **Issues**: [GitHub Issues](https://github.com/PolymeshAssociation/confidential-assets-wasm/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/PolymeshAssociation/confidential-assets-wasm/discussions)
-- **Documentation**: [Full API Docs](README.md)
-
-## PolymeshClient vs. Polkadot.js
-
-**Use Polkadot.js if you:**
-- Are building production applications
-- Want minimal dependencies
-- Are already using Polkadot.js in your project
-- Want maximum flexibility with chain interactions
-- Want the smallest bundle size (recommended)
-
-**Use PolymeshClient if you:**
-- Are testing or developing proof generation
-- Want convenience Polymesh-specific operations
-- Are building desktop or Node.js applications (not browser)
-- Don't mind the extra build step (`./build_with_rust_client.sh`)
-- Don't mind the larger bundle size
-
-**To use PolymeshClient**, you must build with:
-```bash
-./build_with_rust_client.sh
-```
-
-This is NOT the default build. The default `./build.sh` creates a minimal bundle with just proof generation APIs.
-
-Both approaches work equally well with the core WASM proof generation!
-
-Happy building! 🚀
+- [README.md](README.md): the rules every integration follows, [troubleshooting](README.md#troubleshooting), and the [examples](README.md#examples).
+- [`docs/RECOVERY.md`](docs/RECOVERY.md): rebuilding a lost account state from the chain.
+- [`docs/KEY_FILE_FORMAT.md`](docs/KEY_FILE_FORMAT.md): the encrypted key file.
+- [MIGRATION.md](MIGRATION.md): upgrading from DART v0.1.
+- The [P-DART paper](https://assets.polymesh.network/P-DART-v1.pdf): the protocol.
+- [GitHub Issues](https://github.com/PolymeshAssociation/confidential-assets-wasm/issues): questions and bugs.

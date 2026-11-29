@@ -17,10 +17,9 @@ fn decode_asset_state(bytes: &[u8]) -> WasmResult<NativeAssetState> {
 
 /// Represents the confidential asset state stored in the asset curve tree.
 ///
-/// This type contains the asset's unique identifier and the encryption public keys
-/// of all mediators and auditors associated with the asset. This information is needed
-/// to encrypt settlement legs so that mediators and auditors can decrypt and verify
-/// confidential transactions.
+/// This type contains the Asset ID, the encryption public keys of the asset's auditors and
+/// mediators, the mediators' account public keys, and whether the asset is frozen. Settlement legs
+/// are encrypted to these keys, so that the mediators and auditors can decrypt them.
 ///
 /// # Examples
 /// ```javascript
@@ -51,7 +50,7 @@ impl AssetState {
     /// `confidentialAssets.assetFrozen(assetId)` values.
     ///
     /// # Arguments
-    /// * `assetId` - The unique identifier for this confidential asset (as a number).
+    /// * `assetId` - The Asset ID, an integer `number` from 0 to 2^32 - 1.
     /// * `assetKeys` - An `AssetKeysLike`: the SCALE-encoded `AssetKeys` as a hex string, a
     ///   `Uint8Array`, an `ArrayBuffer` or a Polkadot.js `Codec` (the chain's `Keys` value, such
     ///   as `keys.unwrap()`), or an object `{ encKeys, mediators }` (or `enc_keys`, the chain's
@@ -62,10 +61,8 @@ impl AssetState {
     ///   `false`. Pass a boolean, such as the chain's `assetFrozen(assetId).isSome`, not the
     ///   Codec itself.
     ///
-    /// # Returns
-    /// A new `AssetState` object.
-    ///
     /// # Errors
+    /// * `InvalidInput` if `assetId` isn't an integer `number` from 0 to 2^32 - 1.
     /// * `DecodeFailed` if the bytes don't decode, or any key isn't a point on the curve or is the
     ///   identity, and `TrailingBytes` if the bytes have data after the keys.
     /// * In the object form, a key that doesn't parse throws what it throws on its own (same
@@ -106,16 +103,7 @@ impl AssetState {
         })
     }
 
-    /// Gets the unique asset identifier.
-    ///
-    /// # Returns
-    /// The asset ID as a number.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const assetId = assetState.assetId();
-    /// console.log('Asset ID:', assetId);
-    /// ```
+    /// The Asset ID.
     #[wasm_bindgen(js_name = assetId)]
     pub fn asset_id(&self) -> AssetId {
         self.inner.asset_id
@@ -123,11 +111,8 @@ impl AssetState {
 
     /// Gets the leaf index of this asset in the asset curve tree.
     ///
-    /// The leaf index is used to retrieve the asset's curve tree path for settlement proofs.
-    /// Currently this is the same as the asset ID, but may change in future versions.
-    ///
-    /// # Returns
-    /// The leaf index as a `bigint` (u64).
+    /// It is the Asset ID, as a `bigint`: the chain inserts each asset at the leaf of its ID. Pass
+    /// it to `AssetCurveTree.getLeafPathAndRoot` for a settlement's asset path.
     ///
     /// # Example
     /// ```javascript
@@ -140,10 +125,7 @@ impl AssetState {
         self.inner.asset_id as _
     }
 
-    /// Gets the number of mediators associated with this asset.
-    ///
-    /// # Returns
-    /// The count of mediators as a number.
+    /// The number of the asset's mediators (their account public keys).
     ///
     /// # Example
     /// ```javascript
@@ -182,13 +164,10 @@ impl AssetState {
         self.inner.keys.enc_keys.len()
     }
 
-    /// Exports the asset state as a JSON string for debugging purposes.
-    ///
-    /// # Returns
-    /// A JSON string representation of the asset state.
+    /// The asset state as a JSON string, for debugging.
     ///
     /// # Errors
-    /// * Throws an error if serialization to JSON fails.
+    /// * `Internal` if serialization fails, which indicates a bug.
     ///
     /// # Example
     /// ```javascript

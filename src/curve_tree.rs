@@ -61,9 +61,6 @@ impl FeeAccountLeafPathAndRoot {
     /// The block of the fee account tree root this path ends at, read from the path (no request to the
     /// node). A proof built from it is against this block's root.
     ///
-    /// # Returns
-    /// The block number, a `number`.
-    ///
     /// # Example
     /// ```javascript
     /// const pathAndRoot = await feeAccountCurveTree.getLeafPathAndRoot(leafIndex);
@@ -92,9 +89,6 @@ impl AccountLeafPathAndRoot {
     /// The block of the account tree root this path ends at, read from the path (no request to the
     /// node). A proof built from it names the same block as its `rootBlock()`.
     ///
-    /// # Returns
-    /// The block number, a `number`.
-    ///
     /// # Example
     /// ```javascript
     /// const pathAndRoot = await accountCurveTree.getLeafPathAndRoot(leafIndex);
@@ -120,15 +114,11 @@ wasm_codec!(AssetLeafPathAndRoot, path: NativeAssetLeafPathAndRoot, "asset leaf 
 
 #[wasm_bindgen]
 impl AssetLeafPathAndRoot {
-    /// Extracts the asset tree root from the path and root.
-    ///
-    /// The root represents the commitment to all asset states in the tree at a specific block.
-    ///
-    /// # Returns
-    /// An `AssetTreeRoot` instance.
+    /// The asset tree root this path ends at: the commitment to every asset state in the tree at
+    /// `rootBlock()`. A `SettlementBuilder` takes it.
     ///
     /// # Errors
-    /// * Throws an error if the root cannot be extracted from the path.
+    /// * `DecodeFailed` if the path's root doesn't decode (`Failed to get asset tree root: ...`).
     ///
     /// # Example
     /// ```javascript
@@ -147,9 +137,6 @@ impl AssetLeafPathAndRoot {
     /// node). It is the block a `SettlementBuilder` built with this path's `root()` takes, and the
     /// block the settlement proof names (`SettlementProof.rootBlock()`).
     ///
-    /// # Returns
-    /// The block number, a `number`.
-    ///
     /// # Example
     /// ```javascript
     /// const pathAndRoot = await assetCurveTree.getLeafPathAndRoot(leafIndex);
@@ -163,9 +150,6 @@ impl AssetLeafPathAndRoot {
     /// The asset's curve tree path, without the root: what `SettlementBuilder.addAssetPath`
     /// takes. With `root()` and `rootBlock()` it builds a settlement from one
     /// `getLeafPathAndRoot` read, so the path, the root and the block all come from one block.
-    ///
-    /// # Returns
-    /// An `AssetLeafPath`.
     ///
     /// # Example
     /// ```javascript
@@ -778,6 +762,7 @@ type AssetLeafPathBuilderType = CurveTreeWithBackend<
 /// ```javascript
 /// const assetCurveTree = await client.getAssetCurveTree();
 /// const blockNumber = await assetCurveTree.getLastBlockNumber();
+/// if (blockNumber === 0) throw new Error("the tree has no root yet");
 /// const leafIndex = assetState.leafIndex();
 ///
 /// // Create the builder
@@ -825,23 +810,21 @@ impl AssetLeafPathBuilder {
     ///
     /// # Arguments
     /// * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from `assetState.leafIndex()`)
-    /// * `height` - The height of the tree at `block_number`: read it with
+    /// * `height` - The height of the tree at `blockNumber`: read it with
     ///   `PolymeshClient.getAssetTreeHeight(blockNumber)`. The chain grows the tree as it fills (a Polymesh
     ///   v8.2.1 chain starts at 1), so don't hard-code it.
     /// * `blockNumber` - The block number at which to build the path
     ///
-    /// # Returns
-    /// A new `AssetLeafPathBuilder` instance ready to collect tree data.
-    ///
     /// # Errors
-    /// * `InvalidInput` if `leaf_index` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
-    ///   or wrapped: `-1n`, `0` and `"0"` all throw), or if `height` or `block_number` isn't an
-    ///   integer `number` in range.
+    /// * `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+    ///   or wrapped: `-1n`, `0` and `"0"` all throw), if `height` isn't an integer `number` from
+    ///   0 to 255, or if `blockNumber` isn't an integer `number` from 0 to 2^32 - 1.
     ///
     /// # Example
     /// ```javascript
     /// const assetCurveTree = await client.getAssetCurveTree();
     /// const blockNumber = await assetCurveTree.getLastBlockNumber();
+    /// if (blockNumber === 0) throw new Error("the tree has no root yet");
     /// const leafIndex = assetState.leafIndex();
     /// const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
     /// ```
@@ -865,10 +848,7 @@ impl AssetLeafPathBuilder {
 
     /// Returns the `L` parameter of the asset tree.
     ///
-    /// This represents the branching factor (arity) of the tree - how many children each node has.
-    ///
-    /// # Returns
-    /// The tree arity as a number: 64 for the asset tree in DART v1.
+    /// The tree's arity, how many children each inner node has: 64 for the asset tree in DART v1.
     ///
     /// # Example
     /// ```javascript
@@ -881,10 +861,8 @@ impl AssetLeafPathBuilder {
 
     /// Returns the `M` parameter of the asset tree.
     ///
-    /// This represents the maximum number of children stored in each compressed inner node.
-    ///
-    /// # Returns
-    /// The compression parameter as a number: 1 in DART v1.
+    /// The compression parameter, the number of children each compressed inner node stores: 1 in
+    /// DART v1.
     ///
     /// # Example
     /// ```javascript
@@ -895,13 +873,8 @@ impl AssetLeafPathBuilder {
         ASSET_TREE_M
     }
 
-    /// Gets the list of inner node locations that need to be queried from the blockchain.
-    ///
-    /// Returns an array of SCALE-encoded node locations. These should be used to query
-    /// the on-chain storage for inner nodes.
-    ///
-    /// # Returns
-    /// An array of `Uint8Array` values, each representing a SCALE-encoded node location.
+    /// The SCALE-encoded locations of the inner nodes the path needs, to read from the chain and
+    /// pass to `setNodeAtIndex` by their index in this array.
     ///
     /// # Example
     /// ```javascript
@@ -922,12 +895,8 @@ impl AssetLeafPathBuilder {
             .collect()
     }
 
-    /// Gets the list of leaf indices that need to be queried from the blockchain.
-    ///
-    /// Returns all sibling leaf indices along the path to the target leaf.
-    ///
-    /// # Returns
-    /// An array of leaf indices (as numbers).
+    /// The indices of the leaves the path needs: the target leaf and its siblings. These are the
+    /// indices from `minLeafIndex()` up to, not including, `maxLeafIndex()`.
     ///
     /// # Example
     /// ```javascript
@@ -943,12 +912,8 @@ impl AssetLeafPathBuilder {
         self.tree.backend.leaf_indices.clone()
     }
 
-    /// Gets the minimum leaf index that needs to be queried.
-    ///
-    /// Combined with `maxLeafIndex()`, this defines a range of leaves to query.
-    ///
-    /// # Returns
-    /// The minimum leaf index as a number.
+    /// The first leaf index the path needs (inclusive). With `maxLeafIndex()`, which is
+    /// exclusive, it gives the range of leaves to read.
     ///
     /// # Example
     /// ```javascript
@@ -965,12 +930,8 @@ impl AssetLeafPathBuilder {
         self.tree.backend.get_min_leaf_index()
     }
 
-    /// Gets the maximum leaf index that needs to be queried.
-    ///
-    /// Combined with `minLeafIndex()`, this defines a range of leaves to query.
-    ///
-    /// # Returns
-    /// The maximum leaf index as a number (exclusive - use `i < maxLeaf` in loops).
+    /// One past the last leaf index the path needs (exclusive): read the leaves `i` with
+    /// `minLeafIndex() <= i < maxLeafIndex()`.
     ///
     /// # Example
     /// ```javascript
@@ -1023,7 +984,7 @@ impl AssetLeafPathBuilder {
     ///   prefix), or `null`/`undefined` to remove it
     ///
     /// # Errors
-    /// * `InvalidInput` if `leaf_index` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+    /// * `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
     ///   or wrapped: `-1n`, `0` and `"0"` all throw).
     /// * `InvalidInput` if the leaf is not a `Uint8Array`, a hex string, `null` or `undefined`
     ///   (a number or an array is not coerced).
@@ -1061,12 +1022,13 @@ impl AssetLeafPathBuilder {
     /// The location index corresponds to the position in the array returned by `nodeLocations()`.
     ///
     /// # Arguments
-    /// * `locationIndex` - The index in the node locations array
+    /// * `locationIndex` - The index in the `nodeLocations()` array, an integer `number`
     /// * `node` - The SCALE-encoded inner node, as a `Uint8Array` or a hex string (`0x`, `0X` or no
     ///   prefix), or `null`/`undefined` to remove it
     ///
     /// # Errors
-    /// * Throws an error if the location index is out of bounds.
+    /// * `InvalidInput` if `locationIndex` isn't an integer `number` from 0 to 2^32 - 1, or is
+    ///   not less than the length of `nodeLocations()`.
     /// * `InvalidInput` if the node is not a `Uint8Array`, a hex string, `null` or `undefined`
     ///   (a number or an array is not coerced).
     /// * `DecodeFailed` if the node data cannot be decoded, or `TrailingBytes` if data follows it.
@@ -1107,12 +1069,9 @@ impl AssetLeafPathBuilder {
     /// Constructs the curve tree path from the target leaf to the root using the leaves and nodes
     /// that have been set. The root itself is not included in the result.
     ///
-    /// # Returns
-    /// An `AssetLeafPath` instance containing the curve tree path.
-    ///
     /// # Errors
-    /// * Throws an error if required leaves or nodes have not been set.
-    /// * Throws an error if the path cannot be constructed.
+    /// * `InvalidInput` if the path can't be built from the leaves and nodes set, for example
+    ///   when a node it needs is missing (`Failed to build asset leaf path: ...`).
     ///
     /// # Example
     /// ```javascript
@@ -1141,12 +1100,10 @@ impl AssetLeafPathBuilder {
     /// Constructs the complete curve tree path from the target leaf to the root, including the root value.
     /// This is the most common method used as proofs typically require both the path and the root.
     ///
-    /// # Returns
-    /// An `AssetLeafPathAndRoot` instance containing both the curve tree path and the root.
-    ///
     /// # Errors
-    /// * Throws an error if required leaves, nodes, or root have not been set.
-    /// * Throws an error if the path cannot be constructed.
+    /// * `InvalidInput` if the root isn't set, or the path can't be built from the leaves and
+    ///   nodes set, for example when a node it needs is missing (`Failed to build asset leaf path
+    ///   and root: ...`).
     ///
     /// # Example
     /// ```javascript
@@ -1218,6 +1175,7 @@ type AccountLeafPathBuilderType = CurveTreeWithBackend<
 /// ```javascript
 /// const accountCurveTree = await client.getAccountCurveTree();
 /// const blockNumber = await accountCurveTree.getLastBlockNumber();
+/// if (blockNumber === 0) throw new Error("the tree has no root yet");
 /// const leafIndex = accountState.leafIndex();
 ///
 /// // Create the builder
@@ -1265,23 +1223,21 @@ impl AccountLeafPathBuilder {
     ///
     /// # Arguments
     /// * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from account state)
-    /// * `height` - The height of the tree at `block_number`: read it with
+    /// * `height` - The height of the tree at `blockNumber`: read it with
     ///   `PolymeshClient.getAccountTreeHeight(blockNumber)`. The chain grows the tree as it fills (a Polymesh
     ///   v8.2.1 chain starts at 1), so don't hard-code it.
     /// * `blockNumber` - The block number at which to build the path
     ///
-    /// # Returns
-    /// A new `AccountLeafPathBuilder` instance ready to collect tree data.
-    ///
     /// # Errors
-    /// * `InvalidInput` if `leaf_index` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
-    ///   or wrapped: `-1n`, `0` and `"0"` all throw), or if `height` or `block_number` isn't an
-    ///   integer `number` in range.
+    /// * `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+    ///   or wrapped: `-1n`, `0` and `"0"` all throw), if `height` isn't an integer `number` from
+    ///   0 to 255, or if `blockNumber` isn't an integer `number` from 0 to 2^32 - 1.
     ///
     /// # Example
     /// ```javascript
     /// const accountCurveTree = await client.getAccountCurveTree();
     /// const blockNumber = await accountCurveTree.getLastBlockNumber();
+    /// if (blockNumber === 0) throw new Error("the tree has no root yet");
     /// const leafIndex = accountState.leafIndex();
     /// const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
     /// ```
@@ -1305,10 +1261,8 @@ impl AccountLeafPathBuilder {
 
     /// Returns the `L` parameter of the account tree.
     ///
-    /// This represents the branching factor (arity) of the tree - how many children each node has.
-    ///
-    /// # Returns
-    /// The tree arity as a number: 64 for the account tree in DART v1.
+    /// The tree's arity, how many children each inner node has: 64 for the account tree in DART
+    /// v1.
     ///
     /// # Example
     /// ```javascript
@@ -1321,10 +1275,8 @@ impl AccountLeafPathBuilder {
 
     /// Returns the `M` parameter of the account tree.
     ///
-    /// This represents the maximum number of children stored in each compressed inner node.
-    ///
-    /// # Returns
-    /// The compression parameter as a number: 1 in DART v1.
+    /// The compression parameter, the number of children each compressed inner node stores: 1 in
+    /// DART v1.
     ///
     /// # Example
     /// ```javascript
@@ -1335,13 +1287,8 @@ impl AccountLeafPathBuilder {
         ACCOUNT_TREE_M
     }
 
-    /// Gets the list of inner node locations that need to be queried from the blockchain.
-    ///
-    /// Returns an array of SCALE-encoded node locations. These should be used to query
-    /// the on-chain storage for inner nodes.
-    ///
-    /// # Returns
-    /// An array of `Uint8Array` values, each representing a SCALE-encoded node location.
+    /// The SCALE-encoded locations of the inner nodes the path needs, to read from the chain and
+    /// pass to `setNodeAtIndex` by their index in this array.
     ///
     /// # Example
     /// ```javascript
@@ -1362,12 +1309,8 @@ impl AccountLeafPathBuilder {
             .collect()
     }
 
-    /// Gets the list of leaf indices that need to be queried from the blockchain.
-    ///
-    /// Returns all sibling leaf indices along the path to the target leaf.
-    ///
-    /// # Returns
-    /// An array of leaf indices (as numbers).
+    /// The indices of the leaves the path needs: the target leaf and its siblings. These are the
+    /// indices from `minLeafIndex()` up to, not including, `maxLeafIndex()`.
     ///
     /// # Example
     /// ```javascript
@@ -1383,12 +1326,8 @@ impl AccountLeafPathBuilder {
         self.tree.backend.leaf_indices.clone()
     }
 
-    /// Gets the minimum leaf index that needs to be queried.
-    ///
-    /// Combined with `maxLeafIndex()`, this defines a range of leaves to query.
-    ///
-    /// # Returns
-    /// The minimum leaf index as a number.
+    /// The first leaf index the path needs (inclusive). With `maxLeafIndex()`, which is
+    /// exclusive, it gives the range of leaves to read.
     ///
     /// # Example
     /// ```javascript
@@ -1405,12 +1344,8 @@ impl AccountLeafPathBuilder {
         self.tree.backend.get_min_leaf_index()
     }
 
-    /// Gets the maximum leaf index that needs to be queried.
-    ///
-    /// Combined with `minLeafIndex()`, this defines a range of leaves to query.
-    ///
-    /// # Returns
-    /// The maximum leaf index as a number (exclusive - use `i < maxLeaf` in loops).
+    /// One past the last leaf index the path needs (exclusive): read the leaves `i` with
+    /// `minLeafIndex() <= i < maxLeafIndex()`.
     ///
     /// # Example
     /// ```javascript
@@ -1463,7 +1398,7 @@ impl AccountLeafPathBuilder {
     ///   prefix), or `null`/`undefined` to remove it
     ///
     /// # Errors
-    /// * `InvalidInput` if `leaf_index` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+    /// * `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
     ///   or wrapped: `-1n`, `0` and `"0"` all throw).
     /// * `InvalidInput` if the leaf is not a `Uint8Array`, a hex string, `null` or `undefined`
     ///   (a number or an array is not coerced).
@@ -1501,12 +1436,13 @@ impl AccountLeafPathBuilder {
     /// The location index corresponds to the position in the array returned by `nodeLocations()`.
     ///
     /// # Arguments
-    /// * `locationIndex` - The index in the node locations array
+    /// * `locationIndex` - The index in the `nodeLocations()` array, an integer `number`
     /// * `node` - The SCALE-encoded inner node, as a `Uint8Array` or a hex string (`0x`, `0X` or no
     ///   prefix), or `null`/`undefined` to remove it
     ///
     /// # Errors
-    /// * Throws an error if the location index is out of bounds.
+    /// * `InvalidInput` if `locationIndex` isn't an integer `number` from 0 to 2^32 - 1, or is
+    ///   not less than the length of `nodeLocations()`.
     /// * `InvalidInput` if the node is not a `Uint8Array`, a hex string, `null` or `undefined`
     ///   (a number or an array is not coerced).
     /// * `DecodeFailed` if the node data cannot be decoded, or `TrailingBytes` if data follows it.
@@ -1547,12 +1483,10 @@ impl AccountLeafPathBuilder {
     /// Constructs the complete curve tree path from the target leaf to the root, including the root value.
     /// This is used when generating zero-knowledge proofs about account states.
     ///
-    /// # Returns
-    /// An `AccountLeafPathAndRoot` instance containing both the curve tree path and the root.
-    ///
     /// # Errors
-    /// * Throws an error if required leaves, nodes, or root have not been set.
-    /// * Throws an error if the path cannot be constructed.
+    /// * `InvalidInput` if the root isn't set, or the path can't be built from the leaves and
+    ///   nodes set, for example when a node it needs is missing (`Failed to build account leaf
+    ///   path and root: ...`).
     ///
     /// # Example
     /// ```javascript

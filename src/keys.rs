@@ -44,14 +44,13 @@ const DEFAULT_MNEMONIC_WORDS: u32 = 24;
 /// * `words` - The number of words: 12, 15, 18, 21 or 24. Defaults to 24 when omitted
 ///   (`undefined`).
 ///
-/// # Returns
-/// The mnemonic, its words separated by single spaces.
+/// The words of the mnemonic are separated by single spaces.
 ///
 /// # Errors
 /// * Throws an `InvalidInput` error if `words` isn't the number 12, 15, 18, 21 or 24
 ///   (`Invalid words: expected 12, 15, 18, 21 or 24, not …`). Nothing is coerced: `null`,
 ///   `false`, `"12"` and `12.5` are rejected.
-/// * Throws an error if the system random number generator is unavailable.
+/// * Throws `Internal` if the system random number generator is unavailable.
 ///
 /// # Example
 /// ```javascript
@@ -269,16 +268,18 @@ pub struct MasterSeed {
 impl MasterSeed {
     /// Creates a MasterSeed from a BIP-39 mnemonic (English wordlist).
     ///
-    /// The phrase and passphrase are NFKD-normalised and the phrase's whitespace is ignored, per
-    /// BIP-39. The 64-byte BIP-39 seed (PBKDF2-HMAC-SHA512, 2048 rounds) is the master seed.
+    /// The mnemonic and passphrase are NFKD-normalised and the mnemonic's whitespace is ignored,
+    /// per BIP-39. The 64-byte BIP-39 seed (PBKDF2-HMAC-SHA512, 2048 rounds) is the master seed.
     ///
     /// # Arguments
-    /// * `phrase` - A 12, 15, 18, 21 or 24-word mnemonic.
+    /// * `mnemonic` - A 12, 15, 18, 21 or 24-word mnemonic.
     /// * `passphrase` - The optional BIP-39 passphrase. Defaults to the empty string.
     ///
     /// # Errors
-    /// * Throws an error if a word isn't in the English wordlist, the word count is wrong, or
-    ///   the checksum doesn't match.
+    /// * Throws `InvalidInput` if `mnemonic` or `passphrase` isn't a string (`passphrase` may also
+    ///   be `null` or `undefined`), or `mnemonic` isn't a valid mnemonic: a word isn't in the
+    ///   English wordlist, the word count is wrong, or the checksum doesn't match
+    ///   (`Invalid mnemonic: ...`).
     ///
     /// # Example
     /// ```javascript
@@ -286,14 +287,14 @@ impl MasterSeed {
     /// ```
     #[wasm_bindgen(js_name = fromMnemonic)]
     pub fn from_mnemonic_js(
-        #[wasm_bindgen(unchecked_param_type = "string")] phrase: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string")] mnemonic: JsValue,
         #[wasm_bindgen(unchecked_optional_param_type = "string | null")] passphrase: Option<
             JsValue,
         >,
     ) -> Result<MasterSeed, JsValue> {
         // Never through wasm-bindgen's `String` glue (see `parse_string`).
         // Both are zeroized here, and their copies in `from_mnemonic`.
-        let phrase = Zeroizing::new(crate::convert::parse_string(&phrase, "mnemonic")?);
+        let phrase = Zeroizing::new(crate::convert::parse_string(&mnemonic, "mnemonic")?);
         let passphrase = Zeroizing::new(crate::convert::parse_optional_string(
             passphrase,
             "passphrase",
@@ -311,7 +312,8 @@ impl MasterSeed {
     /// * `seed` - At least 32 bytes.
     ///
     /// # Errors
-    /// * Throws an error if the seed is shorter than 32 bytes.
+    /// * Throws `InvalidInput` if `seed` isn't a `Uint8Array`, or is shorter than 32 bytes
+    ///   (`Invalid master seed: ...`).
     #[wasm_bindgen(js_name = fromBytes)]
     pub fn from_bytes_js(
         #[wasm_bindgen(unchecked_param_type = "Uint8Array")] seed: JsValue,
@@ -339,8 +341,7 @@ impl MasterSeed {
     /// # Arguments
     /// * `account` - The account index, an integer from 0 to 2^31 - 1.
     ///
-    /// # Returns
-    /// The account's `AccountKeys`. The same seed and account always give the same keys.
+    /// The same seed and account always give the same keys.
     ///
     /// # Errors
     /// * Throws an `InvalidInput` error if `account` isn't a number that is an integer from 0 to
@@ -541,21 +542,24 @@ impl AccountKeys {
     /// Restores account keys from the private key returned by `toSecretKeyHex()`.
     ///
     /// # Arguments
-    /// * `hex` - The private key hex, with or without a `0x` prefix.
+    /// * `secretKeyHex` - The private key hex, with or without a `0x` prefix.
     ///
     /// # Errors
-    /// * Throws an error if the hex is invalid, or isn't exactly one SCALE-encoded `AccountKeys`
-    ///   (trailing bytes are rejected).
-    /// * Throws an error if the keys aren't consistent: a public key that isn't a valid point, a
-    ///   zero secret key, or a public key that doesn't match its secret key.
+    /// * Throws `InvalidInput` if `secretKeyHex` isn't a string or isn't hex (`Invalid secret key
+    ///   hex`; the message never quotes the input).
+    /// * Throws `DecodeFailed` if the bytes aren't one SCALE-encoded `AccountKeys`, or
+    ///   `TrailingBytes` if data follows them.
+    /// * Throws `DecodeFailed` if a public key isn't a valid point or a secret key is zero, and
+    ///   `KeyMismatch` if a public key doesn't match its secret key.
     #[wasm_bindgen(js_name = fromSecretKeyHex)]
     pub fn from_secret_key_hex_js(
-        #[wasm_bindgen(unchecked_param_type = "string")] hex: JsValue,
+        #[wasm_bindgen(js_name = secretKeyHex, unchecked_param_type = "string")]
+        secret_key_hex: JsValue,
     ) -> Result<AccountKeys, JsValue> {
         // Never through wasm-bindgen's `String` glue (see `parse_string`).
         Ok(Self::from_secret_key_hex(crate::convert::parse_string(
-            &hex,
-            "secret key hex",
+            &secret_key_hex,
+            "secretKeyHex",
         )?)?)
     }
 
@@ -563,9 +567,6 @@ impl AccountKeys {
     ///
     /// Public keys can be safely shared and are used for account registration,
     /// receiving settlements, and encryption.
-    ///
-    /// # Returns
-    /// An `AccountPublicKeys` object containing both the account public key and encryption public key.
     ///
     /// # Example
     /// ```javascript
@@ -583,9 +584,6 @@ impl AccountKeys {
     ///
     /// The encryption key pair is used to decrypt settlement leg information and
     /// encrypted transaction data.
-    ///
-    /// # Returns
-    /// An `EncryptionKeyPair` object containing the encryption secret key.
     ///
     /// # Example
     /// ```javascript
@@ -610,8 +608,7 @@ impl AccountKeys {
     ///   - Hex string with or without "0x" prefix (e.g., "0x1234...")
     ///   - 32-byte `Uint8Array`
     ///
-    /// # Returns
-    /// An `AccountRegistrationProof` that can be submitted to the blockchain.
+    /// Submit the proof with `PolymeshSigner.registerAccount()`.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if the DID isn't 32 bytes as a `Uint8Array` or hex.
@@ -648,7 +645,7 @@ impl AccountKeys {
     /// the asset while maintaining confidentiality.
     ///
     /// # Arguments
-    /// * `assetId` - The numeric identifier of the confidential asset.
+    /// * `assetId` - The Asset ID, an integer `number` from 0 to 2^32 - 1.
     /// * `did` - The identity ID (DID) of the account holder. Accepts:
     ///   - Hex string with or without "0x" prefix (e.g., "0x1234...")
     ///   - 32-byte `Uint8Array`
@@ -657,11 +654,12 @@ impl AccountKeys {
     ///   state from the keys, so a host that registers with a counter other than 0 must keep it
     ///   to recover the state.
     ///
-    /// # Returns
-    /// An `AccountAssetRegistration` containing both the proof and the initial account state.
+    /// The result holds the proof, to submit with `PolymeshSigner.registerAccountAsset()`, and
+    /// the account's initial state.
     ///
     /// # Errors
-    /// * Throws `InvalidInput` if the DID isn't 32 bytes as a `Uint8Array` or hex.
+    /// * Throws `InvalidInput` if `assetId` isn't an integer `number` from 0 to 2^32 - 1, or the
+    ///   DID isn't 32 bytes as a `Uint8Array` or hex.
     /// * Throws an `InvalidInput` error if `counter` isn't `undefined` or a number that is an
     ///   integer from 0 to 65535. Nothing is coerced.
     /// * Throws `ProofFailed` if proof generation fails.
@@ -728,8 +726,7 @@ impl AccountKeys {
     ///   `InstantSettlementProof`, as 32 bytes (hex string or `Uint8Array`, e.g.
     ///   `PolymeshSigner.accountIdBytes()`). Omit it for a standalone transaction.
     ///
-    /// # Returns
-    /// A `MediatorAffirmationProof` that can be submitted to the blockchain.
+    /// Submit the proof with `PolymeshSigner.mediatorAffirmation()`.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, if one of their fields
@@ -738,6 +735,7 @@ impl AccountKeys {
     /// * Throws `DecryptFailed` if decryption fails.
     /// * Throws `AssetMismatch` or `AmountMismatch` if the asset ID or amount does not match.
     /// * Throws `NotMediator` if the account is not a mediator for the leg.
+    /// * Throws `ProofFailed` if proof generation fails.
     ///
     /// # Example
     /// ```javascript
@@ -840,8 +838,8 @@ impl EncryptionKeyPair {
 /// # Example
 /// ```javascript
 /// const proof = accountKeys.accountRegistrationProof(myDid);
-/// const result = await signer.registerAccount(proof);
-/// console.log('Account registered with leaf index:', result.leafIndex());
+/// const blockHash = await signer.registerAccount(proof);
+/// console.log('Account registered in block:', blockHash);
 /// ```
 #[wasm_bindgen]
 pub struct AccountRegistrationProof {
@@ -912,14 +910,11 @@ impl AccountPublicKeys {
     ///   - An object `{ accountPublicKey, encryptionPublicKey }`, each field in any form the
     ///     `AccountPublicKey` and `EncryptionPublicKey` constructors accept (the `toJs()` form)
     ///
-    /// # Returns
-    /// A new `AccountPublicKeys` object.
-    ///
     /// # Errors
     /// * `InvalidInput` if the input is none of these forms (a number, an array, another key
     ///   class, an object whose getter or `toU8a()` throws), or a hex string isn't hex.
-    /// * `DecodeFailed` if the bytes don't decode as the two keys or a key is not a point on the
-    ///   curve, and `TrailingBytes` if data follows them.
+    /// * `DecodeFailed` if the bytes don't decode as the two keys, or a key is not a point on the
+    ///   curve or is the identity, and `TrailingBytes` if data follows them.
     ///
     /// # Example
     /// ```javascript
@@ -944,10 +939,7 @@ impl AccountPublicKeys {
         )?))
     }
 
-    /// Extracts the account public key component.
-    ///
-    /// # Returns
-    /// The `AccountPublicKey` used for account identification in the curve tree.
+    /// The account public key, which identifies the account and signs its affirmations.
     ///
     /// # Example
     /// ```javascript
@@ -958,10 +950,7 @@ impl AccountPublicKeys {
         self.account
     }
 
-    /// Extracts the encryption public key component.
-    ///
-    /// # Returns
-    /// The `EncryptionPublicKey` used for encrypting data to this account.
+    /// The encryption public key, which settlement legs are encrypted to for this account.
     ///
     /// # Example
     /// ```javascript
@@ -972,13 +961,11 @@ impl AccountPublicKeys {
         self.encryption
     }
 
-    /// Exports the public keys as a JSON string for debugging purposes.
-    ///
-    /// # Returns
-    /// A JSON string representation of the public keys.
+    /// The public keys as a JSON string, `{"encryptionPublicKey":"0x…","accountPublicKey":"0x…"}`,
+    /// for debugging.
     ///
     /// # Errors
-    /// * Throws an error if serialization to JSON fails.
+    /// * `Internal` if serialization fails, which indicates a bug.
     ///
     /// # Example
     /// ```javascript
@@ -991,7 +978,11 @@ impl AccountPublicKeys {
             .map_err(JsValue::from)
     }
 
-    /// Exports the public keys as a JsValue for interoperability.
+    /// The public keys as a plain object of `0x` hex strings, the object form the constructor
+    /// takes.
+    ///
+    /// # Errors
+    /// * `Internal` if serialization fails, which indicates a bug.
     #[wasm_bindgen(js_name = toJs, unchecked_return_type = "{ accountPublicKey: string; encryptionPublicKey: string }")]
     pub fn to_js(&self) -> Result<JsValue, JsValue> {
         serde_wasm_bindgen::to_value(self)
@@ -1046,15 +1037,12 @@ impl AccountPublicKey {
     ///   - A 32-byte `Uint8Array` or `ArrayBuffer`
     ///   - A Polkadot.js `Codec` object whose `.toU8a()` returns a 32-byte `Uint8Array`
     ///
-    /// # Returns
-    /// A new `AccountPublicKey` object.
-    ///
     /// # Errors
     /// * `InvalidInput` if the input is none of these forms: a number, an array, an
     ///   `EncryptionPublicKey` or `AccountPublicKeys`, an object whose getter or `toU8a()`
     ///   throws, or a string that isn't hex.
-    /// * `DecodeFailed` if the bytes are not one key or not a point on the curve, and
-    ///   `TrailingBytes` if data follows the key.
+    /// * `DecodeFailed` if the bytes are not one key, not a point on the curve, or the identity,
+    ///   and `TrailingBytes` if data follows the key.
     ///
     /// # Example
     /// ```javascript
@@ -1127,15 +1115,12 @@ impl EncryptionPublicKey {
     ///   - A 32-byte `Uint8Array` or `ArrayBuffer`
     ///   - A Polkadot.js `Codec` object whose `.toU8a()` returns a 32-byte `Uint8Array`
     ///
-    /// # Returns
-    /// A new `EncryptionPublicKey` object.
-    ///
     /// # Errors
     /// * `InvalidInput` if the input is none of these forms: a number, an array, an
     ///   `AccountPublicKey` or `AccountPublicKeys`, an object whose getter or `toU8a()` throws,
     ///   or a string that isn't hex.
-    /// * `DecodeFailed` if the bytes are not one key or not a point on the curve, and
-    ///   `TrailingBytes` if data follows the key.
+    /// * `DecodeFailed` if the bytes are not one key, not a point on the curve, or the identity,
+    ///   and `TrailingBytes` if data follows the key.
     ///
     /// # Example
     /// ```javascript

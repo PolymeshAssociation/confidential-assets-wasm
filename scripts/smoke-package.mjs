@@ -10,6 +10,8 @@
 // It checks that:
 //   - the installed package is `@polymesh/dart-wasm` at Cargo.toml's `[package]` version, holds
 //     exactly the files listed in EXPECTED_FILES below, and every path in its `exports` exists;
+//   - every relative link in a shipped Markdown file points to a file the package holds (links to
+//     repository-only files, such as examples/ or DEVELOPMENT.md, must be absolute GitHub URLs);
 //   - `require('@polymesh/dart-wasm')` resolves to the Node.js build and works, and exports no
 //     polymesh-client API (`PolymeshClient`, `PolymeshSigner`);
 //   - `import` of `@polymesh/dart-wasm` resolves to the same Node.js build, and gives the same
@@ -44,12 +46,16 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const EXPECTED_FILES = [
     'LICENSE',
     'MIGRATION.md',
+    'QUICKSTART.md',
     'README.md',
     'bundler/package.json',
     'bundler/polymesh_dart_wasm.d.ts',
     'bundler/polymesh_dart_wasm.js',
     'bundler/polymesh_dart_wasm_bg.js',
     'bundler/polymesh_dart_wasm_bg.wasm',
+    'docs/BROWSER.md',
+    'docs/KEY_FILE_FORMAT.md',
+    'docs/RECOVERY.md',
     'node/package.json',
     'node/polymesh_dart_wasm.d.ts',
     'node/polymesh_dart_wasm.js',
@@ -80,6 +86,18 @@ function listFiles(dir) {
         .filter((e) => e.isFile())
         .map((e) => path.relative(dir, path.join(e.parentPath, e.name)).split(path.sep).join('/'))
         .sort();
+}
+
+/**
+ * The relative link targets in a Markdown file, without their `#anchor`: every `](target)` outside
+ * fenced code blocks whose target has no URL scheme and isn't an anchor alone.
+ */
+function relativeLinks(markdown) {
+    const prose = markdown.replace(/^```[^]*?^```/gm, '');
+    return [...prose.matchAll(/\]\(([^)\s]+)\)/g)]
+        .map((m) => m[1])
+        .filter((t) => !/^[a-z][a-z0-9+.-]*:/i.test(t) && !t.startsWith('#'))
+        .map((t) => t.split('#')[0]);
 }
 
 /** Every target path in an `exports` value (conditions included). */
@@ -180,6 +198,13 @@ try {
     assert.deepEqual(listFiles(pkgDir), EXPECTED_FILES, 'the package holds exactly the expected files');
     for (const target of exportTargets(pkg.exports)) {
         assert.ok(fs.existsSync(path.join(pkgDir, target)), `exports target ${target} exists`);
+    }
+    for (const md of EXPECTED_FILES.filter((f) => f.endsWith('.md'))) {
+        const text = fs.readFileSync(path.join(pkgDir, md), 'utf8');
+        for (const target of relativeLinks(text)) {
+            const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(md), target));
+            assert.ok(EXPECTED_FILES.includes(resolved), `${md}: the link to ${target} points to a shipped file`);
+        }
     }
     for (const dir of ['node', 'bundler', 'web']) {
         const dts = fs.readFileSync(path.join(pkgDir, dir, 'polymesh_dart_wasm.d.ts'), 'utf8');

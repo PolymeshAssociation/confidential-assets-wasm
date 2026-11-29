@@ -70,9 +70,6 @@ pub use settlement::*;
 ///
 /// It runs automatically when the module loads (`#[wasm_bindgen(start)]`) and is also
 /// exported, so callers may call it again. It is idempotent: later calls do nothing.
-/// Without this guard a second call re-registered the global logger, and `wasm_logger`
-/// reported "attempted to set a logger after the logging system was already initialized"
-/// with `console.error`.
 #[wasm_bindgen(start)]
 pub fn init() {
     static INIT: std::sync::Once = std::sync::Once::new();
@@ -90,7 +87,7 @@ fn set_panic_hook() {
     console_error_panic_hook::set_once();
 }
 
-/// Get the version of the polymesh-dart-wasm library
+/// The version of this library, as in its `package.json` (the crate version).
 #[wasm_bindgen]
 pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()

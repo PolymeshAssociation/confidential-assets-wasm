@@ -522,9 +522,6 @@ impl AccountAssetState {
     /// The bytes are versioned: the 4-byte magic `DWAS`, a 1-byte format version (currently 1),
     /// then the SCALE-encoded state and leaf index.
     ///
-    /// # Returns
-    /// A `Uint8Array` containing the versioned state.
-    ///
     /// # Example
     /// ```javascript
     /// const bytes = accountState.toBytes();
@@ -540,9 +537,6 @@ impl AccountAssetState {
     ///
     /// # Arguments
     /// * `bytes` - A `Uint8Array` from `toBytes()`.
-    ///
-    /// # Returns
-    /// The deserialized `AccountAssetState` object.
     ///
     /// # Errors
     /// * `UnsupportedStateVersion` if the bytes were saved by a pre-v1 build (message "state saved
@@ -571,16 +565,7 @@ impl AccountAssetState {
         )?)?)
     }
 
-    /// Gets the asset ID associated with this account state.
-    ///
-    /// # Returns
-    /// The numeric asset ID (as a number).
-    ///
-    /// # Example
-    /// ```javascript
-    /// const assetId = accountState.assetId();
-    /// console.log('Asset ID:', assetId);
-    /// ```
+    /// The Asset ID of the asset this state is for.
     #[wasm_bindgen(js_name = assetId)]
     pub fn asset_id(&self) -> AssetId {
         self.inner.asset_id()
@@ -591,10 +576,7 @@ impl AccountAssetState {
     /// The leaf index is the position of the account's current state commitment in the account
     /// curve tree, needed to fetch the tree path for the next proof. It is set by
     /// `setLeafIndex()` after registration and by `commitPendingState()` after each later
-    /// transaction.
-    ///
-    /// # Returns
-    /// The leaf index as a `bigint`, or `undefined` if it has not been set yet.
+    /// transaction. It is `undefined` until one of them sets it.
     ///
     /// # Example
     /// ```javascript
@@ -676,9 +658,10 @@ impl AccountAssetState {
 
     /// Drops the pending state change, keeping the current state and the leaf index.
     ///
-    /// Use it when the transaction a proof was built for failed or was never submitted, and after
-    /// a proof builder throws: DART sets the pending state before generating the proof, so a
-    /// build that fails partway may still leave one.
+    /// Use it when the chain refused the transaction a proof was built for (`TransactionRefused`),
+    /// when the transaction was never submitted, and after a proof builder throws: DART sets the
+    /// pending state before generating the proof, so a build that fails partway may still leave
+    /// one. After a `Chain` error the outcome is unknown: keep the pending state and resync.
     ///
     /// # Returns
     /// `true` if a pending state was dropped, `false` if there was none.
@@ -689,11 +672,13 @@ impl AccountAssetState {
     ///   const results = await signer.mintAsset(mintingProof);
     ///   accountState.commitPendingState(results.leafIndex());
     /// } catch (e) {
-    ///   // The chain refused the transaction, so nothing changed on chain. If the outcome is
-    ///   // unknown instead (a client-side failure after the transaction may have landed), keep
-    ///   // the pending state: look up `mintingProof.nullifier()` on chain, and resync with
-    ///   // `applyObservedTransition` if it landed, or discard once you know it didn't.
-    ///   accountState.discardPendingState();
+    ///   // Any code but `Chain` means nothing changed on chain: discard. A `Chain` error is an
+    ///   // unknown outcome (the transaction may have landed): keep the pending state, look up
+    ///   // `mintingProof.nullifier()` on chain, and resync with `applyObservedTransition` if it
+    ///   // landed, or discard once you know it didn't.
+    ///   if (e.code !== 'Chain') {
+    ///     accountState.discardPendingState();
+    ///   }
     ///   throw e;
     /// }
     /// ```
@@ -708,9 +693,6 @@ impl AccountAssetState {
     /// transaction results. This is useful to prevent generating multiple proofs
     /// before committing the first one.
     ///
-    /// # Returns
-    /// `true` if there's a pending state change, `false` otherwise.
-    ///
     /// # Example
     /// ```javascript
     /// if (accountState.hasPendingState()) {
@@ -722,16 +704,8 @@ impl AccountAssetState {
         self.inner.pending_state.is_some()
     }
 
-    /// Gets the current confidential balance for this account asset.
-    ///
-    /// # Returns
-    /// The balance, as a `bigint`.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const balance = accountState.balance();
-    /// console.log('Current balance:', balance);
-    /// ```
+    /// The current state's confidential balance. A pending state's balance counts only once it is
+    /// committed.
     #[wasm_bindgen(js_name = balance, unchecked_return_type = "bigint")]
     pub fn balance(&self) -> JsValue {
         balance_to_js(self.inner.current_state.balance)
@@ -806,9 +780,6 @@ impl AccountAssetState {
     /// sender or receiver affirmation adds one; a claim, a sender counter update, a sender revert
     /// or a receiver revert takes one away. Instant affirmations leave it unchanged.
     ///
-    /// # Returns
-    /// The counter, as a `number`.
-    ///
     /// # Errors
     /// * Throws `Internal` if the counter does not fit in 32 bits (only a corrupted state can
     ///   have such a counter).
@@ -869,13 +840,10 @@ impl AccountAssetState {
     ///   - Hex string with or without "0x" prefix (e.g., "0x1234...")
     ///   - 32-byte `Uint8Array`
     /// * `amount` - The amount to mint. Accepts:
-    ///   - JavaScript number (e.g., `1000`)
+    ///   - JavaScript number that is a safe integer (e.g., `1000`)
     ///   - JavaScript BigInt (e.g., `1000n`)
     ///   - Decimal string (e.g., `"1000"`)
     ///   - Hex string with 0x prefix (e.g., `"0x3e8"`)
-    ///
-    /// # Returns
-    /// An `AssetMintingProof` that can be submitted to the blockchain.
     ///
     /// # Errors
     /// * Throws `ProofFailed` if the proof generation fails.
@@ -942,9 +910,6 @@ impl AccountAssetState {
     ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
     ///   `null` or `undefined`), the leg's amount.
     ///
-    /// # Returns
-    /// A `SenderAffirmationProof` that can be submitted via `PolymeshSigner.senderAffirmation()`.
-    ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
     ///   is invalid. The arguments are checked before the leg is decrypted.
@@ -987,12 +952,11 @@ impl AccountAssetState {
         Ok(SenderAffirmationProof { inner })
     }
 
-    /// Generates a zero-knowledge proof for the sender to update their transaction counter
-    /// without transferring assets.
+    /// Generates a zero-knowledge proof for the sender to finish a leg after the settlement has
+    /// executed.
     ///
-    /// This is used to increment the sender's transaction counter for a settlement leg
-    /// without actually transferring the locked assets. This can be useful in certain
-    /// settlement workflows where the counter needs to be updated separately.
+    /// The proof takes away the pending transaction counter that the sender's affirmation added
+    /// (see `counter()`). The balance is unchanged: the affirmation already took the leg amount.
     ///
     /// # Arguments
     /// * `keys` - The account keys proving ownership of this account.
@@ -1006,8 +970,7 @@ impl AccountAssetState {
     ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
     ///   `null` or `undefined`), the leg's amount.
     ///
-    /// # Returns
-    /// A `SenderCounterUpdateProof` that can be submitted to the blockchain.
+    /// Submit the proof with `PolymeshSigner.senderCounterUpdate()`.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
@@ -1062,8 +1025,9 @@ impl AccountAssetState {
     ///   `InvalidAffirmationStatusTransition`.
     ///
     /// This method can't see the settlement's or the leg's status on chain. A revert the chain
-    /// refuses still builds a proof and leaves a pending state: if the transaction fails, call
-    /// `discardPendingState()`.
+    /// refuses still builds a proof and leaves a pending state: if the chain refuses it
+    /// (`TransactionRefused`), call `discardPendingState()`; on `Chain` (an unknown outcome),
+    /// keep it and resync.
     ///
     /// The chain's refusals (dispatch errors, Polymesh v8.2.1), for the sender:
     /// * `SettlementAlreadyExecuted` - the settlement is neither pending nor rejected: it has
@@ -1091,8 +1055,7 @@ impl AccountAssetState {
     ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
     ///   `null` or `undefined`), the leg's amount.
     ///
-    /// # Returns
-    /// A `SenderRevertAffirmationProof` that can be submitted to the blockchain.
+    /// Submit the proof with `PolymeshSigner.senderRevert()`.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
@@ -1153,9 +1116,8 @@ impl AccountAssetState {
     /// in a settlement leg.
     ///
     /// As the receiver in a confidential asset transfer, you must affirm the settlement leg
-    /// by proving you can receive the assets. This doesn't immediately credit your balance;
-    /// you must call `receiverClaimProof()` after both parties have affirmed to actually
-    /// claim the transferred assets.
+    /// by proving you can receive the assets. This doesn't credit your balance: once the
+    /// settlement has executed, claim the amount with `receiverClaimProof()`.
     ///
     /// # Arguments
     /// * `keys` - The account keys proving ownership of this account.
@@ -1169,8 +1131,7 @@ impl AccountAssetState {
     ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
     ///   `null` or `undefined`), the leg's amount.
     ///
-    /// # Returns
-    /// A `ReceiverAffirmationProof` that can be submitted via `PolymeshSigner.receiverAffirmation()`.
+    /// Submit the proof with `PolymeshSigner.receiverAffirmation()`.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
@@ -1217,9 +1178,10 @@ impl AccountAssetState {
     /// Generates a zero-knowledge proof for the receiver to claim assets from an affirmed
     /// settlement leg.
     ///
-    /// After both the sender and receiver have affirmed a settlement leg, the receiver must
-    /// generate and submit a claim proof to actually receive the transferred assets into their
-    /// confidential balance. This is the final step in a confidential asset transfer.
+    /// Once the settlement has executed (every party of every leg, mediators included, has
+    /// affirmed), the receiver submits a claim proof to receive the leg amount into its
+    /// confidential balance. The proof also takes away the pending transaction counter that the
+    /// receiver's affirmation added (see `counter()`).
     ///
     /// # Arguments
     /// * `keys` - The account keys proving ownership of this account.
@@ -1233,8 +1195,7 @@ impl AccountAssetState {
     ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
     ///   `null` or `undefined`), the leg's amount.
     ///
-    /// # Returns
-    /// A `ReceiverClaimProof` that can be submitted via `PolymeshSigner.receiverClaim()`.
+    /// Submit the proof with `PolymeshSigner.receiverClaim()`.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
@@ -1246,7 +1207,7 @@ impl AccountAssetState {
     ///
     /// # Example
     /// ```javascript
-    /// // After both parties have affirmed, the receiver can claim
+    /// // Once the settlement has executed, the receiver can claim
     /// const settlementLegs = await client.getSettlementLegs(settlementRef);
     /// const encryptedLeg = settlementLegs.getLeg(0);
     /// const leafIndex = receiverAccountState.leafIndex();
@@ -1300,7 +1261,8 @@ impl AccountAssetState {
     ///
     /// This method checks only that `counter()` is above 0; it can't see the settlement's or the
     /// leg's status on chain. A revert the chain refuses still builds a proof and leaves a pending
-    /// state: if the transaction fails, call `discardPendingState()`.
+    /// state: if the chain refuses it (`TransactionRefused`), call `discardPendingState()`; on
+    /// `Chain` (an unknown outcome), keep it and resync.
     ///
     /// Submit the proof with `PolymeshSigner.receiverRevert()`, or as the
     /// `confidentialAssets.receiverRevertAffirmation` extrinsic with Polkadot.js
@@ -1333,10 +1295,6 @@ impl AccountAssetState {
     /// * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
     ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
     ///   `null` or `undefined`), the leg's amount.
-    ///
-    /// # Returns
-    /// A `ReceiverRevertAffirmationProof` that can be submitted via
-    /// `PolymeshSigner.receiverRevert()`.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
@@ -1452,10 +1410,6 @@ impl AccountAssetState {
     /// * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
     ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
     ///   `null` or `undefined`), the leg's amount.
-    ///
-    /// # Returns
-    /// An `InstantSenderAffirmationProof` that can be submitted via
-    /// `PolymeshSigner.instantSenderAffirmation()`.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
@@ -1592,10 +1546,6 @@ impl AccountAssetState {
     ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
     ///   `null` or `undefined`), the leg's amount.
     ///
-    /// # Returns
-    /// An `InstantReceiverAffirmationProof` that can be submitted via
-    /// `PolymeshSigner.instantReceiverAffirmation()`.
-    ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
     ///   is invalid. The arguments are checked before the leg is decrypted.
@@ -1671,16 +1621,19 @@ impl AccountAssetState {
     }
 }
 
-/// A batched collection of account asset registration proofs for multiple accounts.
+/// Account asset registration proofs in the form the chain's
+/// `confidentialAssets.registerAccountAssets` extrinsic takes.
 ///
-/// This allows registering multiple accounts for an asset in a single transaction,
-/// which is more efficient than registering each account individually.
+/// `AccountAssetRegistration.batchedProof()` gives one holding a single proof, to submit with
+/// Polkadot.js; `PolymeshSigner.registerAccountAsset()` makes this wrapping itself. This API has
+/// no way to combine several registrations into one.
 ///
 /// # Example
 /// ```javascript
-/// // Typically created from individual registration proofs
 /// const batchedProof = registration.batchedProof();
-/// const bytes = batchedProof.toBytes();
+/// await api.tx.confidentialAssets
+///   .registerAccountAssets(batchedProof.toHex())
+///   .signAndSend(account);
 /// ```
 #[wasm_bindgen]
 pub struct BatchedAccountAssetRegistrationProof {
@@ -1737,10 +1690,7 @@ pub struct AccountAssetRegistration {
 
 #[wasm_bindgen]
 impl AccountAssetRegistration {
-    /// Gets the registration proof that can be submitted to the blockchain.
-    ///
-    /// # Returns
-    /// An `AccountAssetRegistrationProof` object.
+    /// The registration proof, to submit with `PolymeshSigner.registerAccountAsset()`.
     ///
     /// # Example
     /// ```javascript
@@ -1754,13 +1704,9 @@ impl AccountAssetRegistration {
         }
     }
 
-    /// Gets the registration proof as a batched proof (containing a single proof).
-    ///
-    /// This is useful if you want to combine multiple registration proofs into a single
-    /// batched transaction later.
-    ///
-    /// # Returns
-    /// A `BatchedAccountAssetRegistrationProof` containing this single proof.
+    /// The registration proof as a `BatchedAccountAssetRegistrationProof` holding this one proof:
+    /// the argument of the chain's `confidentialAssets.registerAccountAssets` extrinsic, for
+    /// submitting with Polkadot.js (`toHex()`).
     ///
     /// # Example
     /// ```javascript
@@ -1777,10 +1723,6 @@ impl AccountAssetRegistration {
     ///
     /// After submitting the registration proof on-chain, record the leaf index from the
     /// transaction results with `setLeafIndex()`. A registration has no pending state to commit.
-    ///
-    /// # Returns
-    /// An `AccountAssetState` object that can be used to track the account's
-    /// confidential balance and generate future proofs.
     ///
     /// # Example
     /// ```javascript
@@ -1807,7 +1749,7 @@ impl AccountAssetRegistration {
 ///
 /// # Example
 /// ```javascript
-/// const mintingProof = accountState.assetMintingProof(keys, path, 1000000n);
+/// const mintingProof = accountState.assetMintingProof(keys, path, did, 1000000n);
 /// const results = await issuer.mintAsset(mintingProof);
 /// accountState.commitPendingState(results.leafIndex());
 /// ```

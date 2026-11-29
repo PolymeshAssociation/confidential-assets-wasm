@@ -40,7 +40,8 @@ pub struct CreateSettlementResult {
 
 impl CreateSettlementResult {
     /// The settlement of the transaction's last `ConfidentialAssets.SettlementCreated` event. No
-    /// such event is `Chain`; a reference that doesn't convert is `DecodeFailed`.
+    /// such event is `Chain`, and so is a reference that doesn't convert: either way the
+    /// transaction has landed, and the message names its block.
     pub(crate) fn from_included(tx: &Included) -> WasmResult<Self> {
         let settlement_ref = tx
             .last_event(|event| match event {
@@ -53,17 +54,15 @@ impl CreateSettlementResult {
             .ok_or_else(|| tx.missing_event("SettlementCreated"))?;
         Ok(CreateSettlementResult {
             block_hash: tx.block_hash,
-            settlement_ref: from_chain(&settlement_ref).map_err(|e| tx.fail(e))?,
+            settlement_ref: from_chain(&settlement_ref)
+                .map_err(|e| tx.bad_event("SettlementCreated", &e.message))?,
         })
     }
 }
 
 #[wasm_bindgen]
 impl CreateSettlementResult {
-    /// Get the block hash where the settlement was created.
-    ///
-    /// # Returns
-    /// A hexadecimal string representing the block hash (e.g., `"0x1234..."`).
+    /// The hash of the block the settlement was created in, as `0x` hex.
     ///
     /// # Example
     /// ```javascript
@@ -79,11 +78,10 @@ impl CreateSettlementResult {
     ///
     /// The settlement reference is a unique identifier for this settlement and is used to
     /// retrieve settlement legs and perform operations on the settlement. It comes from the
-    /// transaction's `SettlementCreated` event; `createSettlement` throws `Chain` if there is
-    /// none, so a result always has one.
+    /// transaction's `SettlementCreated` event; `createSettlement` rejects with `Chain` if there
+    /// is none, so a result always has one.
     ///
-    /// # Returns
-    /// A hexadecimal string representing the settlement reference (e.g., `"0x1234..."`).
+    /// The reference is 32 bytes, as `0x` hex.
     ///
     /// # Example
     /// ```javascript
@@ -146,10 +144,7 @@ impl CreateAssetResult {
 
 #[wasm_bindgen]
 impl CreateAssetResult {
-    /// Get the created asset state.
-    ///
-    /// # Returns
-    /// An `AssetState` object containing the asset ID, mediators, and auditors.
+    /// The created asset's state: its Asset ID and the keys it was created with (not frozen).
     ///
     /// # Example
     /// ```javascript
@@ -163,10 +158,7 @@ impl CreateAssetResult {
         self.asset_state.clone()
     }
 
-    /// Get the asset ID.
-    ///
-    /// # Returns
-    /// The numeric ID of the created asset.
+    /// The Asset ID of the created asset.
     ///
     /// # Example
     /// ```javascript
@@ -178,10 +170,7 @@ impl CreateAssetResult {
         self.asset_state.asset_id()
     }
 
-    /// Get the block hash where the asset was created.
-    ///
-    /// # Returns
-    /// A hexadecimal string representing the block hash (e.g., `"0x1234..."`).
+    /// The hash of the block the asset was created in, as `0x` hex.
     ///
     /// # Example
     /// ```javascript
@@ -200,7 +189,7 @@ impl CreateAssetResult {
 /// minting, affirmations, claims, etc.). It contains the leaf index where the account's new state
 /// was inserted in the account curve tree, that state's commitment, and the block hash where the
 /// transaction was confirmed. Both come from the transaction's `AccountStateUpdated` event; a
-/// transaction without one throws `Chain`.
+/// transaction without one rejects with `Chain`.
 ///
 /// # Usage
 /// After a successful account state transaction, use the `leafIndex()` to update your local
@@ -267,10 +256,7 @@ fn commitment_hex(commitment: &AccountStateCommitment) -> String {
 
 #[wasm_bindgen]
 impl AccountStateResult {
-    /// Get the block hash where the account state was modified.
-    ///
-    /// # Returns
-    /// A hexadecimal string representing the block hash (e.g., `"0x1234..."`).
+    /// The hash of the block the transaction is in, as `0x` hex.
     ///
     /// # Example
     /// ```javascript
@@ -289,8 +275,7 @@ impl AccountStateResult {
     /// state), `accountState.commitPendingState(leafIndex)` after the other transactions. This
     /// keeps your local state synchronized with the on-chain account tree.
     ///
-    /// # Returns
-    /// The leaf index as a `bigint`, from the transaction's `AccountStateUpdated` event.
+    /// The leaf index comes from the transaction's `AccountStateUpdated` event.
     ///
     /// # Example
     /// ```javascript
@@ -313,10 +298,10 @@ impl AccountStateResult {
     /// Get the commitment of the new account state, from the same `AccountStateUpdated` event as
     /// `leafIndex()`.
     ///
-    /// # Returns
-    /// `0x` + the lowercase hex of the SCALE-encoded `AccountStateCommitment` (32 bytes), the form
-    /// `AccountAssetState.commitment()` returns. After `commitPendingState(leafIndex)` (or
-    /// `setLeafIndex` after a registration), the local state's `commitment()` equals it.
+    /// The commitment is `0x` + the lowercase hex of the SCALE-encoded `AccountStateCommitment`
+    /// (32 bytes), the form `AccountAssetState.commitment()` returns. After
+    /// `commitPendingState(leafIndex)` (or `setLeafIndex` after a registration), the local state's
+    /// `commitment()` equals it.
     ///
     /// # Example
     /// ```javascript
@@ -527,6 +512,33 @@ mod tests {
         let e = CreateSettlementResult::from_included(&tx).unwrap_err();
         assert_eq!(e.code, ErrorCode::Chain);
         assert_eq!(e.message, missing("create settlement", "SettlementCreated"));
+    }
+
+    /// A settlement reference that doesn't convert is `Chain`, not `DecodeFailed`: the
+    /// transaction has landed, so a caller mustn't read the error as "nothing was submitted" and
+    /// create the settlement again. The message names the block. (A 32-byte reference always
+    /// converts, so this is the error `from_included` builds, checked directly.)
+    #[test]
+    fn a_settlement_ref_that_does_not_convert_is_chain() {
+        let tx = included("create settlement", vec![]);
+        let e = tx.bad_event("SettlementCreated", "cause");
+        assert_eq!(e.code, ErrorCode::Chain);
+        assert_eq!(
+            e.message,
+            format!(
+                "Failed to process create settlement transaction: The SettlementCreated event \
+                 doesn't convert: cause (the transaction was included in block 0x{})",
+                "ab".repeat(32)
+            )
+        );
+        // The conversion itself fails with `DecodeFailed`, which `from_included` doesn't keep.
+        let short: WasmResult<SettlementRef> = from_chain(&[0u8; 31]);
+        let cause = short.unwrap_err();
+        assert_eq!(cause.code, ErrorCode::DecodeFailed);
+        assert_eq!(
+            tx.bad_event("SettlementCreated", &cause.message).code,
+            ErrorCode::Chain
+        );
     }
 
     /// `createAsset` reads the last `AssetCreated` event, as the other results read theirs, and

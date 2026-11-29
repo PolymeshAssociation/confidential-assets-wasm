@@ -49,6 +49,19 @@ impl Included {
         )))
     }
 
+    /// The `Chain` error for a successful transaction whose expected `event` holds a value that
+    /// doesn't convert to its DART type (`cause`). Not `DecodeFailed`: the transaction is in
+    /// [`Self::block_hash`], which the message names, and only `Chain` and `TransactionRefused`
+    /// tell a caller that something was submitted.
+    pub(crate) fn bad_event(&self, event: &str, cause: &str) -> WasmError {
+        self.fail(WasmError::chain(format!(
+            "The {} event doesn't convert: {} (the transaction was included in block {})",
+            event,
+            cause,
+            hex_encode(&self.block_hash.0)
+        )))
+    }
+
     /// The last event `f` picks out. A transaction that emits the event more than once is
     /// read the same way for every event: the last one counts.
     pub(crate) fn last_event<T>(&self, f: impl Fn(&RuntimeEvent) -> Option<T>) -> Option<T> {

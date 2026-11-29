@@ -43,7 +43,18 @@ const targets = [
 ];
 
 // Shipped at the package root, from the repository root.
-const EXTRA_FILES = ['README.md', 'LICENSE', 'MIGRATION.md', 'schemas/dart-key-file-v1.schema.json'];
+// The integrator docs ship; docs/RELEASE_DESIGN.md (maintainers only) doesn't. List files, not
+// directories: the copy loop copies one file per entry.
+const EXTRA_FILES = [
+    'README.md',
+    'LICENSE',
+    'MIGRATION.md',
+    'QUICKSTART.md',
+    'docs/BROWSER.md',
+    'docs/KEY_FILE_FORMAT.md',
+    'docs/RECOVERY.md',
+    'schemas/dart-key-file-v1.schema.json',
+];
 
 // Classes only a polymesh-client build exports (dev-helpers implies polymesh-client).
 const CLIENT_ONLY = /^export class (PolymeshClient|PolymeshSigner)\b/m;

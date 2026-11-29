@@ -16,7 +16,8 @@ macro_rules! ts_string_union {
 ///   the given text and a list of the variants with their docs, which the `.d.ts` gets as a
 ///   `typescript_custom_section`.
 ///
-/// Each variant needs a one-line doc: it is the variant's entry in the TypeScript list.
+/// Each variant needs a one-line doc: it is the variant's entry in the TypeScript list. The enum
+/// must derive `Clone` and `Copy`: `as_str` takes it by value, and `Display` calls it on `&self`.
 macro_rules! string_enum {
     (
         $(#[$meta:meta])*

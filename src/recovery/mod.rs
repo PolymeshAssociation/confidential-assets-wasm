@@ -362,7 +362,8 @@ impl AccountAssetState {
 string_enum! {
     /// A party's role in a settlement leg: `SettlementLeg.role`, and the result of
     /// [`identify_role`] (only `Sender` or `Receiver` there). It is DART's `LegRoleKind`, named
-    /// for JavaScript.
+    /// for JavaScript, where its type is `LegRole`. DART's own `LegRole` is another type: a
+    /// `LegRoleKind` with an optional key index.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Role {
         /// The leg's sender.

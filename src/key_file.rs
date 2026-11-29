@@ -663,13 +663,15 @@ pub(crate) fn encrypt_with(
 /// * `derivationPath` - The path the keys were derived at, `m/44'/595'/{account}'/0/0`. Give it
 ///   when the keys came from `MasterSeed.deriveAccountKeys(account)`; leave it out otherwise.
 ///
-/// # Returns
-/// The key file, as JSON text.
+/// The key file is returned as JSON text.
 ///
 /// # Errors
-/// * Throws an error if `password` is empty.
-/// * Throws an error if `derivationPath` isn't `m/44'/595'/{account}'/0/0` with an account from 0
-///   to 2147483647.
+/// * `InvalidInput` if `password` or `name` isn't a string, or `derivationPath` isn't a string,
+///   `null` or `undefined`.
+/// * `InvalidInput` if `password` is empty, or `derivationPath` isn't `m/44'/595'/{account}'/0/0`
+///   with an account from 0 to 2147483647.
+/// * `Internal` if the system random number generator is unavailable, or on an internal failure
+///   (a bug), such as the key encryption failing.
 ///
 /// # Example
 /// ```javascript
@@ -749,19 +751,17 @@ pub fn encrypt_key_file(
 /// * `json` - The key file's JSON text.
 /// * `password` - The password it was written with.
 ///
-/// # Returns
-/// A `DecryptedKeyFile` holding the account keys, name and derivation path.
-///
 /// # Errors
-/// * "Invalid password or corrupted key file" if the password is wrong or the encrypted data was
-///   modified. The two can't be told apart.
-/// * "Unsupported key file" if the file isn't a DART key file, or uses a version, encoding or
-///   scrypt parameters this library doesn't support.
-/// * "Invalid key file: ..." if the file is malformed.
-/// * "Key file public keys don't match its encrypted keys" if the clear-text public keys were
-///   changed.
-/// * "Corrupted key file: ..." if the decrypted data isn't valid account keys, or its public keys
-///   don't match its secret keys.
+/// * `InvalidPassword` `Invalid password or corrupted key file` if the password is wrong or the
+///   encrypted data was modified. The two can't be told apart.
+/// * `UnsupportedFormat` `Unsupported key file` if the file isn't a DART key file, or uses a
+///   version, encoding or scrypt parameters this library doesn't support.
+/// * `InvalidInput` `Invalid key file: ...` if the file is malformed, and `InvalidInput` if
+///   `json` or `password` isn't a string.
+/// * `KeyMismatch` `Key file public keys don't match its encrypted keys` if the clear-text public
+///   keys were changed.
+/// * `DecodeFailed` `Corrupted key file: the decrypted keys are invalid` if the decrypted data
+///   isn't valid account keys, or its public keys don't match its secret keys.
 ///
 /// # Example
 /// ```javascript

@@ -255,14 +255,30 @@ fn public_key_constructors_accept_hex_and_codec() {
         code_of(AccountPublicKeys::new(JsValue::from_str("0xzz"))),
         "InvalidInput"
     );
-    // An empty `Uint8Array`, `ArrayBuffer` or `toU8a()` result is not a key form, as in v0.1.
-    for empty in [u8a(&[]), array_buffer(&[]), codec(&[])] {
+    // Empty bytes are no key, in every form, hex included: `DecodeFailed`, as from `fromBytes`.
+    let empties = || {
+        [
+            u8a(&[]),
+            array_buffer(&[]),
+            codec(&[]),
+            JsValue::from_str(""),
+            JsValue::from_str("0x"),
+            JsValue::from_str("0X"),
+        ]
+    };
+    for empty in empties() {
         assert_eq!(
             code_of(AccountPublicKey::new(empty.clone())),
-            "InvalidInput"
+            "DecodeFailed"
         );
-        assert_eq!(code_of(EncryptionPublicKey::new(empty)), "InvalidInput");
+        assert_eq!(
+            code_of(EncryptionPublicKey::new(empty.clone())),
+            "DecodeFailed"
+        );
+        assert_eq!(code_of(AccountPublicKeys::new(empty)), "DecodeFailed");
     }
+    assert_eq!(code_of(AccountPublicKey::from_bytes(&[])), "DecodeFailed");
+    assert_eq!(code_of(AccountPublicKey::from_hex("0x")), "DecodeFailed");
 }
 
 /// B7: a key of another class is `InvalidInput`, though `EncryptionPublicKey` has the same

@@ -68,9 +68,6 @@ macro_rules! wasm_codec {
         #[::wasm_bindgen::prelude::wasm_bindgen]
         impl $ty {
             /// Serializes the value to its SCALE encoding.
-            ///
-            /// # Returns
-            /// A `Uint8Array` containing the SCALE-encoded value.
             #[wasm_bindgen(js_name = toBytes)]
             pub fn to_bytes(&self) -> Vec<u8> {
                 let $this = self;
@@ -80,7 +77,9 @@ macro_rules! wasm_codec {
             /// Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
             ///
             /// # Errors
-            /// * `DecodeFailed` if the bytes don't decode.
+            /// * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+            /// * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+            ///   key that isn't a valid point).
             /// * `TrailingBytes` if data follows the encoded value.
             $(
             ///
@@ -105,7 +104,7 @@ macro_rules! wasm_codec {
             /// The `0x` (or `0X`) prefix is optional.
             ///
             /// # Errors
-            /// * `InvalidInput` if the string isn't hex.
+            /// * `InvalidInput` if `hex` isn't a string, or isn't hex.
             /// * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
             $(
             ///

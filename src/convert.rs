@@ -341,7 +341,7 @@ pub fn parse_leg_ref(v: &JsValue) -> WasmResult<LegRef> {
 /// [`OptionsObject`] whose `assetId` is read as [`parse_u32`] reads one, and whose `amount`, if
 /// present (not `null` or `undefined`), as [`parse_balance`] reads one.
 pub fn parse_leg_check(v: &JsValue) -> WasmResult<LegCheck> {
-    let check = OptionsObject::parse(v, "leg check", "{ assetId, amount? }")?;
+    let check = OptionsObject::parse(v, "check", "{ assetId, amount? }")?;
     let asset_id = parse_u32(&check.get("assetId")?, "assetId")?;
     let amount = check
         .field("amount")?
@@ -450,7 +450,9 @@ pub fn is_non_array_object(v: &JsValue) -> bool {
 /// A plain object is one whose prototype is `null` (`Object.create(null)`) or has the prototype
 /// `null`: `Object.prototype`, of this realm or of another (a `vm` context, an iframe), whose
 /// objects have their own `Object.prototype`. A class instance, such as a key or a
-/// `Uint8Array`, has a prototype chain at least two deep, and is rejected.
+/// `Uint8Array`, has a prototype chain at least two deep, and is rejected. The rule tests the
+/// chain's depth, not which object is the prototype, so an object whose prototype is any
+/// null-prototype object (`Object.create(Object.create(null))`) is accepted too.
 ///
 /// Requiring a plain object means a value passed in the wrong place, such as a number, a key or
 /// a `Uint8Array`, is `InvalidInput` instead of being read as an object with no fields. Every
@@ -461,9 +463,10 @@ pub struct OptionsObject {
 }
 
 impl OptionsObject {
-    /// Reads `v` as the options object `name` (`decrypt options`); `example` (`{ maxAmount }`)
-    /// is shown in the error for a value that isn't an object. `null` or `undefined` is
-    /// `InvalidInput`, like any other non-object.
+    /// Reads `v` as the options object `name`, the JS parameter's name (such as `options`).
+    /// `example` (such as `{ affirmationKey?, maxAssetId?, maxAmount? }`) is shown in the error
+    /// for a value that isn't an object. `null` or `undefined` is `InvalidInput`, like any other
+    /// non-object.
     pub fn parse(v: &JsValue, name: &'static str, example: &str) -> WasmResult<OptionsObject> {
         let invalid =
             |reason: String| WasmError::invalid_input(format!("Invalid {}: {}", name, reason));
@@ -527,9 +530,6 @@ struct KeyClass {
     label: &'static str,
     /// The accepted forms, as the `InvalidInput` message lists them.
     forms: &'static str,
-    /// Whether empty bytes are `InvalidInput` (v0.1 skipped an empty `Uint8Array` or `toU8a()`
-    /// result for the single keys) rather than a decode error.
-    empty_is_invalid: bool,
     /// The class's prototype, made once per thread from a default instance; `None` for a type
     /// with no class (`AssetKeys`).
     prototype: Option<fn() -> JsValue>,
@@ -585,7 +585,6 @@ const ACCOUNT_PUBLIC_KEY: KeyClass = KeyClass {
     name: "AccountPublicKey",
     label: "account public key",
     forms: key_forms!("AccountPublicKey"),
-    empty_is_invalid: true,
     prototype: Some(|| {
         thread_local!(static PROTOTYPE: JsValue =
             prototype_of(AccountPublicKey::from_native(Default::default()).into()));
@@ -597,7 +596,6 @@ const ENCRYPTION_PUBLIC_KEY: KeyClass = KeyClass {
     name: "EncryptionPublicKey",
     label: "encryption public key",
     forms: key_forms!("EncryptionPublicKey"),
-    empty_is_invalid: true,
     prototype: Some(|| {
         thread_local!(static PROTOTYPE: JsValue =
             prototype_of(EncryptionPublicKey::from_native(Default::default()).into()));
@@ -611,7 +609,6 @@ const ACCOUNT_PUBLIC_KEYS: KeyClass = KeyClass {
     forms: "hex string, Uint8Array, ArrayBuffer, Polkadot.js Codec with toU8a() method, an \
             object with accountPublicKey and encryptionPublicKey, or existing AccountPublicKeys \
             object",
-    empty_is_invalid: false,
     prototype: Some(|| {
         thread_local!(static PROTOTYPE: JsValue = prototype_of(
             AccountPublicKeys::from_native(NativeAccountPublicKeys {
@@ -629,7 +626,6 @@ const ASSET_KEYS: KeyClass = KeyClass {
     label: "asset keys",
     forms: "hex string, Uint8Array, ArrayBuffer, Polkadot.js Codec with toU8a() method, or an \
             object with encKeys (or enc_keys) and mediators",
-    empty_is_invalid: false,
     prototype: None,
 };
 
@@ -641,10 +637,11 @@ const ASSET_KEYS: KeyClass = KeyClass {
 /// - a `Uint8Array` or an `ArrayBuffer`;
 /// - a Polkadot.js `Codec` whose `toU8a()` returns a `Uint8Array`.
 ///
-/// The bytes must be exactly one key (`DecodeFailed`, or `TrailingBytes` for data after it) and
-/// a point on the curve other than the identity (`DecodeFailed`). Anything else, including empty
-/// bytes, an `EncryptionPublicKey`, an `AccountPublicKeys`, a number, an array, a revoked `Proxy`,
-/// and an object whose getter or `toU8a()` throws, is `InvalidInput`, with v0.1's message.
+/// The bytes must be exactly one key (`DecodeFailed`, or `TrailingBytes` for data after it; empty
+/// bytes are `DecodeFailed`, in every form) and a point on the curve other than the identity
+/// (`DecodeFailed`). Anything else, including an `EncryptionPublicKey`, an `AccountPublicKeys`, a
+/// number, an array, a revoked `Proxy`, and an object whose getter or `toU8a()` throws, is
+/// `InvalidInput`, with v0.1's message.
 pub fn parse_account_public_key(v: &JsValue) -> WasmResult<NativeAccountPublicKey> {
     let class = &ACCOUNT_PUBLIC_KEY;
     let key = parse_key(v, class, None)?;
@@ -841,13 +838,7 @@ fn parse_key<T: Decode>(
     if !is_non_array_object(v) {
         return Err(class.invalid());
     }
-    let decode = |bytes: Vec<u8>, from: &str| -> WasmResult<T> {
-        // v0.1 skipped empty bytes in these forms (not in hex), so they are no key at all.
-        if bytes.is_empty() && class.empty_is_invalid {
-            return Err(class.invalid());
-        }
-        class.decode(&bytes, from)
-    };
+    let decode = |bytes: Vec<u8>, from: &str| -> WasmResult<T> { class.decode(&bytes, from) };
     if let Some(bytes) = instance_bytes(v, class)? {
         return decode(bytes, "from object");
     }

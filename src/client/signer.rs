@@ -53,13 +53,15 @@ use super::to_chain;
 /// for faster testing (transactions return as soon as they're included in a block).
 ///
 /// # Concurrent calls
-/// Transactions from one `PolymeshSigner` run one after another: a call made while another is
-/// pending waits until the earlier transaction is in a block, then submits with the next nonce.
-/// Calls from different signers, or from two `PolymeshSigner`s of the same account, don't wait
-/// for each other; two signers of one account can take the same nonce.
+/// Transactions from one `PolymeshSigner` run one at a time: a call made while another is pending
+/// waits until the earlier transaction is in a block, then submits with the next nonce. Waiting
+/// calls go in no guaranteed order, so await each call when the order matters. A transaction that
+/// never reaches a block holds up the signer's later calls until the node drops it. Calls from
+/// different signers, or from two `PolymeshSigner`s of the same account, don't wait for each
+/// other; two signers of one account can take the same nonce.
 ///
 /// # Errors
-/// A transaction throws one of three codes, which say what to do with a pending account state
+/// A transaction rejects with one of three codes, which say what to do with a pending account state
 /// (README "Pending state"):
 /// * `TransactionRefused`: the chain refused it (a dispatch error, named by the error's
 ///   `dispatchError`, such as `'ConfidentialAssets.SettlementAlreadyExecuted'`). It is in a block
@@ -68,8 +70,12 @@ use super::to_chain;
 ///   stopped reporting the transaction before it was in a block (or finalized), so it may or may
 ///   not have landed: keep the pending state and look the proof's `nullifier()` up. A missing
 ///   result event is `Chain` too, naming the block the transaction is in.
-/// * Any other code (`Internal`, or the argument parsers' `InvalidInput`): nothing was
-///   submitted.
+/// * Any other code (`Internal`, or the argument parsers' `InvalidInput` and `DecodeFailed`):
+///   nothing was submitted.
+///
+/// Both outcomes in a block are final only when the signer finalizes (`finalize`, the default).
+/// With `finalize = false`, the block can still be retracted, and the transaction can then land,
+/// or be refused, in another block.
 ///
 /// # Example
 /// ```javascript
@@ -142,76 +148,77 @@ impl PolymeshSigner {
 
     /// Onboard a new account to the blockchain (development/test chains only).
     ///
-    /// This is an internal utility method used by `PolymeshClient.onboardSigner()`.
-    /// It performs the necessary steps to add a new account to a dev chain:
+    /// This is an internal utility method used by `PolymeshClient.onboardSigner()`, signed by
+    /// Alice, the development chain's CDD provider. It performs the necessary steps to add a new
+    /// account to a dev chain:
     /// 1. Registers a CDD (Customer Due Diligence) identity for the account
-    /// 2. Funds the account with POLYX tokens for transaction fees
+    /// 2. Funds the account with 100,000 POLYX for transaction fees, transferred from this signer
     ///
-    /// This method uses sudo access and is only available on development chains.
+    /// The two calls go in one `utility.batch_all`, so they land together or not at all: a failed
+    /// inner call fails the transaction, as `TransactionRefused` naming the inner call's dispatch
+    /// error (`Identity.AlreadyLinked` for an account that already has an identity). The funding
+    /// is a plain transfer, not a `sudo.sudo(balances.force_set_balance(..))`: `sudo` reports
+    /// success even when its inner call fails, so a batch holding it could land without funding
+    /// the account.
     ///
     /// # Arguments
     /// * `account_id` - The blockchain account ID to onboard.
     ///
-    /// # Returns
-    /// OK if successful.
-    ///
     /// # Errors
-    /// * Throws if the account is already onboarded.
-    /// * Throws if the sudo call fails (not available on production).
+    /// * `TransactionRefused` if the chain refuses the batch or one of its calls, `Chain` if the
+    ///   outcome is unknown, and `Internal` if a call couldn't be built.
     #[cfg(feature = "dev-helpers")]
     pub(crate) async fn onboard_signer(&self, account_id: AccountId) -> WasmResult<()> {
-        let calls = vec![
-            // Onboard the new signer with a DID and CDD.
-            self.api
-                .call()
-                .identity()
-                .cdd_register_did_with_cdd(account_id, vec![], None)?
-                .into(),
-            // Fund the new signer with some POLYX for fees.
-            self.api
-                .call()
-                .sudo()
-                .sudo(
-                    self.api
-                        .call()
-                        .balances()
-                        .force_set_balance(
-                            account_id.into(),
-                            100_000_000_000, // Free balance: 100,000 POLYX
-                        )?
-                        .into(),
-                )?
-                .into(),
-        ];
-        // Use a batch call to onboard the new signer.
-        self.submit("onboard signer", self.api.call().utility().batch(calls))
-            .await?;
+        let call = (|| {
+            let calls = vec![
+                // Onboard the new signer with a DID and CDD.
+                self.api
+                    .call()
+                    .identity()
+                    .cdd_register_did_with_cdd(account_id, vec![], None)?
+                    .into(),
+                // Fund the new signer with some POLYX for fees.
+                self.api
+                    .call()
+                    .balances()
+                    .transfer_keep_alive(
+                        account_id.into(),
+                        100_000_000_000, // 100,000 POLYX
+                    )?
+                    .into(),
+            ];
+            self.api.call().utility().batch_all(calls)
+        })();
+        self.submit("onboard signer", call).await?;
         Ok(())
     }
 
     /// Add a `KnowYourCustomer(Custom(scope))` claim to `did` for each scope, issued by this
-    /// signer's identity.
+    /// signer's identity, in one `utility.batch_all`. A call that can't be built is `Internal`.
     pub(crate) async fn add_custom_kyc_claims(
         &self,
         did: IdentityId,
         scopes: Vec<Vec<u8>>,
     ) -> WasmResult<()> {
-        let mut calls = Vec::with_capacity(scopes.len());
-        for scope in scopes {
-            calls.push(
-                self.api
-                    .call()
-                    .identity()
-                    .add_claim(
-                        did.into(),
-                        Claim::KnowYourCustomer(Scope::Custom(scope)),
-                        None,
-                    )?
-                    .into(),
-            );
-        }
-        self.submit("role claims", self.api.call().utility().batch_all(calls))
-            .await?;
+        let call = (|| {
+            let calls = scopes
+                .into_iter()
+                .map(|scope| {
+                    Ok(self
+                        .api
+                        .call()
+                        .identity()
+                        .add_claim(
+                            did.into(),
+                            Claim::KnowYourCustomer(Scope::Custom(scope)),
+                            None,
+                        )?
+                        .into())
+                })
+                .collect::<polymesh_api_client::Result<Vec<_>>>()?;
+            self.api.call().utility().batch_all(calls)
+        })();
+        self.submit("role claims", call).await?;
         Ok(())
     }
 
@@ -250,7 +257,7 @@ impl PolymeshSigner {
     /// This is used to sign transactions and is distinct from the Polymesh identity (DID).
     ///
     /// # Returns
-    /// The account ID as an SS58 address string (e.g., `"5GrwvaEF..."`).
+    /// The account ID as an SS58 address (e.g., `"5GrwvaEF..."`).
     ///
     /// # Example
     /// ```javascript
@@ -297,13 +304,13 @@ impl PolymeshSigner {
     ///
     /// An account can be associated with a Polymesh identity (DID) which is used for
     /// legal/compliance identity on the blockchain. This method retrieves the DID associated
-    /// with this signer's account. If no DID is found, `null` is returned.
+    /// with this signer's account.
     ///
     /// # Returns
-    /// A hexadecimal string representing the DID (e.g., `"0x1234..."`), or `null` if not found.
+    /// The DID as `0x` hex, or `null` if the account has no identity.
     ///
     /// # Errors
-    /// * Throws an error if querying the blockchain identity fails.
+    /// * Rejects with `Chain` if the query fails.
     ///
     /// # Example
     /// ```javascript
@@ -337,9 +344,9 @@ impl PolymeshSigner {
     /// * `roles` - Any of `"AssetCreator"`, `"Auditor"` and `"Mediator"`.
     ///
     /// # Errors
-    /// * Throws `InvalidInput` if `did` is malformed, or `roles` isn't an array of strings, is
-    ///   empty, or holds an unknown role.
-    /// * Throws `TransactionRefused` if the chain refuses the transaction, and `Chain` if its
+    /// * Rejects with `InvalidInput` if `did` is malformed, or `roles` isn't an array of strings,
+    ///   is empty, or holds an unknown role.
+    /// * Rejects with `TransactionRefused` if the chain refuses the transaction, and `Chain` if its
     ///   outcome is unknown; messages start `Failed to add role claims: `.
     ///
     /// # Example
@@ -371,13 +378,13 @@ impl PolymeshSigner {
     /// * `proof` - An `AccountRegistrationProof` generated from `AccountKeys.accountRegistrationProof()`.
     ///
     /// # Returns
-    /// A hexadecimal string representing the block hash where the transaction was included (the
-    /// finalized block if the signer finalizes). Never `null`.
+    /// The hash, as `0x` hex, of the block the transaction is in: the finalized block if the
+    /// signer finalizes.
     ///
     /// # Errors
-    /// * Throws `TransactionRefused` if the chain refuses it, for example when the proof doesn't
-    ///   verify.
-    /// * Throws `Chain` if the submission fails or the outcome is unknown.
+    /// * Rejects with `TransactionRefused` if the chain refuses it, for example when the proof
+    ///   doesn't verify.
+    /// * Rejects with `Chain` if the submission fails or the outcome is unknown.
     ///
     /// # Example
     /// ```javascript
@@ -402,16 +409,17 @@ impl PolymeshSigner {
 
     /// Create a new confidential asset on-chain.
     ///
-    /// This transaction creates a new DART (Decentralized Autonomous Reserved Token) confidential asset.
+    /// This transaction creates a new DART confidential asset.
     /// The asset can be minted, transferred, and traded while maintaining confidentiality.
     /// Only the specified mediators and auditors can decrypt transaction details.
     ///
     /// # Arguments
-    /// * `name` - The name of the asset (string). A value that isn't a string throws `InvalidInput`.
-    /// * `symbol` - The ticker symbol for the asset (string). A value that isn't a string throws
+    /// * `name` - The name of the asset (string). A value that isn't a string rejects with
     ///   `InvalidInput`.
+    /// * `symbol` - The ticker symbol for the asset (string). A value that isn't a string rejects
+    ///   with `InvalidInput`.
     /// * `decimals` - The number of decimal places for the asset: a `number` that is an integer
-    ///   from 0 to 255. Anything else throws `InvalidInput` naming `decimals`.
+    ///   from 0 to 255. Anything else rejects with `InvalidInput` naming `decimals`.
     /// * `mediators` - Array of `AccountPublicKeys` (`keys.publicKeys()`), one per mediator: the
     ///   account public key affirms the asset's legs and the encryption public key decrypts them.
     ///   Each element may be any `AccountPublicKeysLike`. Pass an empty array if no mediators are
@@ -421,43 +429,39 @@ impl PolymeshSigner {
     ///   asset. Pass an empty array if no auditors are needed.
     /// * `data` - Asset metadata/descriptor, stored on chain as bytes. Accepts:
     ///   - A string starting with `0x` or `0X`: hex-decoded (e.g., `"0x1234"` is the two bytes `12 34`).
-    ///     Only one prefix is stripped, so `"0x0x12"` throws.
+    ///     Only one prefix is stripped, so `"0x0x12"` rejects.
     ///   - Any other string: its UTF-8 bytes. Unprefixed hex is text, so `"cafe"` is the four
     ///     bytes `63 61 66 65`, not `ca fe`.
     ///   - A `Uint8Array`: the raw bytes.
-    ///   Invalid hex after a `0x`/`0X` prefix, numbers, arrays and other values throw `InvalidInput`.
+    ///   Invalid hex after a `0x`/`0X` prefix, numbers, arrays and other values reject with
+    ///   `InvalidInput`.
     ///
     /// The key objects in `mediators` and `auditors` are read, not consumed: they stay usable after
-    /// the call. A `mediators` or `auditors` that isn't an array throws `InvalidInput`. An element
-    /// that isn't a key throws the key parser's error: `InvalidInput`, or `DecodeFailed` for bytes
-    /// or hex that don't decode to a key.
-    ///
-    /// # Returns
-    /// A `CreateAssetResult` containing:
-    /// - The created asset's state (ID, mediators, auditors)
-    /// - The block hash where the asset was created
+    /// the call. A `mediators` or `auditors` that isn't an array rejects with `InvalidInput`. An
+    /// element that isn't a key rejects with the key parser's error: `InvalidInput`, or
+    /// `DecodeFailed` for bytes or hex that don't decode to a key.
     ///
     /// # Errors
-    /// * Throws `InvalidInput`, before anything is submitted, for too many mediators (`Too many
-    ///   asset mediators: ...`) or auditors (`Too many asset auditors: ...`), or for more
+    /// * Rejects with `InvalidInput`, before anything is submitted, for too many mediators (`Too
+    ///   many asset mediators: ...`) or auditors (`Too many asset auditors: ...`), or for more
     ///   encryption keys in all than an asset takes (`Invalid asset keys: ...`).
-    /// * Throws `TransactionRefused` if the chain refuses it, for example `NameTooLong` for a
+    /// * Rejects with `TransactionRefused` if the chain refuses it, for example `NameTooLong` for a
     ///   name over 100 bytes or `SymbolTooLong` for a symbol over 20.
-    /// * Throws `Chain` if the submission fails or the outcome is unknown, or if the
+    /// * Rejects with `Chain` if the submission fails or the outcome is unknown, or if the
     ///   transaction has no `AssetCreated` event (the message names its block).
     ///
     /// # Example
     /// ```javascript
     /// const issuer = client.newSigner("//TestIssuer");
     ///
-    /// // Create asset with mediator and auditor
+    /// // Create an asset with one mediator and one auditor
     /// const mediatorKeys = new AccountPublicKeys({
     ///   accountPublicKey: "0x1234...",
     ///   encryptionPublicKey: "0x5678..."
     /// });
-    /// const auditorKey = new EncryptionPublicKey("0x5678...");
-    /// const mediators = []; // No mediators
-    /// const auditors = [auditorKey]; // Auditor key
+    /// const auditorKey = new EncryptionPublicKey("0x9abc...");
+    /// const mediators = [mediatorKeys];
+    /// const auditors = [auditorKey];
     /// const data = new TextEncoder().encode("My Confidential Asset"); // or "0x..." hex
     /// const result = await issuer.createAsset("My Asset", "MYA", 6, mediators, auditors, data);
     ///
@@ -524,15 +528,10 @@ impl PolymeshSigner {
     /// * `proof` - An `AccountAssetRegistrationProof` generated from
     ///   `AccountKeys.accountAssetRegistration(assetId, did)`.
     ///
-    /// # Returns
-    /// An `AccountStateResult` containing:
-    /// - The leaf index where the account's state was inserted in the account curve tree
-    /// - The block hash where the registration was confirmed
-    ///
     /// # Errors
-    /// * Throws `TransactionRefused` if the chain refuses it: the proof doesn't verify, the asset
-    ///   doesn't exist, or the account is already registered for this asset.
-    /// * Throws `Chain` if the submission fails or the outcome is unknown.
+    /// * Rejects with `TransactionRefused` if the chain refuses it: the proof doesn't verify, the
+    ///   asset doesn't exist, or the account is already registered for this asset.
+    /// * Rejects with `Chain` if the submission fails or the outcome is unknown.
     ///
     /// # Example
     /// ```javascript
@@ -577,15 +576,10 @@ impl PolymeshSigner {
     /// * `proof` - An `AssetMintingProof` generated from
     ///   `AccountAssetState.assetMintingProof(keys, path, did, amount)`.
     ///
-    /// # Returns
-    /// An `AccountStateResult` containing:
-    /// - The new leaf index where the updated account state was inserted
-    /// - The block hash where the minting was confirmed
-    ///
     /// # Errors
-    /// * Throws `TransactionRefused` if the chain refuses it: the proof doesn't verify, or the
-    ///   account is not registered for the asset.
-    /// * Throws `Chain` if the submission fails or the outcome is unknown.
+    /// * Rejects with `TransactionRefused` if the chain refuses it: the proof doesn't verify, or
+    ///   the account is not registered for the asset.
+    /// * Rejects with `Chain` if the submission fails or the outcome is unknown.
     ///
     /// # Example
     /// ```javascript
@@ -596,7 +590,7 @@ impl PolymeshSigner {
     /// const leafPath = await accountCurveTree.getLeafPathAndRoot(accountState.leafIndex());
     ///
     /// // Generate the minting proof
-    /// const mintingProof = accountState.assetMintingProof(keys, leafPath, mintAmount);
+    /// const mintingProof = accountState.assetMintingProof(keys, leafPath, issuerDid, mintAmount);
     ///
     /// // Submit the minting transaction
     /// const results = await issuer.mintAsset(mintingProof);
@@ -630,16 +624,12 @@ impl PolymeshSigner {
     /// # Arguments
     /// * `proof` - A `SettlementProof` generated from `SettlementBuilder.build()`.
     ///
-    /// # Returns
-    /// A `CreateSettlementResult` containing:
-    /// - The settlement reference (a unique identifier for this settlement)
-    /// - The block hash where the settlement was created
-    ///
     /// # Errors
-    /// * Throws `TransactionRefused` if the chain refuses it: the proof doesn't verify, or it
+    /// * Rejects with `TransactionRefused` if the chain refuses it: the proof doesn't verify, or it
     ///   references assets that don't exist.
-    /// * Throws `Chain` if the submission fails or the outcome is unknown, or if the
-    ///   transaction has no `SettlementCreated` event (the message names its block).
+    /// * Rejects with `Chain` if the submission fails or the outcome is unknown, or if the
+    ///   transaction has no `SettlementCreated` event or its settlement reference doesn't convert
+    ///   (the message names its block).
     ///
     /// # Example
     /// ```javascript
@@ -717,15 +707,10 @@ impl PolymeshSigner {
     /// * `proof` - A `SenderAffirmationProof` generated from
     ///   `AccountAssetState.senderAffirmationProof(keys, path, legRef, legEnc, check)`.
     ///
-    /// # Returns
-    /// An `AccountStateResult` containing:
-    /// - The new leaf index where the sender's updated account state was inserted
-    /// - The block hash where the affirmation was confirmed
-    ///
     /// # Errors
-    /// * Throws `TransactionRefused` if the chain refuses it: the proof doesn't verify, or the
-    ///   settlement or leg doesn't exist.
-    /// * Throws `Chain` if the submission fails or the outcome is unknown.
+    /// * Rejects with `TransactionRefused` if the chain refuses it: the proof doesn't verify, or
+    ///   the settlement or leg doesn't exist.
+    /// * Rejects with `Chain` if the submission fails or the outcome is unknown.
     ///
     /// # Example
     /// ```javascript
@@ -767,29 +752,23 @@ impl PolymeshSigner {
 
     /// Sender counter update.
     ///
-    /// This transaction updates the sender's transaction counter. The counter is a monotonically
-    /// increasing value used to prevent replay attacks and maintain transaction ordering for a sender.
-    /// This is typically called after each settlement transaction by the sender.
+    /// After the settlement has executed, the sender finishes its leg with this transaction: it
+    /// takes away the pending transaction counter that the sender's affirmation added
+    /// (`AccountAssetState.counter()`). The balance is unchanged: the affirmation already took the
+    /// leg amount.
     ///
     /// # Arguments
     /// * `proof` - A `SenderCounterUpdateProof` generated from
     ///   `AccountAssetState.senderCounterUpdateProof(keys, path, legRef, legEnc, check)`.
     ///
-    /// # Returns
-    /// An `AccountStateResult` containing:
-    /// - The new leaf index where the updated account state was inserted
-    /// - The block hash where the update was confirmed
-    ///
     /// # Errors
-    /// * Throws `TransactionRefused` if the chain refuses it: the proof doesn't verify, or the
-    ///   account is not registered.
-    /// * Throws `Chain` if the submission fails or the outcome is unknown.
+    /// * Rejects with `TransactionRefused` if the chain refuses it: the proof doesn't verify, or
+    ///   the account is not registered.
+    /// * Rejects with `Chain` if the submission fails or the outcome is unknown.
     ///
     /// # Example
     /// ```javascript
-    /// // After a settlement, update the counter
-    /// const newCounter = senderState.counter() + 1;
-    ///
+    /// // After the settlement has executed, finish the sender's leg
     /// const accountCurveTree = await client.getAccountCurveTree();
     /// const path = await accountCurveTree.getLeafPathAndRoot(senderState.leafIndex());
     ///
@@ -853,17 +832,12 @@ impl PolymeshSigner {
     /// * `proof` - A `SenderRevertAffirmationProof` generated from
     ///   `AccountAssetState.senderRevertAffirmationProof(keys, path, legRef, legEnc, check)`.
     ///
-    /// # Returns
-    /// An `AccountStateResult` containing:
-    /// - The new leaf index where the sender's restored account state was inserted
-    /// - The block hash where the reversal was confirmed
-    ///
     /// # Errors
-    /// Throws `TransactionRefused` `Failed to process sender revert transaction: refused by the
-    /// chain in block 0x...: ConfidentialAssets.<Error> ...` when the chain refuses it (the
-    /// refusals above), with `dispatchError` the `ConfidentialAssets.<Error>` name. Throws `Chain`
-    /// `Failed to submit sender revert call: ...` or `Failed to process sender revert transaction:
-    /// ...` when the submission fails or the outcome is unknown.
+    /// Rejects with `TransactionRefused` `Failed to process sender revert transaction: refused by
+    /// the chain in block 0x...: ConfidentialAssets.<Error> ...` when the chain refuses it (the
+    /// refusals above), with `dispatchError` the `ConfidentialAssets.<Error>` name. Rejects with
+    /// `Chain` `Failed to submit sender revert call: ...` or `Failed to process sender revert
+    /// transaction: ...` when the submission fails or the outcome is unknown.
     ///
     /// # Example
     /// ```javascript
@@ -944,17 +918,12 @@ impl PolymeshSigner {
     /// * `proof` - A `ReceiverRevertAffirmationProof` generated from
     ///   `AccountAssetState.receiverRevertAffirmationProof(keys, path, legRef, legEnc, check)`.
     ///
-    /// # Returns
-    /// An `AccountStateResult` containing:
-    /// - The new leaf index where the receiver's account state was inserted
-    /// - The block hash where the revert was confirmed
-    ///
     /// # Errors
-    /// Throws `TransactionRefused` `Failed to process receiver revert transaction: refused by the
-    /// chain in block 0x...: ConfidentialAssets.<Error> ...` when the chain refuses it (the
-    /// refusals above), with `dispatchError` the `ConfidentialAssets.<Error>` name. Throws `Chain`
-    /// `Failed to submit receiver revert call: ...` or `Failed to process receiver revert transaction:
-    /// ...` when the submission fails or the outcome is unknown.
+    /// Rejects with `TransactionRefused` `Failed to process receiver revert transaction: refused by
+    /// the chain in block 0x...: ConfidentialAssets.<Error> ...` when the chain refuses it (the
+    /// refusals above), with `dispatchError` the `ConfidentialAssets.<Error>` name. Rejects with
+    /// `Chain` `Failed to submit receiver revert call: ...` or `Failed to process receiver revert
+    /// transaction: ...` when the submission fails or the outcome is unknown.
     ///
     /// # Example
     /// ```javascript
@@ -1003,22 +972,18 @@ impl PolymeshSigner {
     ///
     /// This transaction allows the receiver (beneficiary) of a settlement leg to affirm their
     /// commitment to receive the assets. After affirming, the receiver is ready to claim the
-    /// assets. Both parties (sender and receiver) must affirm before assets can be claimed.
+    /// assets once the settlement has executed, which takes every party of every leg, mediators
+    /// included, to affirm.
     ///
     /// # Arguments
     /// * `proof` - A `ReceiverAffirmationProof` generated from
     ///   `AccountAssetState.receiverAffirmationProof(keys, path, legRef, legEnc, check)`.
     ///
-    /// # Returns
-    /// An `AccountStateResult` containing:
-    /// - The new leaf index where the receiver's updated account state was inserted
-    /// - The block hash where the affirmation was confirmed
-    ///
     /// # Errors
-    /// * Throws `TransactionRefused` if the chain refuses it: the proof doesn't verify, the
+    /// * Rejects with `TransactionRefused` if the chain refuses it: the proof doesn't verify, the
     ///   receiver's account is not registered for the asset, or the settlement or leg doesn't
     ///   exist.
-    /// * Throws `Chain` if the submission fails or the outcome is unknown.
+    /// * Rejects with `Chain` if the submission fails or the outcome is unknown.
     ///
     /// # Example
     /// ```javascript
@@ -1062,26 +1027,22 @@ impl PolymeshSigner {
     ///
     /// This transaction allows the receiver to claim (finalize receipt of) the confidential assets
     /// from a settlement leg. After claiming, the receiver's balance increases by the transferred amount.
-    /// Both the sender and receiver must have affirmed the settlement before claiming is possible.
+    /// The settlement must have executed: every party of every leg, mediators included, has
+    /// affirmed.
     ///
     /// # Arguments
     /// * `proof` - A `ReceiverClaimProof` generated from
     ///   `AccountAssetState.receiverClaimProof(keys, path, legRef, legEnc, check)`.
     ///
-    /// # Returns
-    /// An `AccountStateResult` containing:
-    /// - The new leaf index where the receiver's account state with increased balance was inserted
-    /// - The block hash where the claim was confirmed
-    ///
     /// # Errors
-    /// * Throws `TransactionRefused` if the chain refuses it: the proof doesn't verify, the
+    /// * Rejects with `TransactionRefused` if the chain refuses it: the proof doesn't verify, the
     ///   sender or the receiver has not affirmed the settlement, or the receiver has already
     ///   claimed the assets.
-    /// * Throws `Chain` if the submission fails or the outcome is unknown.
+    /// * Rejects with `Chain` if the submission fails or the outcome is unknown.
     ///
     /// # Example
     /// ```javascript
-    /// // After both sender and receiver have affirmed, receiver can claim
+    /// // Once the settlement has executed, the receiver can claim
     /// // First, retrieve the settlement legs
     /// const legs = await client.getSettlementLegs(settlementRef);
     /// const encryptedLeg = legs.getLeg(0);
@@ -1145,16 +1106,11 @@ impl PolymeshSigner {
     /// * `proof` - An `InstantSenderAffirmationProof` generated from
     ///   `AccountAssetState.instantSenderAffirmationProof(keys, path, legRef, legEnc, check)`.
     ///
-    /// # Returns
-    /// An `AccountStateResult` containing:
-    /// - The new leaf index where the sender's updated account state was inserted
-    /// - The block hash where the affirmation was confirmed
-    ///
     /// # Errors
-    /// Throws `TransactionRefused` `Failed to process instant sender affirmation transaction:
+    /// Rejects with `TransactionRefused` `Failed to process instant sender affirmation transaction:
     /// refused by the chain in block 0x...: ConfidentialAssets.<Error> ...` when the chain refuses
     /// it (such as `NotLastPendingAffirmation`), with `dispatchError` the
-    /// `ConfidentialAssets.<Error>` name. Throws `Chain` `Failed to submit instant sender
+    /// `ConfidentialAssets.<Error>` name. Rejects with `Chain` `Failed to submit instant sender
     /// affirmation call: ...` or `Failed to process instant sender affirmation transaction: ...`
     /// when the submission fails or the outcome is unknown.
     ///
@@ -1243,16 +1199,11 @@ impl PolymeshSigner {
     /// * `proof` - An `InstantReceiverAffirmationProof` generated from
     ///   `AccountAssetState.instantReceiverAffirmationProof(keys, path, legRef, legEnc, check)`.
     ///
-    /// # Returns
-    /// An `AccountStateResult` containing:
-    /// - The new leaf index where the receiver's updated account state was inserted
-    /// - The block hash where the affirmation was confirmed
-    ///
     /// # Errors
-    /// Throws `TransactionRefused` `Failed to process instant receiver affirmation transaction:
-    /// refused by the chain in block 0x...: ConfidentialAssets.<Error> ...` when the chain refuses
-    /// it (such as `NotLastPendingAffirmation`), with `dispatchError` the
-    /// `ConfidentialAssets.<Error>` name. Throws `Chain` `Failed to submit instant receiver
+    /// Rejects with `TransactionRefused` `Failed to process instant receiver affirmation
+    /// transaction: refused by the chain in block 0x...: ConfidentialAssets.<Error> ...` when the
+    /// chain refuses it (such as `NotLastPendingAffirmation`), with `dispatchError` the
+    /// `ConfidentialAssets.<Error>` name. Rejects with `Chain` `Failed to submit instant receiver
     /// affirmation call: ...` or `Failed to process instant receiver affirmation transaction: ...`
     /// when the submission fails or the outcome is unknown.
     ///
@@ -1324,13 +1275,13 @@ impl PolymeshSigner {
     ///   `mediatorKey.mediatorAffirmationProof(legRef, legEnc, accept, check)`.
     ///
     /// # Returns
-    /// A hexadecimal string representing the block hash where the affirmation was included (the
-    /// finalized block if the signer finalizes). Never `null`.
+    /// The hash, as `0x` hex, of the block the transaction is in: the finalized block if the
+    /// signer finalizes.
     ///
     /// # Errors
-    /// * Throws `TransactionRefused` if the chain refuses it: the proof doesn't verify, or the
-    ///   settlement or leg doesn't exist.
-    /// * Throws `Chain` if the submission fails or the outcome is unknown.
+    /// * Rejects with `TransactionRefused` if the chain refuses it: the proof doesn't verify, or
+    ///   the settlement or leg doesn't exist.
+    /// * Rejects with `Chain` if the submission fails or the outcome is unknown.
     ///
     /// # Example
     /// ```javascript

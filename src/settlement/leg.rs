@@ -69,9 +69,10 @@ proof_accessors!(ReceiverAffirmationProof, inner, leg);
 
 /// Zero-knowledge proof for claiming assets from a settlement leg.
 ///
-/// After a settlement leg has been affirmed by both sender and receiver, the receiver
-/// generates this proof to claim the transferred assets. This updates the receiver's
-/// on-chain balance commitment. The proof is submitted via the `receiverClaim` transaction.
+/// Once the settlement has executed (every party of every leg, mediators included, has
+/// affirmed), the receiver generates this proof to claim the leg amount. This updates the
+/// receiver's on-chain balance commitment. The proof is submitted via the `receiverClaim`
+/// transaction.
 ///
 /// # Example
 /// ```javascript
@@ -95,11 +96,11 @@ pub struct ReceiverClaimProof {
 wasm_codec!(ReceiverClaimProof, inner: NativeReceiverClaimProof, "receiver claim proof");
 proof_accessors!(ReceiverClaimProof, inner, leg);
 
-/// Zero-knowledge proof for updating the sender's counter after leg affirmation.
+/// Zero-knowledge proof that finishes the sender's leg after the settlement has executed.
 ///
-/// After the sender has affirmed a settlement leg, they may need to update their counter
-/// if there are changes to the settlement. This proof allows updating the counter without
-/// revealing sensitive information. Submitted via the `senderCounterUpdate` transaction.
+/// It takes away the pending transaction counter that the sender's affirmation added; the balance
+/// is unchanged, as the affirmation already took the leg amount. Submitted via the
+/// `senderCounterUpdate` transaction.
 ///
 /// # Example
 /// ```javascript
@@ -135,8 +136,10 @@ proof_accessors!(SenderCounterUpdateProof, inner, leg);
 /// (`SettlementAlreadyExecuted`), and the sender updates its counter with
 /// `senderCounterUpdateProof()` instead. The other refusals (`AlreadyFinalized`,
 /// `InvalidAffirmationStatusTransition`, `LegNotFound`, ...) are listed on
-/// `AccountAssetState.senderRevertAffirmationProof()` and in the README's "Revert refusals". The library can't check the settlement's status, so a
-/// refused revert still builds a proof: if the transaction fails, call `discardPendingState()`.
+/// `AccountAssetState.senderRevertAffirmationProof()` and in the README's "Revert refusals". The
+/// library can't check the settlement's status, so a refused revert still builds a proof: if the
+/// chain refuses it (`TransactionRefused`), call `discardPendingState()`; on `Chain` (an unknown
+/// outcome), keep it and resync.
 ///
 /// Submit it with `PolymeshSigner.senderRevert()`.
 ///
@@ -173,9 +176,10 @@ proof_accessors!(SenderRevertAffirmationProof, inner, leg);
 /// releases the receiver's affirmation). Once the settlement has executed the chain refuses it
 /// (`SettlementAlreadyExecuted`), and the receiver claims the leg instead. The other refusals
 /// (`AlreadyFinalized`, `InvalidAffirmationStatusTransition`, `LegNotFound`, ...) are listed on
-/// `AccountAssetState.receiverRevertAffirmationProof()` and in the README's "Revert refusals". The library can't check
-/// the settlement's status, so a refused revert still builds a proof: if the transaction fails,
-/// call `discardPendingState()`.
+/// `AccountAssetState.receiverRevertAffirmationProof()` and in the README's "Revert refusals".
+/// The library can't check the settlement's status, so a refused revert still builds a proof: if
+/// the chain refuses it (`TransactionRefused`), call `discardPendingState()`; on `Chain` (an
+/// unknown outcome), keep it and resync.
 ///
 /// Submit it with `PolymeshSigner.receiverRevert()`, or as the
 /// `confidentialAssets.receiverRevertAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
@@ -204,9 +208,9 @@ proof_accessors!(ReceiverRevertAffirmationProof, inner, leg);
 
 /// Zero-knowledge proof that the sender affirms a settlement leg and sends its amount at once.
 ///
-/// Built by `AccountAssetState.instantSenderAffirmationProof()`. The sender's balance goes down by the
-/// leg amount and its pending transaction counter is unchanged: no `senderCounterUpdateProof()`
-/// follows.
+/// Built by `AccountAssetState.instantSenderAffirmationProof()`. The sender's balance goes down by
+/// the leg amount and its pending transaction counter is unchanged: no
+/// `senderCounterUpdateProof()` follows.
 ///
 /// The chain accepts it only as the settlement's **last pending affirmation**: every other party
 /// of every leg, mediators included, must have affirmed already, or it fails with
@@ -248,8 +252,8 @@ proof_accessors!(InstantSenderAffirmationProof, inner, leg);
 /// Zero-knowledge proof that the receiver affirms a settlement leg and receives its amount at
 /// once.
 ///
-/// Built by `AccountAssetState.instantReceiverAffirmationProof()`. The receiver's balance goes up by
-/// the leg amount and its pending transaction counter is unchanged: no `receiverClaimProof()`
+/// Built by `AccountAssetState.instantReceiverAffirmationProof()`. The receiver's balance goes up
+/// by the leg amount and its pending transaction counter is unchanged: no `receiverClaimProof()`
 /// follows.
 ///
 /// The chain accepts it only as the settlement's **last pending affirmation**: every other party
@@ -289,22 +293,24 @@ pub struct InstantReceiverAffirmationProof {
 wasm_codec!(InstantReceiverAffirmationProof, inner: NativeInstantReceiverAffirmationProof, "instant receiver affirmation proof");
 proof_accessors!(InstantReceiverAffirmationProof, inner, leg);
 
-/// Zero-knowledge proof for mediator affirmation of a settlement.
+/// Zero-knowledge proof that a mediator of a settlement leg accepts or rejects it.
 ///
-/// Mediators (also called auditors) are special parties that can observe and validate
-/// confidential settlements. They generate this proof to affirm a settlement using their
-/// encryption keys. This allows them to audit the settlement without blocking it.
+/// A mediator is a party the asset names, whose affirmation every leg of the asset needs before
+/// the settlement executes; a rejection rejects the settlement. (An auditor only decrypts legs,
+/// and affirms nothing.) The mediator builds this proof with
+/// `AccountKeys.mediatorAffirmationProof()`, which decrypts the leg with its keys first.
 ///
 /// # Example
 /// ```javascript
-/// // Decrypt and verify the settlement leg as mediator
-/// const decryptedLeg = encryptedLeg.decrypt(mediatorEncryptionKey);
-///
-/// // Mediator generates affirmation proof (implementation dependent on use case)
-/// const proof = ...; // Generated through mediator-specific flow
+/// const proof = mediatorKeys.mediatorAffirmationProof(
+///   { settlementRef, legId },
+///   encryptedLeg,
+///   true, // accept
+///   { assetId },
+/// );
 ///
 /// // Submit the affirmation
-/// const result = await mediator.mediatorAffirmation(proof);
+/// const blockHash = await mediator.mediatorAffirmation(proof);
 /// ```
 #[wasm_bindgen]
 pub struct MediatorAffirmationProof {

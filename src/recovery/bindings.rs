@@ -94,9 +94,8 @@ impl AccountAssetState {
     /// # Arguments
     /// * `count` - How many nullifiers to compute: a number that is an integer from 1 to 256.
     ///
-    /// # Returns
-    /// The nullifiers, each `0x` + the lowercase hex of its 32-byte SCALE encoding, as
-    /// `nullifier()` returns it.
+    /// Each nullifier is `0x` + the lowercase hex of its 32-byte SCALE encoding, as `nullifier()`
+    /// returns it.
     ///
     /// # Errors
     /// * Throws an `InvalidInput` error if `count` isn't a number that is an integer from 1 to
@@ -174,7 +173,9 @@ impl AccountAssetState {
     ///   const amount = u.kind === 'AssetMinting' ? u.amount : decryptedLegAmount(u.leg);
     ///   state.applyObservedTransition({
     ///     kind: u.kind,
-    ///     amount, // leave out for ReceiverAffirmation, SenderUpdateCounter, ReceiverRevertAffirmation
+    ///     // Leave `amount` out for ReceiverAffirmation, SenderUpdateCounter and
+    ///     // ReceiverRevertAffirmation.
+    ///     amount,
     ///     newCommitment: u.leaf.value,
     ///     leafIndex: BigInt(u.leaf.leafIndex),
     ///   });
@@ -239,9 +240,6 @@ fn parse_observed_transition(t: &JsValue) -> WasmResult<ObservedTransition> {
 /// # Arguments
 /// * `nullifier` - A nullifier as `nullifier()` or `upcomingNullifiers()` returns it: 32 bytes of
 ///   hex, with an optional `0x` or `0X` prefix and digits in either case.
-///
-/// # Returns
-/// The prefix, a `number` from 0 to 65535.
 ///
 /// # Errors
 /// * Throws an `InvalidInput` error if `nullifier` isn't a string of hex. Nothing is coerced: a
