@@ -131,14 +131,79 @@ The wasm tests read fixtures from `tests/fixtures/` (paths, proofs and states th
 #### Build for all targets (recommended)
 
 ```bash
-cd polymesh-dart-wasm
-./build.sh
+./build.sh            # or ./build.sh --locked, as CI and the release build
 ```
 
-This creates three output directories:
+Arguments are passed on to cargo, after wasm-pack's `--`: `./build.sh --locked` fails rather than
+update `Cargo.lock`. This creates three output directories:
 - `pkg/` - For bundlers (webpack, rollup, parcel, etc.)
 - `pkg-web/` - For direct browser use with ES modules
 - `pkg-node/` - For Node.js applications
+
+#### Build the npm package
+
+The published package, `@polymesh/dart-wasm`, is one `dist/` directory that holds all three
+builds. The root `package.json` is private: only `dist/` is ever packed or published.
+
+```bash
+npm run package      # ./build.sh --locked, then npm run assemble
+```
+
+`npm run assemble` (`scripts/assemble-package.mjs`) writes `dist/`:
+
+| Import | Gets | Build |
+| --- | --- | --- |
+| `@polymesh/dart-wasm` in Node.js (`require` or `import`) | `dist/node/` | `pkg-node/` (CommonJS) |
+| `@polymesh/dart-wasm` in a bundler | `dist/bundler/` | `pkg/` |
+| `@polymesh/dart-wasm/web` | `dist/web/` | `pkg-web/` |
+| `@polymesh/dart-wasm/web/polymesh_dart_wasm_bg.wasm` | the web build's `.wasm`, for `initSync` or `init(url)` | `pkg-web/` |
+
+The package also ships `README.md`, `LICENSE`, `MIGRATION.md` and
+`schemas/dart-key-file-v1.schema.json`. Its version is the `[package]` version in `Cargo.toml`;
+its name and metadata come from the root `package.json`. The script fails unless the three builds
+are present, have that version and have byte-identical `.wasm` binaries, and are default-features
+builds: it refuses the output of `./build_with_rust_client.sh`, since the client and `dev-helpers`
+are never published.
+
+To pack the package and test the tarball, as CI's `package` job and the release build do:
+
+```bash
+npm run package
+npm pack ./dist                                           # writes polymesh-dart-wasm-<version>.tgz
+npm run smoke:package -- polymesh-dart-wasm-<version>.tgz
+```
+
+`scripts/smoke-package.mjs` installs the tarball into a new project in a temporary directory and
+checks its contents, then loads it through `require`, `import`, `@polymesh/dart-wasm/web` (with
+`initSync` and the exported `.wasm`) and the bundler build. Node.js can't resolve the bundler
+entry itself, since it always applies the `node` condition. So the script resolves `exports['.']`
+with a bundler's conditions, and imports that file through Node's WebAssembly ES module
+integration (`--experimental-wasm-modules`), which is what a bundler implements. Last, it runs
+`scripts/smoke.mjs` against the installed package. Use `npm pack ./dist --dry-run` to list the
+files without writing the tarball.
+
+#### The API snapshot
+
+`api/dart-wasm.d.ts` is the public API: the generated `.d.ts` of the Node.js build (`pkg-node/`,
+default features), checked in. The bundler build's `.d.ts` is the same file, and the web build's
+adds only `init`/`initSync`. CI's `build` job runs `npm run api:check` after `./build.sh --locked`,
+and fails with a diff (`-` snapshot, `+` build) when the build's types differ from the snapshot.
+So every change to the published types, including one that only a doc comment or a dependency
+update makes, shows up in the pull request's diff.
+
+To change the API on purpose, rebuild and update the snapshot in the same commit as the change:
+
+```bash
+./build.sh --locked   # or only the Node.js build, with wasm-pack's --target nodejs --out-dir pkg-node
+npm run api:snapshot  # rewrites api/dart-wasm.d.ts from pkg-node/
+git diff api/         # review it, then commit it with the change
+```
+
+Don't edit the snapshot by hand. Both scripts refuse a polymesh-client build
+(`./build_with_rust_client.sh` writes `pkg-node/` too). If the diff removes or changes anything a
+consumer uses (an export, a parameter or return type, a class member), the change is breaking: add
+a row to `MIGRATION.md` and mark the commit breaking (`feat(scope)!:` or a `BREAKING CHANGE:`
+footer), so the changelog records it.
 
 #### Build for specific targets
 
@@ -599,7 +664,7 @@ Proof generation is CPU-intensive (can take seconds for complex proofs). Strateg
 import init, { 
   AccountKeys, 
   SettlementBuilder 
-} from '@polymesh/dart-wasm';
+} from '@polymesh/dart-wasm/web';
 
 let wasmReady = false;
 
@@ -683,7 +748,7 @@ For production browser apps, use Polkadot.js with the default build. For Node.js
 
 **Solution**: Always await `init()` before using WASM:
 ```typescript
-import init, { MasterSeed } from '@polymesh/dart-wasm';
+import init, { MasterSeed } from '@polymesh/dart-wasm/web';
 
 // MUST call init first
 await init();

@@ -1,22 +1,28 @@
 #!/usr/bin/env node
 // Smoke test of the built Node.js package (`pkg-node`, from `./build.sh` or
-// `wasm-pack build --release --target nodejs --out-dir pkg-node --scope polymesh`): it loads, and
-// a few calls through the main paths work.
+// `wasm-pack build --release --target nodejs --out-dir pkg-node --scope polymesh`), or of the
+// package directory in `DART_WASM_PKG` (scripts/smoke-package.mjs sets it to the installed
+// `@polymesh/dart-wasm`): it loads, and a few calls through the main paths work.
 //
 // - `version()` is the crate version in Cargo.toml, read when this runs (not a literal), and so is
-//   the version in pkg-node/package.json;
+//   the version in the package's package.json;
 // - `generateMnemonic()` gives 24 words, and `MasterSeed.fromMnemonic` takes them;
 // - a `registerAccountAssetProof` proof round-trips through `toHex`/`fromHex`;
-// - a bad input throws an `Error` with `name` `"DartWasmError"` and a `code`.
+// - a bad mnemonic throws an `Error` with `name` `"DartWasmError"` and `code` `"InvalidInput"`
+//   (src/error.rs).
 //
-// Run with `node scripts/smoke.mjs`.
+// Run with `node scripts/smoke.mjs`, or `DART_WASM_PKG=path/to/package node scripts/smoke.mjs`.
+// The package is loaded with `require(<directory>)`, through its package.json `main`.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const dart = require('../pkg-node/polymesh_dart_wasm.js');
+const pkgDir = path.resolve(process.env.DART_WASM_PKG ?? fileURLToPath(new URL('../pkg-node', import.meta.url)));
+const dart = require(pkgDir);
 
 /** The `version` of Cargo.toml's `[package]` table. */
 function crateVersion() {
@@ -29,8 +35,8 @@ function crateVersion() {
 
 const expected = crateVersion();
 assert.equal(dart.version(), expected, 'version() is the Cargo.toml version');
-const pkg = JSON.parse(readFileSync(new URL('../pkg-node/package.json', import.meta.url), 'utf8'));
-assert.equal(pkg.version, expected, 'pkg-node/package.json has the Cargo.toml version');
+const pkg = JSON.parse(readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
+assert.equal(pkg.version, expected, `${pkgDir}/package.json has the Cargo.toml version`);
 
 const mnemonic = dart.generateMnemonic();
 assert.equal(mnemonic.split(' ').length, 24, 'generateMnemonic() gives 24 words');
@@ -53,6 +59,6 @@ try {
 }
 assert.ok(thrown instanceof Error, 'a bad mnemonic throws an Error');
 assert.equal(thrown.name, 'DartWasmError');
-assert.equal(typeof thrown.code, 'string');
+assert.equal(thrown.code, 'InvalidInput', 'a bad mnemonic is InvalidInput');
 
 console.log(`smoke test passed: ${pkg.name}@${dart.version()}`);

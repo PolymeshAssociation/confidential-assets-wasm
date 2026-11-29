@@ -1,0 +1,265 @@
+name: Release
+
+# Publishes @polymesh/dart-wasm to npm, and creates its GitHub release, when a maintainer pushes a
+# signed release tag: "Release flow" in docs/RELEASE_HARNESS_REVIEW.md, steps 4-7, and
+# RELEASING.md.
+#
+#   verify          checks the tag, the version, the branch, a green ci.yml run, and the changelog
+#   build           builds, packs and smoke-tests the tarball, with no secrets and no caches
+#   publish         after a release maintainer approves (environment `release`), publishes that
+#                   tarball with provenance through npm trusted publishing (OIDC): no npm token
+#   github-release  the GitHub release, from the same changelog section and tarball
+#
+# A tag push runs this file *as it is at the tagged commit*, so these checks are defence in depth.
+# The security boundary is the `v*` tag ruleset, the `release` environment's reviewers and the npm
+# trusted publisher bound to this workflow and environment.
+#
+# Every job is safe to re-run ("Re-run failed jobs"): publish skips `npm publish` when the
+# registry already has this version with the same integrity, and github-release edits a release
+# that exists.
+on:
+  push:
+    # Push one tag per `git push`: GitHub sends no push event when more than three tags are
+    # pushed at once.
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # bash -eo pipefail, so `| tee` doesn't hide a failure.
+    shell: bash
+
+env:
+  PACKAGE: '@polymesh/dart-wasm'
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The ci.yml runs on the tagged commit (gh api).
+      actions: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      dist-tag: ${{ steps.check.outputs.dist-tag }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      # The whole history and origin's branches, for the ancestry check. The read-only token stays
+      # in the clone for the tag re-fetch; this job runs only git and this repository's scripts,
+      # with no dependencies installed.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      # actions/checkout can leave the tag as a lightweight ref to the commit; fetch the tag
+      # object itself, which holds the name and the signature.
+      - name: Fetch the tag object
+        env:
+          TAG: ${{ github.ref_name }}
+        run: git fetch --force origin "+refs/tags/$TAG:refs/tags/$TAG"
+      # Tag name -> dist-tag; an annotated tag named $TAG on $GITHUB_SHA; signed by a key in the
+      # ALLOWED_SIGNERS repository variable (the release maintainers' SSH signing keys, in
+      # ssh-keygen allowed-signers format); on origin/main (stable) or origin/release/v1 (beta);
+      # the version in Cargo.toml, package.json and package-lock.json; a green ci.yml run on
+      # $GITHUB_SHA. See scripts/check-tag.mjs.
+      - name: Check the tag
+        id: check
+        env:
+          TAG: ${{ github.ref_name }}
+          ALLOWED_SIGNERS: ${{ vars.ALLOWED_SIGNERS }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          signers="$RUNNER_TEMP/allowed_signers"
+          printf '%s\n' "$ALLOWED_SIGNERS" > "$signers"
+          node scripts/check-tag.mjs --tag "$TAG" --sha "$GITHUB_SHA" --allowed-signers "$signers" \
+            --repo "$GITHUB_REPOSITORY" | tee -a "$GITHUB_OUTPUT"
+      # Fails if CHANGELOG.md has no section for the version, or an empty one, before anything is
+      # built or published.
+      - name: Release notes from CHANGELOG.md
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: node scripts/changelog-section.mjs "$VERSION" > "$RUNNER_TEMP/notes.md"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes.md
+          if-no-files-found: error
+          overwrite: true
+
+  # The same steps as ci.yml's package job, but with no Rust cache: a tag run could otherwise
+  # restore a cache that another branch wrote. No secrets are in scope, so the dependencies'
+  # build scripts and proc macros run away from any credential.
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
+      # npm's integrity for the tarball (sha512-<base64>), printed in this job's log; publish
+      # checks the tarball it downloads against it.
+      integrity: ${{ steps.pack.outputs.integrity }}
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      # The commit verify checked, even if the tag has moved since.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: wasm-pack@0.15.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      # --locked: Cargo.lock exactly, so the crate version in it is the tag's too.
+      - name: Build the web, Node.js and bundler packages
+        run: ./build.sh --locked
+      - name: Assemble the package in dist/
+        run: npm run assemble
+      # A failing `npm pack` fails this step; scripts/pack-output.mjs reads the tarball's file name
+      # and integrity from npm's JSON report. The step 11 reviewer (RELEASING.md) compares the
+      # integrity printed here with the one publish prints.
+      - name: Pack the package
+        id: pack
+        run: |
+          npm pack ./dist --json > "$RUNNER_TEMP/pack.json"
+          node scripts/pack-output.mjs "$RUNNER_TEMP/pack.json" | tee -a "$GITHUB_OUTPUT"
+      # Installs the tarball into a new project and loads every entry point, then runs
+      # scripts/smoke.mjs against the installed package.
+      - name: Smoke test of the packed package
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: node scripts/smoke-package.mjs "$TARBALL"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: ${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error
+          overwrite: true
+
+  # Publishes the tarball build smoke-tested; it builds nothing. npm trusted publishing: npm
+  # exchanges the job's OIDC token for a short-lived publish token, so no npm token exists
+  # anywhere. The trusted publisher on npmjs.com names this repository, release.yml and the
+  # `release` environment.
+  publish:
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      # Node 24 bundles npm 11; trusted publishing needs npm 11.5.1 or later (Node 22's is 10).
+      # No registry-url: setup-node would write an .npmrc that expects a token.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: npm supports trusted publishing
+        run: |
+          v=$(npm --version)
+          IFS=. read -r major minor patch <<<"${v%%-*}"
+          if (( major < 11 || (major == 11 && (minor < 5 || (minor == 5 && patch < 1))) )); then
+            echo "::error::npm $v is too old for trusted publishing; 11.5.1 or later is needed."
+            exit 1
+          fi
+          echo "npm $v"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: ${{ runner.temp }}/package
+      # The downloaded tarball must have the integrity that build's npm pack reported: this proves
+      # the artifact reached publish unchanged. It doesn't prove what build itself produced: that
+      # job runs the tagged commit's own code.
+      - name: The tarball is build's, and the tag's package and version
+        env:
+          TARBALL: ${{ runner.temp }}/package/${{ needs.build.outputs.tarball }}
+          BUILD_INTEGRITY: ${{ needs.build.outputs.integrity }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          # npm's integrity: the tarball's SHA-512, base64.
+          integrity="sha512-$(openssl dgst -sha512 -binary "$TARBALL" | base64 -w0)"
+          echo "integrity=$integrity"
+          if [ -z "$BUILD_INTEGRITY" ] || [ "$integrity" != "$BUILD_INTEGRITY" ]; then
+            echo "::error::The downloaded tarball's integrity is $integrity, build packed ${BUILD_INTEGRITY:-nothing}."
+            exit 1
+          fi
+          manifest="$RUNNER_TEMP/manifest.json"
+          tar -xzOf "$TARBALL" package/package.json > "$manifest"
+          read -r name version < <(node -p 'const m = require(process.argv[1]); m.name + " " + m.version' "$manifest")
+          if [ "$name" != "$PACKAGE" ] || [ "$version" != "$VERSION" ]; then
+            echo "::error::The tarball is $name@$version, the tag is $PACKAGE@$VERSION."
+            exit 1
+          fi
+          echo "$name@$version"
+      # A re-run after a successful publish finds the same integrity on the registry and skips.
+      # A different tarball under the same version is an error: npm versions are immutable.
+      - name: Publish to npm
+        env:
+          TARBALL: ${{ runner.temp }}/package/${{ needs.build.outputs.tarball }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          DIST_TAG: ${{ needs.verify.outputs.dist-tag }}
+        run: |
+          # npm's dist.integrity: the tarball's SHA-512, base64.
+          integrity="sha512-$(openssl dgst -sha512 -binary "$TARBALL" | base64 -w0)"
+          if published=$(npm view "$PACKAGE@$VERSION" dist.integrity --prefer-online 2>"$RUNNER_TEMP/view.log"); then
+            :
+          elif grep -q 'E404' "$RUNNER_TEMP/view.log"; then
+            published=
+          else
+            cat "$RUNNER_TEMP/view.log" >&2
+            exit 1
+          fi
+          if [ "$published" = "$integrity" ]; then
+            echo "$PACKAGE@$VERSION is already published with this tarball's integrity; skipping."
+          elif [ -n "$published" ]; then
+            echo "::error::$PACKAGE@$VERSION is already published with integrity $published, not $integrity."
+            exit 1
+          else
+            npm publish "$TARBALL" --provenance --access public --tag "$DIST_TAG"
+          fi
+
+  github-release:
+    needs: [verify, build, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: ${{ runner.temp }}/package
+      # Creates the release for the existing tag (--verify-tag: never a new tag), or, on a re-run,
+      # updates it.
+      - name: Create or update the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+          NOTES: ${{ runner.temp }}/notes/notes.md
+          TARBALL: ${{ runner.temp }}/package/${{ needs.build.outputs.tarball }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TAG" --notes-file "$NOTES" --prerelease="$PRERELEASE"
+            gh release upload "$TAG" "$TARBALL" --clobber
+          else
+            gh release create "$TAG" "$TARBALL" --verify-tag --title "$TAG" --notes-file "$NOTES" \
+              --prerelease="$PRERELEASE"
+          fi

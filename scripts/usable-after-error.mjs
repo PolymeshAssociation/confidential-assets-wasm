@@ -335,9 +335,23 @@ check('SettlementLeg.toJSON() and toString()', () => {
     assert.throws(() => leg.toString(), TypeError);
 });
 
-check('init() can be called again', () => {
-    assert.equal(dart.init(), undefined);
-    assert.equal(dart.init(), undefined);
+// The module already ran init() on load. v0.1 re-registered the logger on every call, and a
+// later call printed `attempted to set a logger ...` with console.error (MIGRATION.md): a later
+// call must print nothing.
+check('init() can be called again, and logs nothing', () => {
+    const levels = ['error', 'warn', 'log', 'info', 'debug'];
+    const saved = levels.map((level) => console[level]);
+    const logged = [];
+    for (const level of levels) {
+        console[level] = (...args) => logged.push([level, ...args]);
+    }
+    try {
+        assert.equal(dart.init(), undefined);
+        assert.equal(dart.init(), undefined);
+    } finally {
+        levels.forEach((level, i) => (console[level] = saved[i]));
+    }
+    assert.deepEqual(logged, [], 'a later init() logs nothing');
     assert.match(dart.version(), /^\d+\.\d+\.\d+/);
 });
 

@@ -21,6 +21,16 @@ This release targets [`polymesh-dart` `dart-v1.0.1`](https://github.com/Polymesh
 npm install @polymesh/dart-wasm
 ```
 
+The package needs Node.js 22 or later. It holds three builds of the same library, with the same API. The import path picks the build:
+
+| Import | Build | Loading |
+| --- | --- | --- |
+| `@polymesh/dart-wasm` in Node.js, with `require` or `import` | Node.js build (CommonJS) | Loads the WASM module on import. No init call. |
+| `@polymesh/dart-wasm` in a bundler (webpack, Vite, Rollup) | bundler build | The bundler loads the WASM module. No init call. The bundler needs WebAssembly ES module support, for example `vite-plugin-wasm` with Vite. |
+| `@polymesh/dart-wasm/web` | web build (ES modules, no bundler) | Call the default export, `init`, and wait for it before any other call. |
+
+`@polymesh/dart-wasm/web/polymesh_dart_wasm_bg.wasm` is the web build's `.wasm` file, for `init(url)` or `initSync({ module })`. `@polymesh/dart-wasm/schemas/dart-key-file-v1.schema.json` is the JSON Schema of the encrypted key file. Earlier builds were used as a local package named `@polymesh/polymesh-dart-wasm`; [MIGRATION.md](MIGRATION.md#package-name-and-entry-points) lists what to change.
+
 ## Key Concepts
 
 ### On-Chain Integration is Optional
@@ -29,7 +39,7 @@ This library focuses on **zero-knowledge proof generation** for confidential tra
 
 **Option 1: Use Polkadot.js (Recommended for most developers)**
 - Use Polkadot.js to query chain state and submit transactions
-- Use `polymesh-dart-wasm` to generate proofs
+- Use `@polymesh/dart-wasm` to generate proofs
 - This approach is more flexible and requires fewer dependencies
 - Perfect if you're already using Polkadot.js in your project
 
@@ -51,13 +61,13 @@ The trusted issuer adds the claims with `PolymeshSigner.addConfidentialRoleClaim
 
 ## Usage
 
-The builds differ in how the WASM module loads. Only the **web build** (`pkg-web/`, `wasm-pack --target web`) has a default export, the loader, which must be awaited before any other call. The **Node.js build** (`pkg-node/`) and the **bundler build** (`pkg/`) load the module on import and have no default export; their named `init()` (no argument, nothing to await) only sets up logging and runs on load anyway. Which build the package name `@polymesh/dart-wasm` resolves to is set by the package's entry points; the snippets below name the build they need.
+The builds differ in how the WASM module loads. Only the **web build** (`@polymesh/dart-wasm/web`) has a default export, the loader, which must be awaited before any other call. The **Node.js build** and the **bundler build** (both `@polymesh/dart-wasm`) load the module on import and have no default export; their named `init()` (no argument, nothing to await) only sets up logging and runs on load anyway. The snippets below name the build they need.
 
 ### Browser (ES Modules, web build)
 
 ```javascript
 // Web build only: the default export is the module loader.
-import init, { MasterSeed, generateMnemonic } from '@polymesh/dart-wasm';
+import init, { MasterSeed, generateMnemonic } from '@polymesh/dart-wasm/web';
 
 // Initialize the WASM module before any other call
 await init();
@@ -73,10 +83,22 @@ const publicKeys = accountKeys.publicKeys();
 console.log('Public keys:', publicKeys.toJson());
 ```
 
+### Bundler (bundler build)
+
+```javascript
+// No init call: the bundler loads the WASM module with the import.
+import { MasterSeed, generateMnemonic } from '@polymesh/dart-wasm';
+
+const accountKeys = MasterSeed.fromMnemonic(generateMnemonic()).deriveAccountKeys(0);
+```
+
+With Vite, add `vite-plugin-wasm` to `plugins` and list `@polymesh/dart-wasm` in `optimizeDeps.exclude`. [DEVELOPMENT.md](DEVELOPMENT.md#vite-configuration) has webpack and Vite configurations.
+
 ### Node.js (Node.js build)
 
 ```javascript
 // No init call: the Node.js build loads the WASM module on require.
+// In an ES module, `import { MasterSeed, generateMnemonic } from '@polymesh/dart-wasm'` gets the same build.
 const { MasterSeed, generateMnemonic } = require('@polymesh/dart-wasm');
 
 // Several accounts from one BIP-39 mnemonic
@@ -102,7 +124,7 @@ const keys: AccountKeys = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0)
 const pubKeys: AccountPublicKeys = keys.publicKeys();
 ```
 
-With the web build, also `import init from '@polymesh/dart-wasm'` and `await init()` first, as in the browser snippet. The `.d.ts` uses `Symbol.dispose`, so compile with the `esnext` library (`"lib": ["esnext"]`, or add `esnext.disposable`); in Node.js projects, `@types/node` also declares `Symbol.dispose`, so with it installed no `esnext` lib is needed. `examples/node-example-typescript.ts` is a complete Node.js program, type-checked by `npm run examples:check`.
+With the web build, import from `@polymesh/dart-wasm/web` instead, and `await init()` first (`import init from '@polymesh/dart-wasm/web'`), as in the browser snippet. The `.d.ts` uses `Symbol.dispose`, so compile with the `esnext` library (`"lib": ["esnext"]`, or add `esnext.disposable`); in Node.js projects, `@types/node` also declares `Symbol.dispose`, so with it installed no `esnext` lib is needed. `examples/node-example-typescript.ts` is a complete Node.js program, type-checked by `npm run examples:check`.
 
 ## Building from Source
 

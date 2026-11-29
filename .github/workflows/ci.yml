@@ -130,7 +130,7 @@ jobs:
           cache: npm
           cache-dependency-path: scripts/key-file-interop/package-lock.json
       - name: Build the Node.js package
-        run: wasm-pack build --release --target nodejs --out-dir pkg-node
+        run: wasm-pack build --release --target nodejs --out-dir pkg-node -- --locked
       - name: Install the interop check's dependencies
         run: npm ci --prefix scripts/key-file-interop
       - name: Key file interop check (polkadot.js and JSON Schema)
@@ -153,7 +153,11 @@ jobs:
       - name: Install TypeScript
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Build the web, Node.js and bundler packages
-        run: ./build.sh
+        run: ./build.sh --locked
+      # pkg-node's .d.ts against the checked-in api/dart-wasm.d.ts; prints the diff when they
+      # differ. See "The API snapshot" in DEVELOPMENT.md.
+      - name: The public API matches its snapshot
+        run: npm run api:check
       - name: Check every exported binding has a test
         run: npm run check:bindings
       # The client's bindings, from a polymesh-client + dev-helpers build. Those that need a live
@@ -174,3 +178,67 @@ jobs:
         run: npm run test:js
       - name: Smoke test of the Node.js package
         run: node scripts/smoke.mjs
+
+  # cliff.toml against the history, and the release scripts' own tests (npm run test:release).
+  changelog:
+    runs-on: ubuntu-latest
+    steps:
+      # The whole history and the tags: the changelog check covers the commits since the last v* tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install git-cliff
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      # Every Conventional Commit since the last v* tag is in git-cliff's output, in its group,
+      # and nothing else is; CHANGELOG.md starts with cliff.toml's header.
+      - name: Changelog check
+        run: node scripts/check-changelog.mjs
+      - name: Release scripts' own tests
+        run: npm run test:release
+
+  # The npm package as it is published: the release workflow's build job runs these same steps.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: wasm-pack@0.15.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Build the web, Node.js and bundler packages
+        run: ./build.sh --locked
+      - name: Assemble the package in dist/
+        run: npm run assemble
+      # A failing `npm pack` fails this step; scripts/pack-output.mjs reads the tarball's file name
+      # and integrity from npm's JSON report.
+      - name: Pack the package
+        id: pack
+        run: |
+          npm pack ./dist --json > "$RUNNER_TEMP/pack.json"
+          node scripts/pack-output.mjs "$RUNNER_TEMP/pack.json" > "$RUNNER_TEMP/pack.out"
+          cat "$RUNNER_TEMP/pack.out"
+          cat "$RUNNER_TEMP/pack.out" >> "$GITHUB_OUTPUT"
+      # Installs the tarball into a new project and loads every entry point, then runs
+      # scripts/smoke.mjs against the installed package.
+      - name: Smoke test of the packed package
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+        run: node scripts/smoke-package.mjs "$TARBALL"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: ${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error

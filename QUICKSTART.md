@@ -144,7 +144,7 @@ tsc --module commonjs --target es2022 --lib esnext,dom app.ts
 node app.js
 ```
 
-The same program is `examples/node-example-typescript.ts` (importing the local `pkg-node/` build), which `npm run examples:check` type-checks. In a browser bundle with the web build, add `import init from '@polymesh/dart-wasm'` and `await init()` before the first call.
+The same program is `examples/node-example-typescript.ts` (importing the local `pkg-node/` build), which `npm run examples:check` type-checks. In a browser bundle with the web build, import from `@polymesh/dart-wasm/web`, add `import init from '@polymesh/dart-wasm/web'` and `await init()` before the first call.
 
 ## Common Use Cases
 

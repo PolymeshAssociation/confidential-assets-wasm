@@ -472,9 +472,6 @@ impl PolymeshSigner {
     /// * `auditors` - Array of `EncryptionPublicKey` for auditors (each any
     ///   `EncryptionPublicKeyLike`). Auditors can decrypt and verify all transactions for this
     ///   asset. Pass an empty array if no auditors are needed.
-    ///
-    /// The key objects are read, not consumed: they stay usable after the call. A `mediators` or
-    /// `auditors` that isn't an array, or an element that isn't a key, throws `InvalidInput`.
     /// * `data` - Asset metadata/descriptor, stored on chain as bytes. Accepts:
     ///   - A string starting with `0x` or `0X`: hex-decoded (e.g., `"0x1234"` is the two bytes `12 34`).
     ///     Only one prefix is stripped, so `"0x0x12"` throws.
@@ -482,6 +479,11 @@ impl PolymeshSigner {
     ///     bytes `63 61 66 65`, not `ca fe`.
     ///   - A `Uint8Array`: the raw bytes.
     ///   Invalid hex after a `0x`/`0X` prefix, numbers, arrays and other values throw `InvalidInput`.
+    ///
+    /// The key objects in `mediators` and `auditors` are read, not consumed: they stay usable after
+    /// the call. A `mediators` or `auditors` that isn't an array throws `InvalidInput`. An element
+    /// that isn't a key throws the key parser's error: `InvalidInput`, or `DecodeFailed` for bytes
+    /// or hex that don't decode to a key.
     ///
     /// # Returns
     /// A `CreateAssetResult` containing:
@@ -1901,7 +1903,7 @@ impl InstantSettlementResult {
 ///
 /// # Example
 /// ```javascript
-/// const result = await issuer.createAsset([], [auditorKey], "My Asset");
+/// const result = await issuer.createAsset("My Asset", "MYA", 6, [], [auditorKey], "My Confidential Asset");
 /// const assetId = result.assetId();
 /// const assetState = result.assetState();
 /// const blockHash = result.blockHash();
