@@ -93,7 +93,7 @@ polymesh-dart = { version = "1.0.1", default-features = false, features = [
 async-trait = { version = "0.1", optional = true }
 futures-util = { version = "0.3.31", optional = true }
 tokio = { version = "1", default-features = false, optional = true }
-# Generates the Polymesh chain API (src/polymesh_api.rs) from metadata/polymesh-v8.2.1.v14.scale.
+# Generates the Polymesh chain API (src/polymesh_api.rs) from metadata/polymesh-v8.2.1.scale.
 polymesh-api-codegen-macro = { version = "3.8.0", optional = true }
 serde-big-array = { version = "0.4.1", optional = true }
 
@@ -154,6 +154,8 @@ unicode-normalization = "0.1.25"
 rand_chacha = "0.3.1"
 # A test-only `DartLimits` with wider asset key limits (src/core/decrypt.rs).
 scale-info = { version = "2.11.6", default-features = false, features = ["derive"] }
+# Reads the checked-in chain metadata in its test (src/polymesh_api.rs).
+frame-metadata = "15.1.0"
 
 # native:
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -176,7 +178,7 @@ default = ["decode_checks", "console_error_panic_hook"]
 decode_checks = []
 
 # Generate the client's chain API from a running node's metadata (`POLYMESH_NODE_URL`, default
-# `ws://localhost:9944`) instead of the checked-in `metadata/polymesh-v8.2.1.v14.scale`.
+# `ws://localhost:9944`) instead of the checked-in `metadata/polymesh-v8.2.1.scale`.
 download_metadata = ["polymesh-client", "polymesh-api-codegen-macro/download_metadata"]
 
 # Not a public feature: the generated chain API (src/polymesh_api.rs) derives serde traits under

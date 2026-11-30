@@ -17,12 +17,12 @@ use crate::{WasmError, WasmResult};
 ///   `AccountAssetState.pendingCommitment()` gives it after the proof;
 /// - `rootBlock(): number`: the block of the account tree root the proof is against;
 /// - `legRef()`: the leg the proof is for. A leg proof, `proof_accessors!(Type, field, leg)`,
-///   returns a `LegRef`, which the leg proof builders take back as their `legRef`; the minting
-///   proof, `proof_accessors!(Type, field)`, which is for no leg, returns `undefined`;
+///   returns its DART proof's `leg_ref` as a `LegRef`, which the leg proof builders take back as
+///   their `legRef`; the minting proof, `proof_accessors!(Type, field)`, which is for no leg,
+///   returns `undefined`;
 /// - `updateKind(): TransitionKind`: the kind of update, as the indexer names it.
 ///
-/// For Rust callers it also adds `leg_ref_value()` and `transition_kind()`, the native values of
-/// `legRef()` and `updateKind()`.
+/// For Rust callers it also adds `transition_kind()`, the native value of `updateKind()`.
 macro_rules! proof_accessors {
     // A leg proof: `legRef()` is always a `LegRef`.
     ($ty:ident, $field:ident, leg) => {
@@ -33,16 +33,13 @@ macro_rules! proof_accessors {
             /// Gets the settlement leg this proof is for, `{ settlementRef, legId }`, in the form
             /// the leg proof builders take as their `legRef`: `settlementRef` is `0x` + the
             /// lowercase hex of the 32-byte settlement reference, and `legId` the leg's index in
-            /// the settlement. It is never `undefined`: a leg proof is always for a leg.
+            /// the settlement.
             ///
             /// # Errors
-            /// * `Internal` if the object can't be built, or if the proof's update is for no leg,
-            ///   which no leg proof's is.
+            /// * `Internal` if the object can't be built.
             #[wasm_bindgen(js_name = legRef, unchecked_return_type = "LegRef")]
-            pub fn leg_ref(&self) -> Result<::wasm_bindgen::JsValue, ::wasm_bindgen::JsValue> {
-                Ok($crate::proof_accessors::required_leg_ref_to_js(
-                    self.leg_ref_value(),
-                )?)
+            pub fn leg_ref(&self) -> $crate::WasmResult<::wasm_bindgen::JsValue> {
+                $crate::proof_accessors::leg_ref_to_js(&self.$field.leg_ref)
             }
         }
     };
@@ -55,15 +52,9 @@ macro_rules! proof_accessors {
             /// Gets the settlement leg this proof is for, which is none: `undefined`, since a
             /// minting proof is for no leg. The leg proofs' `legRef()` returns a `LegRef`
             /// `{ settlementRef, legId }`.
-            ///
-            /// # Errors
-            /// * `Internal` if the object can't be built.
-            #[wasm_bindgen(js_name = legRef, unchecked_return_type = "LegRef | undefined")]
-            pub fn leg_ref(&self) -> Result<::wasm_bindgen::JsValue, ::wasm_bindgen::JsValue> {
-                match self.leg_ref_value() {
-                    Some(leg_ref) => Ok($crate::proof_accessors::leg_ref_to_js(&leg_ref)?),
-                    None => Ok(::wasm_bindgen::JsValue::UNDEFINED),
-                }
+            #[wasm_bindgen(js_name = legRef, unchecked_return_type = "undefined")]
+            pub fn leg_ref(&self) -> ::wasm_bindgen::JsValue {
+                ::wasm_bindgen::JsValue::UNDEFINED
             }
         }
     };
@@ -115,13 +106,6 @@ macro_rules! proof_accessors {
         }
 
         impl $ty {
-            /// The leg of `legRef()`, for Rust callers.
-            pub(crate) fn leg_ref_value(&self) -> Option<::polymesh_dart::LegRef> {
-                $crate::proof_accessors::action_leg_ref(
-                    &::polymesh_dart::AccountStateUpdate::update_action(&self.$field),
-                )
-            }
-
             /// The kind of `updateKind()`, for Rust callers.
             pub(crate) fn transition_kind(
                 &self,
@@ -156,30 +140,6 @@ pub(crate) fn transition_kind(action: &AccountStateUpdateAction) -> WasmResult<T
         A::InstantSenderAffirmation { .. } => TransitionKind::InstantSenderAffirmation,
         A::InstantReceiverAffirmation { .. } => TransitionKind::InstantReceiverAffirmation,
     })
-}
-
-/// The leg an update action is for: `None` for a registration or a minting.
-pub(crate) fn action_leg_ref(action: &AccountStateUpdateAction) -> Option<LegRef> {
-    use AccountStateUpdateAction as A;
-    match action {
-        A::AccountAssetRegistration { .. } | A::AssetMinting { .. } => None,
-        A::SenderAffirmation { leg_ref, .. }
-        | A::ReceiverAffirmation { leg_ref, .. }
-        | A::SenderUpdateCounter { leg_ref, .. }
-        | A::ReceiverClaim { leg_ref, .. }
-        | A::SenderRevertAffirmation { leg_ref, .. }
-        | A::ReceiverRevertAffirmation { leg_ref, .. }
-        | A::InstantSenderAffirmation { leg_ref, .. }
-        | A::InstantReceiverAffirmation { leg_ref, .. } => Some(*leg_ref),
-    }
-}
-
-/// A leg proof's leg as the TypeScript `LegRef`, as [`leg_ref_to_js`] builds it; `Internal` if
-/// the proof's update has no leg, which no leg proof's has.
-pub(crate) fn required_leg_ref_to_js(leg_ref: Option<LegRef>) -> WasmResult<JsValue> {
-    let leg_ref =
-        leg_ref.ok_or_else(|| WasmError::internal("The leg proof's update is for no leg"))?;
-    leg_ref_to_js(&leg_ref)
 }
 
 /// A leg reference as the TypeScript `LegRef`, `{ settlementRef, legId }`.
@@ -226,23 +186,28 @@ mod tests {
     /// The current state's nullifier, as `AccountAssetState.nullifier()` gives it.
     fn nullifier_of(holder: &Holder) -> String {
         AccountAssetState::new(holder.state.clone())
-            .nullifier_hex()
+            .nullifier()
             .expect("nullifier")
     }
 
     /// The pending state's commitment, as `AccountAssetState.pendingCommitment()` gives it.
     fn pending_of(holder: &Holder) -> String {
         AccountAssetState::new(holder.state.clone())
-            .pending_commitment_hex()
+            .pending_commitment()
             .expect("commitment")
             .expect("the proof left a pending state")
     }
 
     /// Checks the accessors of `$proof` (a binding proof type) against the holder's state: the
     /// nullifier the state had before the proof, the pending commitment it has after, the
-    /// ledger's block, the leg and the kind. Then commits the proof.
+    /// ledger's block, the leg (for a leg proof) and the kind. Then commits the proof.
     macro_rules! check {
         ($ledger:expr, $holder:expr, $before:expr, $proof:expr, $leg_ref:expr, $kind:expr) => {{
+            let proof = $proof;
+            assert_eq!(proof.inner.leg_ref, $leg_ref, "{:?}", $kind);
+            check!($ledger, $holder, $before, proof, $kind);
+        }};
+        ($ledger:expr, $holder:expr, $before:expr, $proof:expr, $kind:expr) => {{
             let proof = $proof;
             assert_eq!(proof.nullifier(), $before, "{:?}", $kind);
             assert_eq!(
@@ -252,7 +217,6 @@ mod tests {
                 $kind
             );
             assert_eq!(proof.root_block(), $ledger.block_number(), "{:?}", $kind);
-            assert_eq!(proof.leg_ref_value(), $leg_ref, "{:?}", $kind);
             assert_eq!(proof.transition_kind().expect("a kind"), $kind);
             $holder.commit(&mut $ledger, &proof.inner);
         }};
@@ -272,7 +236,6 @@ mod tests {
             issuer,
             before,
             minting,
-            None,
             TransitionKind::AssetMinting
         );
 
@@ -295,7 +258,7 @@ mod tests {
             issuer,
             before,
             SenderAffirmationProof { inner },
-            Some(leg_ref),
+            leg_ref,
             TransitionKind::SenderAffirmation
         );
 
@@ -316,7 +279,7 @@ mod tests {
             investor,
             before,
             ReceiverAffirmationProof { inner },
-            Some(leg_ref),
+            leg_ref,
             TransitionKind::ReceiverAffirmation
         );
 
@@ -337,7 +300,7 @@ mod tests {
             investor,
             before,
             ReceiverClaimProof { inner },
-            Some(leg_ref),
+            leg_ref,
             TransitionKind::ReceiverClaim
         );
 
@@ -358,7 +321,7 @@ mod tests {
             issuer,
             before,
             SenderCounterUpdateProof { inner },
-            Some(leg_ref),
+            leg_ref,
             TransitionKind::SenderUpdateCounter
         );
 
@@ -406,7 +369,7 @@ mod tests {
             issuer,
             before,
             SenderRevertAffirmationProof { inner },
-            Some(leg_ref),
+            leg_ref,
             TransitionKind::SenderRevertAffirmation
         );
 
@@ -427,7 +390,7 @@ mod tests {
             investor,
             before,
             ReceiverRevertAffirmationProof { inner },
-            Some(leg_ref),
+            leg_ref,
             TransitionKind::ReceiverRevertAffirmation
         );
 
@@ -456,7 +419,7 @@ mod tests {
             issuer,
             before,
             InstantSenderAffirmationProof { inner },
-            Some(leg_ref),
+            leg_ref,
             TransitionKind::InstantSenderAffirmation
         );
 
@@ -482,7 +445,7 @@ mod tests {
             investor,
             before,
             InstantReceiverAffirmationProof { inner },
-            Some(leg_ref),
+            leg_ref,
             TransitionKind::InstantReceiverAffirmation
         );
         assert_eq!(issuer.state.current_state.balance, 550);
@@ -522,12 +485,6 @@ mod tests {
             .collect();
         assert_eq!(kinds, TransitionKind::ALL);
 
-        // Only minting has no leg.
-        assert_eq!(action_leg_ref(&actions[0]), None);
-        for action in &actions[1..] {
-            assert_eq!(action_leg_ref(action), Some(leg_ref), "{action:?}");
-        }
-
         // A registration isn't a transition: it is an internal error, not a panic.
         let registration = AccountStateUpdateAction::AccountAssetRegistration {
             account: holder.keys.public_keys().acct,
@@ -536,15 +493,5 @@ mod tests {
         };
         let err = transition_kind(&registration).expect_err("not a transition");
         assert_eq!(err.code, ErrorCode::Internal);
-        assert_eq!(action_leg_ref(&registration), None);
-    }
-
-    /// A leg proof whose update had no leg would get an `Internal` error from `legRef()`, not
-    /// `undefined` (which its `.d.ts` type, `LegRef`, doesn't allow) or a panic.
-    #[test]
-    fn required_leg_ref_without_a_leg_is_internal() {
-        let err = required_leg_ref_to_js(None).expect_err("no leg");
-        assert_eq!(err.code, ErrorCode::Internal);
-        assert_eq!(err.message, "The leg proof's update is for no leg");
     }
 }

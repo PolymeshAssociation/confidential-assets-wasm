@@ -65,18 +65,11 @@ pub use keys::*;
 pub use recovery::bindings::nullifier_prefix;
 pub use settlement::*;
 
-/// Initialize the WASM module: sets up the console logger and the panic hook for better
-/// error messages in the browser console.
-///
-/// It runs automatically when the module loads (`#[wasm_bindgen(start)]`) and is also
-/// exported, so callers may call it again. It is idempotent: later calls do nothing.
-#[wasm_bindgen(start)]
-pub fn init() {
-    static INIT: std::sync::Once = std::sync::Once::new();
-    INIT.call_once(|| {
-        wasm_logger::init(wasm_logger::Config::default());
-        set_panic_hook();
-    });
+/// Runs when the module loads: sets up the console logger and the panic hook.
+#[wasm_bindgen(start, private)]
+fn start() {
+    wasm_logger::init(wasm_logger::Config::default());
+    set_panic_hook();
 }
 
 /// With the `console_error_panic_hook` feature (on by default), a panic is logged to the console
@@ -97,8 +90,8 @@ pub fn version() -> String {
 mod tests {
     use super::*;
 
-    /// The Rust API reports failures as `WasmError`s, with the code JavaScript would see. It used
-    /// to return `JsValue` errors, which panic off wasm when they are built.
+    /// The Rust API reports failures as `WasmError`s, with the code JavaScript would see, so a
+    /// native caller gets an error rather than a panic from building a `JsValue`.
     #[test]
     fn rust_api_failures_are_wasm_errors_off_wasm() {
         let code = |e: WasmError| e.code;

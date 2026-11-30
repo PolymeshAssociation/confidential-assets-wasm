@@ -49,8 +49,8 @@ use super::to_chain;
 /// - Claim assets from settlements
 ///
 /// # Finalization
-/// By default, all transactions wait for finalization. This can be disabled via the `finalize` setter
-/// for faster testing (transactions return as soon as they're included in a block).
+/// By default, all transactions wait for finalization. This can be disabled via the `finalize`
+/// setter for faster testing (transactions return as soon as they're included in a block).
 ///
 /// # Concurrent calls
 /// Transactions from one `PolymeshSigner` run one at a time: a call made while another is pending
@@ -71,7 +71,7 @@ use super::to_chain;
 ///   not have landed: keep the pending state and look the proof's `nullifier()` up. A missing
 ///   result event is `Chain` too, naming the block the transaction is in.
 /// * Any other code (`Internal`, or the argument parsers' `InvalidInput` and `DecodeFailed`):
-///   nothing was submitted.
+///   nothing was submitted, so discard the pending state.
 ///
 /// Both outcomes in a block are final only when the signer finalizes (`finalize`, the default).
 /// With `finalize = false`, the block can still be retracted, and the transaction can then land,
@@ -106,8 +106,8 @@ pub struct PolymeshSigner {
     pub(crate) account: AccountId,
     pub(crate) api: Api,
     /// A `Cell`, so that every binding takes `&self`: wasm-bindgen holds a binding's borrow for
-    /// as long as its future runs, and a binding taking `self` mutably, called while another is pending,
-    /// throws its uncoded "recursive use of an object" error.
+    /// as long as its future runs, and a binding taking `self` mutably, called while another is
+    /// pending, throws its uncoded "recursive use of an object" error.
     pub(crate) finalize: Cell<bool>,
 }
 
@@ -117,7 +117,8 @@ impl PolymeshSigner {
     /// # Arguments
     /// * `signer` - A `DefaultSigner` containing the keypair for signing transactions.
     /// * `api` - A reference to the `Api` connection to the Polymesh node.
-    /// * `finalize` - Whether to wait for transaction finalization (true) or just block inclusion (false).
+    /// * `finalize` - Whether to wait for transaction finalization (true) or just block inclusion
+    ///   (false).
     ///
     /// # Returns
     /// A new `PolymeshSigner` instance ready to submit transactions.
@@ -128,22 +129,6 @@ impl PolymeshSigner {
             api: api.clone(),
             finalize: Cell::new(finalize),
         }
-    }
-
-    /// Create a signer for the dev chain's Alice account.
-    ///
-    /// This is a convenience method for testing on development chains. Alice is a well-known
-    /// development account with elevated privileges (e.g., sudo access for onboarding).
-    ///
-    /// # Arguments
-    /// * `api` - A reference to the `Api` connection to the Polymesh node.
-    /// * `finalize` - Whether to wait for transaction finalization.
-    ///
-    /// # Returns
-    /// A `PolymeshSigner` for Alice's account.
-    #[cfg(feature = "dev-helpers")]
-    pub fn alice(api: &Api, finalize: bool) -> Self {
-        Self::new(polymesh_api_client::dev::alice(), api, finalize)
     }
 
     /// Onboard a new account to the blockchain (development/test chains only).
@@ -279,7 +264,11 @@ impl PolymeshSigner {
     /// Set whether to finalize transactions.
     ///
     /// When set to `true` (default), transactions wait for finalization before returning.
-    /// When set to `false`, transactions return after being included in a block (faster but weaker guarantees).
+    /// When set to `false`, transactions return after being included in a block (faster but
+    /// weaker guarantees).
+    ///
+    /// The setting applies to the calls made after it is set. A call already pending keeps the
+    /// setting it was made with.
     ///
     /// # Arguments
     /// * `finalize` - Boolean value indicating whether to wait for finalization. Anything but a
@@ -375,7 +364,8 @@ impl PolymeshSigner {
     /// After registration, the account can participate in confidential asset transactions.
     ///
     /// # Arguments
-    /// * `proof` - An `AccountRegistrationProof` generated from `AccountKeys.accountRegistrationProof()`.
+    /// * `proof` - An `AccountRegistrationProof` generated from
+    ///   `AccountKeys.accountRegistrationProof()`.
     ///
     /// # Returns
     /// The hash, as `0x` hex, of the block the transaction is in: the finalized block if the
@@ -428,8 +418,8 @@ impl PolymeshSigner {
     ///   `EncryptionPublicKeyLike`). Auditors can decrypt and verify all transactions for this
     ///   asset. Pass an empty array if no auditors are needed.
     /// * `data` - Asset metadata/descriptor, stored on chain as bytes. Accepts:
-    ///   - A string starting with `0x` or `0X`: hex-decoded (e.g., `"0x1234"` is the two bytes `12 34`).
-    ///     Only one prefix is stripped, so `"0x0x12"` rejects.
+    ///   - A string starting with `0x` or `0X`: hex-decoded (e.g., `"0x1234"` is the two bytes
+    ///     `12 34`). Only one prefix is stripped, so `"0x0x12"` rejects.
     ///   - Any other string: its UTF-8 bytes. Unprefixed hex is text, so `"cafe"` is the four
     ///     bytes `63 61 66 65`, not `ca fe`.
     ///   - A `Uint8Array`: the raw bytes.
@@ -568,9 +558,9 @@ impl PolymeshSigner {
 
     /// Mint confidential asset tokens to an account.
     ///
-    /// This transaction creates new tokens of a confidential asset and adds them to the account's balance.
-    /// Only authorized issuers (typically the asset creator) can mint. The minting amount is hidden
-    /// within the zero-knowledge proof.
+    /// This transaction creates new tokens of a confidential asset and adds them to the account's
+    /// balance. Only authorized issuers (typically the asset creator) can mint. The minting amount
+    /// is hidden within the zero-knowledge proof.
     ///
     /// # Arguments
     /// * `proof` - An `AssetMintingProof` generated from
@@ -597,7 +587,7 @@ impl PolymeshSigner {
     /// console.log('Minted at block:', results.blockHash());
     ///
     /// // Update the account state with the new leaf index
-    /// accountState.commitPendingState(results.leafIndex());
+    /// accountState.commitPendingState(results.leafIndex(), results.commitment());
     /// console.log('New balance:', accountState.balance());
     /// ```
     #[wasm_bindgen(js_name = mintAsset)]
@@ -628,13 +618,13 @@ impl PolymeshSigner {
     /// * Rejects with `TransactionRefused` if the chain refuses it: the proof doesn't verify, or it
     ///   references assets that don't exist.
     /// * Rejects with `Chain` if the submission fails or the outcome is unknown, or if the
-    ///   transaction has no `SettlementCreated` event or its settlement reference doesn't convert
-    ///   (the message names its block).
+    ///   transaction has no `SettlementCreated` event (the message names its block).
     ///
     /// # Example
     /// ```javascript
     /// // Build the settlement proof
-    /// const settlementBuilder = new SettlementBuilder("My settlement", blockNumber, assetTreeRoot);
+    /// const settlementBuilder =
+    ///   new SettlementBuilder("My settlement", blockNumber, assetTreeRoot);
     /// settlementBuilder.addAssetPath(assetId, assetPath);
     ///
     /// const legBuilder = new LegBuilder(senderKeys, receiverKeys, assetState, transferAmount);
@@ -733,7 +723,7 @@ impl PolymeshSigner {
     ///
     /// // Submit affirmation
     /// const results = await signer.senderAffirmation(proof);
-    /// senderState.commitPendingState(results.leafIndex());
+    /// senderState.commitPendingState(results.leafIndex(), results.commitment());
     /// console.log('Sender affirmed at block:', results.blockHash());
     /// ```
     #[wasm_bindgen(js_name = senderAffirmation)]
@@ -781,7 +771,7 @@ impl PolymeshSigner {
     /// );
     ///
     /// const results = await signer.senderCounterUpdate(proof);
-    /// senderState.commitPendingState(results.leafIndex());
+    /// senderState.commitPendingState(results.leafIndex(), results.commitment());
     /// ```
     #[wasm_bindgen(js_name = senderCounterUpdate)]
     pub async fn sender_counter_update(
@@ -853,22 +843,16 @@ impl PolymeshSigner {
     ///     { assetId }, // no amount: take the leg's
     /// );
     ///
+    /// let results;
     /// try {
-    ///     const results = await signer.senderRevert(proof);
-    ///     senderState.commitPendingState(results.leafIndex());
-    ///     console.log('Sender reverted at block:', results.blockHash());
+    ///     results = await signer.senderRevert(proof);
     /// } catch (err) {
-    ///     // Refused by the chain (`TransactionRefused`, `err.dispatchError` such as
-    ///     // `'ConfidentialAssets.SettlementAlreadyExecuted'`): nothing changed on chain, so
-    ///     // drop the pending state. A `Chain` error is an unknown outcome (the transaction may
-    ///     // have landed): keep it, look up `proof.nullifier()` and resync with
-    ///     // `applyObservedTransition` if it landed, or call `discardPendingState()` once you
-    ///     // know it didn't.
-    ///     if (err.code === 'TransactionRefused') {
-    ///         senderState.discardPendingState();
-    ///     }
+    ///     // Any code but `Chain` means nothing changed on chain (README "Pending state").
+    ///     if (err.code !== 'Chain') senderState.discardPendingState();
     ///     throw err;
     /// }
+    /// senderState.commitPendingState(results.leafIndex(), results.commitment());
+    /// console.log('Sender reverted at block:', results.blockHash());
     /// ```
     #[wasm_bindgen(js_name = senderRevert)]
     pub async fn sender_revert(
@@ -938,21 +922,15 @@ impl PolymeshSigner {
     ///     { assetId }, // no amount: take the leg's
     /// );
     ///
+    /// let results;
     /// try {
-    ///     const results = await signer.receiverRevert(proof);
-    ///     receiverState.commitPendingState(results.leafIndex());
+    ///     results = await signer.receiverRevert(proof);
     /// } catch (err) {
-    ///     // Refused by the chain (`TransactionRefused`, `err.dispatchError` such as
-    ///     // `'ConfidentialAssets.SettlementAlreadyExecuted'`): nothing changed on chain, so
-    ///     // drop the pending state. A `Chain` error is an unknown outcome (the transaction may
-    ///     // have landed): keep it, look up `proof.nullifier()` and resync with
-    ///     // `applyObservedTransition` if it landed, or call `discardPendingState()` once you
-    ///     // know it didn't.
-    ///     if (err.code === 'TransactionRefused') {
-    ///         receiverState.discardPendingState();
-    ///     }
+    ///     // Any code but `Chain` means nothing changed on chain (README "Pending state").
+    ///     if (err.code !== 'Chain') receiverState.discardPendingState();
     ///     throw err;
     /// }
+    /// receiverState.commitPendingState(results.leafIndex(), results.commitment());
     /// ```
     #[wasm_bindgen(js_name = receiverRevert)]
     pub async fn receiver_revert(
@@ -1006,7 +984,7 @@ impl PolymeshSigner {
     ///
     /// // Submit affirmation
     /// const results = await signer.receiverAffirmation(proof);
-    /// receiverState.commitPendingState(results.leafIndex());
+    /// receiverState.commitPendingState(results.leafIndex(), results.commitment());
     /// console.log('Receiver affirmed at block:', results.blockHash());
     /// ```
     #[wasm_bindgen(js_name = receiverAffirmation)]
@@ -1026,9 +1004,9 @@ impl PolymeshSigner {
     /// Receiver claim of a settlement leg.
     ///
     /// This transaction allows the receiver to claim (finalize receipt of) the confidential assets
-    /// from a settlement leg. After claiming, the receiver's balance increases by the transferred amount.
-    /// The settlement must have executed: every party of every leg, mediators included, has
-    /// affirmed.
+    /// from a settlement leg. After claiming, the receiver's balance increases by the transferred
+    /// amount. The settlement must have executed: every party of every leg, mediators included,
+    /// has affirmed.
     ///
     /// # Arguments
     /// * `proof` - A `ReceiverClaimProof` generated from
@@ -1062,7 +1040,7 @@ impl PolymeshSigner {
     ///
     /// // Submit the claim
     /// const results = await signer.receiverClaim(proof);
-    /// receiverState.commitPendingState(results.leafIndex());
+    /// receiverState.commitPendingState(results.leafIndex(), results.commitment());
     /// console.log('Receiver claimed assets at block:', results.blockHash());
     /// console.log('New balance:', receiverState.balance());
     /// ```
@@ -1143,21 +1121,15 @@ impl PolymeshSigner {
     ///     { assetId }, // no amount: take the leg's
     /// );
     ///
+    /// let results;
     /// try {
-    ///     const results = await signer.instantSenderAffirmation(proof);
-    ///     senderState.commitPendingState(results.leafIndex());
+    ///     results = await signer.instantSenderAffirmation(proof);
     /// } catch (err) {
-    ///     // Refused by the chain (`TransactionRefused`, `err.dispatchError` such as
-    ///     // `'ConfidentialAssets.NotLastPendingAffirmation'`): nothing changed on chain, so
-    ///     // drop the pending state. A `Chain` error is an unknown outcome (the transaction may
-    ///     // have landed): keep it, look up `proof.nullifier()` and resync with
-    ///     // `applyObservedTransition` if it landed, or call `discardPendingState()` once you
-    ///     // know it didn't.
-    ///     if (err.code === 'TransactionRefused') {
-    ///         senderState.discardPendingState();
-    ///     }
+    ///     // Any code but `Chain` means nothing changed on chain (README "Pending state").
+    ///     if (err.code !== 'Chain') senderState.discardPendingState();
     ///     throw err;
     /// }
+    /// senderState.commitPendingState(results.leafIndex(), results.commitment());
     /// ```
     #[wasm_bindgen(js_name = instantSenderAffirmation)]
     pub async fn instant_sender_affirmation(
@@ -1236,21 +1208,15 @@ impl PolymeshSigner {
     ///     { assetId }, // no amount: take the leg's
     /// );
     ///
+    /// let results;
     /// try {
-    ///     const results = await signer.instantReceiverAffirmation(proof);
-    ///     receiverState.commitPendingState(results.leafIndex());
+    ///     results = await signer.instantReceiverAffirmation(proof);
     /// } catch (err) {
-    ///     // Refused by the chain (`TransactionRefused`, `err.dispatchError` such as
-    ///     // `'ConfidentialAssets.NotLastPendingAffirmation'`): nothing changed on chain, so
-    ///     // drop the pending state. A `Chain` error is an unknown outcome (the transaction may
-    ///     // have landed): keep it, look up `proof.nullifier()` and resync with
-    ///     // `applyObservedTransition` if it landed, or call `discardPendingState()` once you
-    ///     // know it didn't.
-    ///     if (err.code === 'TransactionRefused') {
-    ///         receiverState.discardPendingState();
-    ///     }
+    ///     // Any code but `Chain` means nothing changed on chain (README "Pending state").
+    ///     if (err.code !== 'Chain') receiverState.discardPendingState();
     ///     throw err;
     /// }
+    /// receiverState.commitPendingState(results.leafIndex(), results.commitment());
     /// ```
     #[wasm_bindgen(js_name = instantReceiverAffirmation)]
     pub async fn instant_receiver_affirmation(
@@ -1351,10 +1317,7 @@ fn bounded_asset_keys(
 /// [`parse_list`], so a value that isn't an array of strings, including a revoked `Proxy` or one
 /// whose trap throws, is `InvalidInput` `Invalid roles: expected an array of strings` (`Invalid
 /// role: expected a string` for an element); no roles, or an unknown role, is `InvalidInput` too.
-///
-/// Public only for the wasm-bindgen tests, which can't reach a crate-private function.
-#[doc(hidden)]
-pub fn parse_role_claim_scopes(roles: &JsValue) -> WasmResult<Vec<Vec<u8>>> {
+pub(crate) fn parse_role_claim_scopes(roles: &JsValue) -> WasmResult<Vec<Vec<u8>>> {
     role_claim_scopes(&parse_list(roles, "roles", "strings", |role| {
         parse_string(role, "role")
     })?)
@@ -1528,6 +1491,33 @@ mod tests {
             "{}",
             e.message
         );
+    }
+
+    /// `roles` is read with `parse_list` (whose `Proxy` handling `tests/wasm_convert.rs` checks)
+    /// and then mapped to the claims' scopes: either step's error is `InvalidInput`.
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn roles_are_a_list_of_role_names() {
+        let js = |expr: &str| js_sys::eval(expr).unwrap();
+        assert_eq!(
+            parse_role_claim_scopes(&js(r#"["AssetCreator", "Mediator"]"#)),
+            Ok(vec![
+                b"DART:AssetCreator".to_vec(),
+                b"DART:Mediator".to_vec()
+            ])
+        );
+        let not_array = "Invalid roles: expected an array of strings";
+        for (expr, message) in [
+            (r#""AssetCreator""#, not_array),
+            ("({ length: 1, 0: 'Auditor' })", not_array),
+            ("undefined", not_array),
+            (r#"["AssetCreator", 5]"#, "Invalid role: expected a string"),
+            ("[]", "No confidential roles given"),
+            (r#"["Issuer"]"#, "Unknown confidential role: Issuer"),
+        ] {
+            let e = parse_role_claim_scopes(&js(expr)).unwrap_err();
+            assert_eq!(e.code, ErrorCode::InvalidInput, "{}", expr);
+            assert_eq!(e.message, message, "{}", expr);
+        }
     }
 
     /// Every `PolymeshSigner` and `PolymeshClient` binding takes `&self`. wasm-bindgen holds a

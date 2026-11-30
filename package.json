@@ -12,7 +12,7 @@
         "test:native": "cargo test --lib",
         "test:native:client": "cargo test --locked --lib --features polymesh-client",
         "test:wasm": "wasm-pack test --node --release",
-        "test:wasm:client": "wasm-pack test --node --release --features polymesh-client --test wasm_client",
+        "test:wasm:client": "wasm-pack test --node --release --features polymesh-client --lib --test wasm_client",
         "test:browser": "WASM_BINDGEN_USE_BROWSER=1 WASM_BINDGEN_TEST_TIMEOUT=600 wasm-pack test --headless --firefox --release",
         "test:scripts": "node scripts/check-binding-coverage.test.mjs",
         "test:release": "node --test scripts/check-changelog.test.mjs scripts/bump-version.test.mjs scripts/check-tag.test.mjs scripts/changelog-section.test.mjs scripts/check-release-range.test.mjs",

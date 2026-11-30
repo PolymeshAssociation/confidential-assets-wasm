@@ -137,9 +137,8 @@ proof_accessors!(SenderCounterUpdateProof, inner, leg);
 /// `senderCounterUpdateProof()` instead. The other refusals (`AlreadyFinalized`,
 /// `InvalidAffirmationStatusTransition`, `LegNotFound`, ...) are listed on
 /// `AccountAssetState.senderRevertAffirmationProof()` and in the README's "Revert refusals". The
-/// library can't check the settlement's status, so a refused revert still builds a proof: if the
-/// chain refuses it (`TransactionRefused`), call `discardPendingState()`; on `Chain` (an unknown
-/// outcome), keep it and resync.
+/// library can't check the settlement's status, so a refused revert still builds a proof: discard
+/// its pending state if the chain refuses the transaction (README "Pending state").
 ///
 /// Submit it with `PolymeshSigner.senderRevert()`.
 ///
@@ -177,9 +176,8 @@ proof_accessors!(SenderRevertAffirmationProof, inner, leg);
 /// (`SettlementAlreadyExecuted`), and the receiver claims the leg instead. The other refusals
 /// (`AlreadyFinalized`, `InvalidAffirmationStatusTransition`, `LegNotFound`, ...) are listed on
 /// `AccountAssetState.receiverRevertAffirmationProof()` and in the README's "Revert refusals".
-/// The library can't check the settlement's status, so a refused revert still builds a proof: if
-/// the chain refuses it (`TransactionRefused`), call `discardPendingState()`; on `Chain` (an
-/// unknown outcome), keep it and resync.
+/// The library can't check the settlement's status, so a refused revert still builds a proof:
+/// discard its pending state if the chain refuses the transaction (README "Pending state").
 ///
 /// Submit it with `PolymeshSigner.receiverRevert()`, or as the
 /// `confidentialAssets.receiverRevertAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
@@ -221,8 +219,8 @@ proof_accessors!(ReceiverRevertAffirmationProof, inner, leg);
 /// `api.query.confidentialAssets.settlementPendingAffirmations(settlementRef)` must be `1`, and
 /// `legAffirmationStatus(settlementRef, legId, 'Sender')` must be `Pending`. The check is a
 /// snapshot: another party can still reject the settlement before the transaction is included.
-/// The library can't see the settlement, so a refused affirmation still builds a proof: if the
-/// chain refuses it, call `discardPendingState()`. See
+/// The library can't see the settlement, so a refused affirmation still builds a proof: discard
+/// its pending state if the chain refuses the transaction (README "Pending state"). See
 /// `AccountAssetState.instantSenderAffirmationProof()`.
 ///
 /// Submit it with `PolymeshSigner.instantSenderAffirmation()`, or as the
@@ -265,8 +263,8 @@ proof_accessors!(InstantSenderAffirmationProof, inner, leg);
 /// `api.query.confidentialAssets.settlementPendingAffirmations(settlementRef)` must be `1`, and
 /// `legAffirmationStatus(settlementRef, legId, 'Receiver')` must be `Pending`. The check is a
 /// snapshot: another party can still reject the settlement before the transaction is included.
-/// The library can't see the settlement, so a refused affirmation still builds a proof: if the
-/// chain refuses it, call `discardPendingState()`. See
+/// The library can't see the settlement, so a refused affirmation still builds a proof: discard
+/// its pending state if the chain refuses the transaction (README "Pending state"). See
 /// `AccountAssetState.instantReceiverAffirmationProof()`.
 ///
 /// Submit it with `PolymeshSigner.instantReceiverAffirmation()`, or as the
@@ -330,7 +328,7 @@ impl MediatorAffirmationProof {
     /// # Errors
     /// * `Internal` if the object can't be built.
     #[wasm_bindgen(js_name = legRef, unchecked_return_type = "LegRef")]
-    pub fn leg_ref(&self) -> Result<JsValue, JsValue> {
-        Ok(crate::proof_accessors::leg_ref_to_js(&self.inner.leg_ref)?)
+    pub fn leg_ref(&self) -> crate::WasmResult<JsValue> {
+        crate::proof_accessors::leg_ref_to_js(&self.inner.leg_ref)
     }
 }

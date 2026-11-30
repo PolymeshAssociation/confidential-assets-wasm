@@ -4,11 +4,7 @@
 // - an object stays usable after one of its methods throws a `DartWasmError` part-way through,
 //   including when an argument's getter throws;
 // - `MasterSeed.clear()`, `AccountKeys.clear()` and `EncryptionKeyPair.clear()` consume the
-//   object, so using it afterwards throws;
-// - the methods wasm-bindgen generates in JS only: `toJSON()` and `toString()` of the inspectable
-//   `LegBuilder` and `SettlementLeg` (`toString()` throws a `TypeError`, since `JSON.stringify`
-//   can't serialize their `bigint` amount), and `init()`, which the module runs on load and which
-//   does nothing when called again.
+//   object, so using it afterwards throws.
 //
 // Run with `npm run test:js`.
 
@@ -144,12 +140,10 @@ check('a key argument whose getter throws leaves the key usable', () => {
     const key = publicKeys.accountPublicKey();
     const hex = key.toHex();
     for (const Key of [dart.AccountPublicKey, dart.EncryptionPublicKey, dart.AccountPublicKeys]) {
-        // Any other object is read by `AccountPublicKeys` as its object form, missing its fields.
-        const other = Key === dart.AccountPublicKeys ? 'DecodeFailed' : 'InvalidInput';
         throwsDart(() => new Key({ get toU8a() { throw new Error('toU8a getter'); } }), 'InvalidInput');
         throwsDart(() => new Key({ toU8a() { throw new Error('toU8a'); } }), 'InvalidInput');
-        throwsDart(() => new Key({ get toBytes() { throw new Error('toBytes getter'); } }), other);
-        throwsDart(() => new Key({ get length() { throw new Error('length getter'); } }), other);
+        throwsDart(() => new Key({ get toBytes() { throw new Error('toBytes getter'); } }), 'InvalidInput');
+        throwsDart(() => new Key({ get length() { throw new Error('length getter'); } }), 'InvalidInput');
         throwsDart(
             () => new Key(new Proxy({}, { getPrototypeOf() { throw new Error('trap'); } })),
             'InvalidInput',
@@ -160,7 +154,7 @@ check('a key argument whose getter throws leaves the key usable', () => {
     Object.defineProperty(key, 'toBytes', { get() { throw new Error('toBytes getter'); } });
     assert.equal(new dart.AccountPublicKey(key).toHex(), hex);
     assert.equal(key.toHex(), hex);
-    // B7: a key of another class is rejected.
+    // A key of another class is rejected.
     throwsDart(() => new dart.AccountPublicKey(publicKeys.encryptionPublicKey()), 'InvalidInput');
     throwsDart(() => new dart.AccountPublicKey(publicKeys), 'InvalidInput');
     assert.equal(publicKeys.accountPublicKey().toHex(), hex);
@@ -296,60 +290,6 @@ check('EncryptionKeyPair.clear() consumes the key pair', () => {
     assert.throws(() => pair.clear(), /null pointer passed to rust/);
     // The keys it came from still give a working pair.
     assert.equal(legs.tryDecryptAsMediatorOrAuditor(keys.encryptionKeyPair()).legCount(), 1);
-});
-
-check('LegBuilder.toJSON() and toString()', () => {
-    const publicKeys = dart.MasterSeed.fromMnemonic(MNEMONIC).deriveAccountKeys(0).publicKeys();
-    const asset = dart.AssetState.fromHex(fixture('AssetState'));
-    const leg = new dart.LegBuilder(publicKeys, publicKeys, asset, 5n);
-    const json = leg.toJSON();
-    assert.deepEqual(Object.keys(json).sort(), ['amount', 'asset', 'receiver', 'sender']);
-    assert.equal(json.amount, 5n);
-    assert.equal(json.asset.assetId(), asset.assetId());
-    assert.deepEqual(json.sender.toBytes(), publicKeys.toBytes());
-    assert.deepEqual(json.receiver.toBytes(), publicKeys.toBytes());
-    assert.throws(() => leg.toString(), TypeError);
-});
-
-check('SettlementLeg.toJSON() and toString()', () => {
-    const keys = dart.MasterSeed.fromMnemonic(MNEMONIC).deriveAccountKeys(0);
-    const legs = dart.SettlementProof.fromHex(fixture('SettlementProof')).encryptedLegs();
-    const leg = legs.tryDecrypt(keys).getLeg(0);
-    const json = leg.toJSON();
-    assert.deepEqual(Object.keys(json).sort(), [
-        'amount',
-        'assetId',
-        'receiver',
-        'role',
-        'roleIndex',
-        'sender',
-    ]);
-    assert.equal(json.amount, leg.amount);
-    assert.equal(json.assetId, leg.assetId);
-    assert.equal(json.role, 'Sender');
-    assert.equal(json.roleIndex, undefined);
-    assert.deepEqual(json.sender.toBytes(), keys.publicKeys().encryptionPublicKey().toBytes());
-    assert.throws(() => leg.toString(), TypeError);
-});
-
-// The module already ran init() on load. v0.1 re-registered the logger on every call, and a
-// later call printed `attempted to set a logger ...` with console.error (MIGRATION.md): a later
-// call must print nothing.
-check('init() can be called again, and logs nothing', () => {
-    const levels = ['error', 'warn', 'log', 'info', 'debug'];
-    const saved = levels.map((level) => console[level]);
-    const logged = [];
-    for (const level of levels) {
-        console[level] = (...args) => logged.push([level, ...args]);
-    }
-    try {
-        assert.equal(dart.init(), undefined);
-        assert.equal(dart.init(), undefined);
-    } finally {
-        levels.forEach((level, i) => (console[level] = saved[i]));
-    }
-    assert.deepEqual(logged, [], 'a later init() logs nothing');
-    assert.match(dart.version(), /^\d+\.\d+\.\d+/);
 });
 
 if (failures > 0) {

@@ -127,6 +127,54 @@ fn require_block_hash(block_number: BlockNumber, hash: Option<BlockHash>) -> Was
     })
 }
 
+/// The error of a curve-tree read from the chain, the error type of the three backends.
+///
+/// The walk runs in DART, which converts its own errors into this type. No proof is involved in
+/// a read: a DART error means the chain's tree lacks a root, node or leaf the walk needs, so it
+/// is `Chain`, as a failed query is. Any other error keeps its code, such as the `DecodeFailed`
+/// of a chain value that doesn't convert.
+#[derive(Debug)]
+pub struct TreeReadError(WasmError);
+
+type ReadResult<T> = Result<T, TreeReadError>;
+
+impl From<polymesh_dart::Error> for TreeReadError {
+    fn from(e: polymesh_dart::Error) -> Self {
+        Self(WasmError::chain(e.to_string()))
+    }
+}
+
+impl From<polymesh_api_client::Error> for TreeReadError {
+    fn from(e: polymesh_api_client::Error) -> Self {
+        Self(e.into())
+    }
+}
+
+impl From<WasmError> for TreeReadError {
+    fn from(e: WasmError) -> Self {
+        Self(e)
+    }
+}
+
+impl From<TreeReadError> for WasmError {
+    fn from(e: TreeReadError) -> Self {
+        e.0
+    }
+}
+
+/// The block of a tree's last root update, from the block number its `...CurveTreeLastUpdate`
+/// storage value holds. A tree with no root yet (nothing inserted) has the default, block 0, and
+/// a read there would read the genesis state: that is `None`.
+fn root_block(last_update: BlockNumber) -> Option<BlockNumber> {
+    (last_update != 0).then_some(last_update)
+}
+
+/// `Chain` `The {tree} curve tree has no root yet`, for a read at the last root update of a tree
+/// that has none.
+fn no_root_yet(tree: &str) -> TreeReadError {
+    WasmError::chain(format!("The {} curve tree has no root yet", tree)).into()
+}
+
 /// Asset Curve Tree Storage backend.
 #[derive(Clone)]
 pub struct AssetCurveTreeChainStorage {
@@ -139,35 +187,41 @@ impl AssetCurveTreeChainStorage {
             api: CachedApi::new(api),
         }
     }
-}
 
-impl AsyncCurveTreeBackend<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>
-    for AssetCurveTreeChainStorage
-{
-    type Error = WasmError;
-    type Updater = DefaultCurveTreeUpdater<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>;
-
-    async fn new(_height: NodeLevel) -> WasmResult<Self> {
-        Err(WasmError::internal(
-            "AssetCurveTreeChainStorage does not support new()",
-        ))
-    }
-
-    fn parameters(&self) -> &CurveTreeParameters<AssetTreeConfig> {
-        AssetTreeConfig::parameters()
-    }
-
-    async fn get_block_number(&self) -> WasmResult<BlockNumber> {
+    /// The block of the tree's last root update, as the best block records it; `None` if the
+    /// tree has no root yet.
+    pub(crate) async fn last_root_block(&self) -> ReadResult<Option<BlockNumber>> {
         let last_update = self
             .api
             .query()
             .confidential_assets()
             .asset_curve_tree_last_update()
             .await?;
-        Ok(last_update.block_number)
+        Ok(root_block(last_update.block_number))
+    }
+}
+
+impl AsyncCurveTreeBackend<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>
+    for AssetCurveTreeChainStorage
+{
+    type Error = TreeReadError;
+    type Updater = DefaultCurveTreeUpdater<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>;
+
+    async fn new(_height: NodeLevel) -> ReadResult<Self> {
+        Err(WasmError::internal("AssetCurveTreeChainStorage does not support new()").into())
     }
 
-    async fn fetch_root(&self, block_number: Option<BlockNumber>) -> WasmResult<AssetTreeRoot> {
+    fn parameters(&self) -> &CurveTreeParameters<AssetTreeConfig> {
+        AssetTreeConfig::parameters()
+    }
+
+    async fn get_block_number(&self) -> ReadResult<BlockNumber> {
+        self.last_root_block()
+            .await?
+            .ok_or_else(|| no_root_yet("asset"))
+    }
+
+    async fn fetch_root(&self, block_number: Option<BlockNumber>) -> ReadResult<AssetTreeRoot> {
         let root = if let Some(block_number) = block_number {
             self.api
                 .query()
@@ -183,16 +237,17 @@ impl AsyncCurveTreeBackend<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>
         };
         // The storage value is a `TimestampedTreeRoot`: the root, then its timestamp.
         if let Some(root) = root {
-            from_chain(&root.root)
+            Ok(from_chain(&root.root)?)
         } else {
             Err(WasmError::chain(format!(
                 "Root not found for block number {:?}",
                 block_number
-            )))
+            ))
+            .into())
         }
     }
 
-    async fn height(&self, block_number: Option<BlockNumber>) -> WasmResult<NodeLevel> {
+    async fn height(&self, block_number: Option<BlockNumber>) -> ReadResult<NodeLevel> {
         let block_hash = match block_number {
             Some(num) => Some(self.api.get_block_hash(num).await?),
             None => None,
@@ -225,7 +280,7 @@ impl AsyncCurveTreeBackend<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>
         &self,
         leaf_index: LeafIndex,
         block_number: Option<BlockNumber>,
-    ) -> WasmResult<Option<AssetLeaf>> {
+    ) -> ReadResult<Option<AssetLeaf>> {
         let block_hash = match block_number {
             Some(num) => Some(self.api.get_block_hash(num).await?),
             None => None,
@@ -262,7 +317,7 @@ impl AsyncCurveTreeBackend<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>
         &self,
         location: NodeLocation<ASSET_TREE_L>,
         block_number: Option<BlockNumber>,
-    ) -> WasmResult<Option<AssetInnerNode>> {
+    ) -> ReadResult<Option<AssetInnerNode>> {
         let block_hash = match block_number {
             Some(num) => Some(self.api.get_block_hash(num).await?),
             None => None,
@@ -298,7 +353,7 @@ pub type AssetCurveTreeType = AsyncCurveTreeWithBackend<
     ASSET_TREE_M,
     AssetTreeConfig,
     AssetCurveTreeChainStorage,
-    WasmError,
+    TreeReadError,
 >;
 
 #[derive(Clone)]
@@ -339,35 +394,41 @@ impl AccountCurveTreeChainStorage {
             api: CachedApi::new(api),
         }
     }
-}
 
-impl AsyncCurveTreeBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>
-    for AccountCurveTreeChainStorage
-{
-    type Error = WasmError;
-    type Updater = DefaultCurveTreeUpdater<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>;
-
-    async fn new(_height: NodeLevel) -> WasmResult<Self> {
-        Err(WasmError::internal(
-            "AccountCurveTreeChainStorage does not support new()",
-        ))
-    }
-
-    fn parameters(&self) -> &CurveTreeParameters<AccountTreeConfig> {
-        AccountTreeConfig::parameters()
-    }
-
-    async fn get_block_number(&self) -> WasmResult<BlockNumber> {
+    /// The block of the tree's last root update, as the best block records it; `None` if the
+    /// tree has no root yet.
+    pub(crate) async fn last_root_block(&self) -> ReadResult<Option<BlockNumber>> {
         let last_update = self
             .api
             .query()
             .confidential_assets()
             .account_curve_tree_last_update()
             .await?;
-        Ok(last_update.block_number)
+        Ok(root_block(last_update.block_number))
+    }
+}
+
+impl AsyncCurveTreeBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>
+    for AccountCurveTreeChainStorage
+{
+    type Error = TreeReadError;
+    type Updater = DefaultCurveTreeUpdater<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>;
+
+    async fn new(_height: NodeLevel) -> ReadResult<Self> {
+        Err(WasmError::internal("AccountCurveTreeChainStorage does not support new()").into())
     }
 
-    async fn fetch_root(&self, block_number: Option<BlockNumber>) -> WasmResult<AccountTreeRoot> {
+    fn parameters(&self) -> &CurveTreeParameters<AccountTreeConfig> {
+        AccountTreeConfig::parameters()
+    }
+
+    async fn get_block_number(&self) -> ReadResult<BlockNumber> {
+        self.last_root_block()
+            .await?
+            .ok_or_else(|| no_root_yet("account"))
+    }
+
+    async fn fetch_root(&self, block_number: Option<BlockNumber>) -> ReadResult<AccountTreeRoot> {
         let root = if let Some(block_number) = block_number {
             self.api
                 .query()
@@ -383,16 +444,17 @@ impl AsyncCurveTreeBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>
         };
         // The storage value is a `TimestampedTreeRoot`: the root, then its timestamp.
         if let Some(root) = root {
-            from_chain(&root.root)
+            Ok(from_chain(&root.root)?)
         } else {
             Err(WasmError::chain(format!(
                 "Root not found for block number {:?}",
                 block_number
-            )))
+            ))
+            .into())
         }
     }
 
-    async fn height(&self, block_number: Option<BlockNumber>) -> WasmResult<NodeLevel> {
+    async fn height(&self, block_number: Option<BlockNumber>) -> ReadResult<NodeLevel> {
         let block_hash = match block_number {
             Some(num) => Some(self.api.get_block_hash(num).await?),
             None => None,
@@ -425,7 +487,7 @@ impl AsyncCurveTreeBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>
         &self,
         leaf_index: LeafIndex,
         block_number: Option<BlockNumber>,
-    ) -> WasmResult<Option<AccountLeaf>> {
+    ) -> ReadResult<Option<AccountLeaf>> {
         let block_hash = match block_number {
             Some(num) => Some(self.api.get_block_hash(num).await?),
             None => None,
@@ -462,7 +524,7 @@ impl AsyncCurveTreeBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>
         &self,
         location: NodeLocation<ACCOUNT_TREE_L>,
         block_number: Option<BlockNumber>,
-    ) -> WasmResult<Option<AccountInnerNode>> {
+    ) -> ReadResult<Option<AccountInnerNode>> {
         log::debug!(
             "Getting account inner node at location: {:?} for block number: {:?}",
             location,
@@ -501,7 +563,7 @@ impl AsyncCurveTreeBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>
         &self,
         parent: NodeLocation<ACCOUNT_TREE_L>,
         block_number: Option<BlockNumber>,
-    ) -> WasmResult<Vec<Option<CompressedInner<ACCOUNT_TREE_M, AccountTreeConfig>>>> {
+    ) -> ReadResult<Vec<Option<CompressedInner<ACCOUNT_TREE_M, AccountTreeConfig>>>> {
         log::debug!(
             "Getting account inner node children at parent location: {:?} for block number: {:?}",
             parent,
@@ -537,7 +599,7 @@ pub type AccountCurveTreeType = AsyncCurveTreeWithBackend<
     ACCOUNT_TREE_M,
     AccountTreeConfig,
     AccountCurveTreeChainStorage,
-    WasmError,
+    TreeReadError,
 >;
 
 #[derive(Clone)]
@@ -578,39 +640,45 @@ impl FeeAccountCurveTreeChainStorage {
             api: CachedApi::new(api),
         }
     }
-}
 
-impl AsyncCurveTreeBackend<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTreeConfig>
-    for FeeAccountCurveTreeChainStorage
-{
-    type Error = WasmError;
-    type Updater =
-        DefaultCurveTreeUpdater<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTreeConfig>;
-
-    async fn new(_height: NodeLevel) -> WasmResult<Self> {
-        Err(WasmError::internal(
-            "FeeAccountCurveTreeChainStorage does not support new()",
-        ))
-    }
-
-    fn parameters(&self) -> &CurveTreeParameters<FeeAccountTreeConfig> {
-        FeeAccountTreeConfig::parameters()
-    }
-
-    async fn get_block_number(&self) -> WasmResult<BlockNumber> {
+    /// The block of the tree's last root update, as the best block records it; `None` if the
+    /// tree has no root yet.
+    pub(crate) async fn last_root_block(&self) -> ReadResult<Option<BlockNumber>> {
         let last_update = self
             .api
             .query()
             .confidential_assets()
             .fee_account_curve_tree_last_update()
             .await?;
-        Ok(last_update.block_number)
+        Ok(root_block(last_update.block_number))
+    }
+}
+
+impl AsyncCurveTreeBackend<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTreeConfig>
+    for FeeAccountCurveTreeChainStorage
+{
+    type Error = TreeReadError;
+    type Updater =
+        DefaultCurveTreeUpdater<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTreeConfig>;
+
+    async fn new(_height: NodeLevel) -> ReadResult<Self> {
+        Err(WasmError::internal("FeeAccountCurveTreeChainStorage does not support new()").into())
+    }
+
+    fn parameters(&self) -> &CurveTreeParameters<FeeAccountTreeConfig> {
+        FeeAccountTreeConfig::parameters()
+    }
+
+    async fn get_block_number(&self) -> ReadResult<BlockNumber> {
+        self.last_root_block()
+            .await?
+            .ok_or_else(|| no_root_yet("fee account"))
     }
 
     async fn fetch_root(
         &self,
         block_number: Option<BlockNumber>,
-    ) -> WasmResult<FeeAccountTreeRoot> {
+    ) -> ReadResult<FeeAccountTreeRoot> {
         let root = if let Some(block_number) = block_number {
             self.api
                 .query()
@@ -626,16 +694,17 @@ impl AsyncCurveTreeBackend<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTre
         };
         // The storage value is a `TimestampedTreeRoot`: the root, then its timestamp.
         if let Some(root) = root {
-            from_chain(&root.root)
+            Ok(from_chain(&root.root)?)
         } else {
             Err(WasmError::chain(format!(
                 "Root not found for block number {:?}",
                 block_number
-            )))
+            ))
+            .into())
         }
     }
 
-    async fn height(&self, block_number: Option<BlockNumber>) -> WasmResult<NodeLevel> {
+    async fn height(&self, block_number: Option<BlockNumber>) -> ReadResult<NodeLevel> {
         let block_hash = match block_number {
             Some(num) => Some(self.api.get_block_hash(num).await?),
             None => None,
@@ -668,7 +737,7 @@ impl AsyncCurveTreeBackend<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTre
         &self,
         leaf_index: LeafIndex,
         block_number: Option<BlockNumber>,
-    ) -> WasmResult<Option<FeeAccountLeaf>> {
+    ) -> ReadResult<Option<FeeAccountLeaf>> {
         let block_hash = match block_number {
             Some(num) => Some(self.api.get_block_hash(num).await?),
             None => None,
@@ -705,7 +774,7 @@ impl AsyncCurveTreeBackend<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTre
         &self,
         location: NodeLocation<FEE_ACCOUNT_TREE_L>,
         block_number: Option<BlockNumber>,
-    ) -> WasmResult<Option<FeeAccountInnerNode>> {
+    ) -> ReadResult<Option<FeeAccountInnerNode>> {
         let block_hash = match block_number {
             Some(num) => Some(self.api.get_block_hash(num).await?),
             None => None,
@@ -741,7 +810,7 @@ pub type FeeAccountCurveTreeType = AsyncCurveTreeWithBackend<
     FEE_ACCOUNT_TREE_M,
     FeeAccountTreeConfig,
     FeeAccountCurveTreeChainStorage,
-    WasmError,
+    TreeReadError,
 >;
 
 #[derive(Clone)]
@@ -784,5 +853,32 @@ mod tests {
         assert_eq!(e.message, "No block hash found for block number 99");
         let hash = BlockHash::default();
         assert_eq!(require_block_hash(99, Some(hash)), Ok(hash));
+    }
+
+    /// A tree with no root (last update at block 0) has no root block, and a read at its last
+    /// root update is `Chain`, never a read of the genesis state.
+    #[test]
+    fn an_empty_tree_has_no_root_block() {
+        assert_eq!(root_block(0), None);
+        assert_eq!(root_block(3085), Some(3085));
+        assert_eq!(
+            WasmError::from(no_root_yet("fee account")),
+            WasmError::chain("The fee account curve tree has no root yet")
+        );
+    }
+
+    /// A DART error in the walk means the chain's tree lacks what the walk needs: `Chain`. A
+    /// chain value that doesn't convert keeps `DecodeFailed`.
+    #[test]
+    fn tree_read_errors_make_dart_errors_chain() {
+        let e = WasmError::from(TreeReadError::from(polymesh_dart::Error::LeafNotFound));
+        assert_eq!(
+            e,
+            WasmError::chain(polymesh_dart::Error::LeafNotFound.to_string())
+        );
+        let e = WasmError::from(TreeReadError::from(
+            from_chain::<u64, u32>(&1u64).unwrap_err(),
+        ));
+        assert_eq!(e.code, ErrorCode::DecodeFailed);
     }
 }

@@ -1,71 +1,280 @@
 #!/usr/bin/env node
-// Tests for check-release-range.sh (the maintainer's local range check), against throwaway git
-// repositories in the system temp directory. Commits are signed with throwaway SSH keys; the pull
-// requests and collaborator permissions come from a stub `gh` on PATH, which applies the script's
-// own --jq expressions to fixture JSON with jq. Nothing touches the network. Two tests run the
-// runbook's own range-check command (RELEASING.md, 3.1 step 1c), extracted from RELEASING.md.
+// Tests for check-release-range.mjs (the maintainer's local range check).
+//
+// - `verdict` is called on plain objects: pull requests in the JSON shape that
+//   `gh pr view --json author,commits,reviews` prints, and stub look-ups. The shape is the one in
+//   check-release-range.fixtures/, which holds gh's real output for this repository's pull request
+//   #1 (emails and names replaced), and the permission look-up's real output.
+// - The end-to-end tests run the script in throwaway git repositories in the system temp
+//   directory, with commits signed by throwaway SSH keys and a stub `gh` on PATH that serves
+//   fixture JSON. Three of them run the runbook's own command (RELEASING.md, 3.1 step 1c).
 //
 //   node --test scripts/check-release-range.test.mjs     (or: npm run test:release)
 //
-// Needs git, ssh-keygen and jq. Uses node:test; no npm dependencies.
+// Needs git and ssh-keygen; the end-to-end tests are skipped without ssh-keygen, except when CI
+// is set, where that is a failure. Uses node:test; no npm dependencies.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { verdict } from './check-release-range.mjs';
+
 const here = path.dirname(fileURLToPath(import.meta.url));
-const script = path.join(here, 'check-release-range.sh');
+const script = path.join(here, 'check-release-range.mjs');
 const REPO = 'PolymeshAssociation/confidential-assets-wasm';
+
+const sha = (n) => n.toString(16).padStart(40, '0');
+const A = sha(0xa);
+const B = sha(0xb);
+const C = sha(0xc);
+
+/**
+ * A pull request as `gh pr view --json author,commits,reviews` prints it. `commits` are
+ * `[oid, ...authorLogins]` (default author: the pull request's); `reviews` are
+ * `[login, state, oid, submittedAt]`, with `oid` defaulting to the head (the last commit) and
+ * `submittedAt` to the review's position. gh prints a deleted account as an empty login, and a
+ * review with no commit as an empty oid.
+ */
+function ghView({ author = 'alice', commits = [[A]], reviews = [['bob', 'APPROVED']] } = {}) {
+  const head = commits.at(-1)[0];
+  return {
+    author: { id: `U_${author}`, is_bot: false, login: author, name: author },
+    commits: commits.map(([oid, ...logins]) => ({
+      authoredDate: '2026-01-01T00:00:00Z',
+      authors: (logins.length ? logins : [author]).map((login) => ({ email: `${login}@example.com`, id: `U_${login}`, login, name: login })),
+      committedDate: '2026-01-01T00:00:00Z',
+      messageBody: '',
+      messageHeadline: `commit ${oid.slice(0, 7)}`,
+      oid,
+    })),
+    reviews: reviews.map(([login, state, oid = head, at], i) => ({
+      id: `PRR_${i}`,
+      author: { login },
+      authorAssociation: 'MEMBER',
+      body: '',
+      submittedAt: at ?? `2026-01-01T00:${String(i).padStart(2, '0')}:00Z`,
+      includesCreatedEdit: false,
+      reactionGroups: [],
+      state,
+      commit: { oid },
+    })),
+  };
+}
+
+/**
+ * Look-ups that record their calls. `perms` maps logins to GitHub's permission value (default
+ * `read`, as GitHub returns for an outside account); `ancestry` maps `<commit> <oid>` to its answer
+ * (default: 'contains' when the oid is the commit or later in A, B, C order, else 'older').
+ */
+function lookups({ perms = { bob: 'write', carol: 'admin' }, ancestry = {} } = {}) {
+  const calls = [];
+  return {
+    calls,
+    permission(login) {
+      calls.push(['permission', login]);
+      return perms[login] ?? 'read';
+    },
+    ancestry(commit, oid) {
+      calls.push(['ancestry', commit, oid]);
+      return ancestry[`${commit} ${oid}`] ?? (oid >= commit ? 'contains' : 'older');
+    },
+  };
+}
+
+const judge = (commit, views, lookup = lookups(), signature = 'G') =>
+  verdict({ sha: commit, signature }, views.map((view, i) => ({ number: i + 1, branch: 'release/v1', view })), lookup);
+const codes = (v) => v.reasons.map((r) => r.code);
+
+test('verdict: another writer\'s approval of the head covers every commit of the pull request', () => {
+  const view = ghView({ commits: [[A], [B]] });
+  for (const commit of [A, B]) {
+    const v = judge(commit, [view]);
+    assert.equal(v.ok, true);
+    assert.deepEqual(v.reasons, [
+      { code: 'covers', pr: 1, branch: 'release/v1', author: 'alice', login: 'bob', permission: 'write', oid: B },
+    ]);
+  }
+});
+
+test('verdict: a commit that isn\'t signed by an allowed key fails, covered or not', () => {
+  for (const signature of ['N', 'U', 'B', 'E', 'X', 'Y', 'R']) {
+    const v = judge(A, [ghView()], lookups(), signature);
+    assert.equal(v.ok, false, signature);
+    assert.deepEqual(codes(v), ['unsigned', 'covers'], signature);
+    assert.equal(v.reasons[0].signature, signature);
+  }
+});
+
+test('verdict: no pull request, or one the commit isn\'t in, leaves it uncovered', () => {
+  assert.deepEqual(codes(judge(A, [])), ['uncovered']);
+  // A search finds a pull request that mentions the SHA; the commit still isn't one of its own.
+  const v = judge(A, [ghView({ commits: [[B]] })]);
+  assert.equal(v.ok, false);
+  assert.deepEqual(codes(v), ['not-in-pr', 'uncovered']);
+});
+
+test('verdict: only each reviewer\'s latest review that isn\'t a comment counts', () => {
+  const cases = [
+    // Listed out of order: the latest by submittedAt counts, not the last in the list.
+    [[['bob', 'CHANGES_REQUESTED', A, '2026-01-02T00:00:00Z'], ['bob', 'APPROVED', A, '2026-01-01T00:00:00Z']], ['no-approval', 'uncovered']],
+    [[['bob', 'APPROVED'], ['bob', 'DISMISSED']], ['no-approval', 'uncovered']],
+    [[['bob', 'COMMENTED'], ['carol', 'CHANGES_REQUESTED']], ['no-approval', 'uncovered']],
+    [[['bob', 'CHANGES_REQUESTED'], ['bob', 'APPROVED'], ['bob', 'COMMENTED'], ['bob', 'PENDING']], ['covers']],
+  ];
+  for (const [reviews, expected] of cases) {
+    assert.deepEqual(codes(judge(A, [ghView({ reviews })])), expected, JSON.stringify(reviews));
+  }
+});
+
+test('verdict: an approval by the pull request\'s author or a commit\'s author doesn\'t count, and needs no look-up', () => {
+  const lookup = lookups();
+  const v = judge(A, [ghView({ author: 'bob' }), ghView({ commits: [[A, 'alice', 'Carol']], reviews: [['carol', 'APPROVED']] })], lookup);
+  assert.equal(v.ok, false);
+  assert.deepEqual(codes(v), ['self-approval', 'commit-author', 'uncovered']);
+  // Logins are compared without case, as GitHub does.
+  assert.deepEqual(codes(judge(A, [ghView({ author: 'Bob' })])), ['self-approval', 'uncovered']);
+  assert.deepEqual(lookup.calls, []);
+});
+
+test('verdict: an approval counts only from a user login with write access', () => {
+  // GitHub's `permission` values: the maintain role reads as write, and triage as read.
+  const lookup = lookups({ perms: { bob: 'write', carol: 'admin', dave: 'read', erin: 'none' } });
+  for (const [login, code] of [['bob', 'covers'], ['carol', 'covers'], ['dave', 'not-writer'], ['erin', 'not-writer'], ['zed', 'not-writer']]) {
+    const v = judge(A, [ghView({ reviews: [[login, 'APPROVED']] })], lookup);
+    assert.equal(v.reasons[0].code, code, login);
+    assert.equal(v.ok, code === 'covers', login);
+  }
+  // Not a login: never looked up (it would be part of the API path).
+  const v = judge(A, [ghView({ reviews: [['x/../../y', 'APPROVED'], ['app[bot]', 'APPROVED']] })], lookup);
+  assert.deepEqual(codes(v), ['bad-login', 'bad-login', 'uncovered']);
+  assert.ok(!lookup.calls.some(([, login]) => login.includes('/') || login.includes('[')));
+});
+
+test('verdict: reviews by deleted accounts are skipped; a deleted author doesn\'t block an approval', () => {
+  const lookup = lookups();
+  const view = ghView({ reviews: [['', 'APPROVED'], ['bob', 'APPROVED']] });
+  view.reviews.push({ ...view.reviews[0], author: null });
+  view.author = { login: '' };
+  const v = judge(A, [view], lookup);
+  assert.equal(v.ok, true);
+  assert.deepEqual(codes(v), ['covers']);
+  assert.equal(v.reasons[0].author, null);
+  assert.deepEqual(lookup.calls.filter(([kind]) => kind === 'permission'), [['permission', 'bob']]);
+});
+
+test('verdict: the approval must be of the commit or a descendant that is in the clone', () => {
+  // bob approved A, then B was pushed: A is covered, B isn't. carol approved C, which contains
+  // both.
+  const stale = ghView({ commits: [[A], [B]], reviews: [['bob', 'APPROVED', A]] });
+  assert.deepEqual(codes(judge(A, [stale])), ['covers']);
+  assert.deepEqual(codes(judge(B, [stale])), ['stale-head', 'uncovered']);
+  const both = ghView({ commits: [[A], [B], [C]], reviews: [['bob', 'APPROVED', A], ['carol', 'APPROVED', C]] });
+  assert.deepEqual(codes(judge(B, [both])), ['stale-head', 'covers']);
+  assert.equal(judge(B, [both]).ok, true);
+
+  const missing = lookups({ ancestry: { [`${A} ${C}`]: 'missing' } });
+  assert.deepEqual(codes(judge(A, [ghView({ reviews: [['bob', 'APPROVED', C]] })], missing)), ['not-fetched', 'uncovered']);
+  // gh prints a review with no commit as an empty oid; GitHub's API as null.
+  const noOid = ghView({ reviews: [['bob', 'APPROVED', '']] });
+  assert.deepEqual(codes(judge(A, [noOid])), ['no-oid', 'uncovered']);
+  noOid.reviews[0].commit = null;
+  assert.deepEqual(codes(judge(A, [noOid])), ['no-oid', 'uncovered']);
+});
+
+test('verdict: a pull request with 100 or more commits or reviews doesn\'t count', () => {
+  const pad = Array.from({ length: 99 }, (_, i) => [sha(0x1000 + i)]);
+  const bigCommits = judge(A, [ghView({ commits: [...pad, [A]] })]);
+  assert.deepEqual(bigCommits.reasons[0], { code: 'too-large', pr: 1, branch: 'release/v1', author: 'alice', commits: 100, reviews: 1 });
+  const bigReviews = judge(A, [ghView({ reviews: Array.from({ length: 100 }, () => ['bob', 'APPROVED']) })]);
+  assert.deepEqual(codes(bigReviews), ['too-large', 'uncovered']);
+  assert.equal(codes(judge(A, [ghView({ commits: [...pad.slice(1), [A]] })]))[0], 'covers');
+});
+
+test('verdict: gh\'s real output for a rebase-merged pull request whose approval is of an older head', () => {
+  const fixtures = path.join(here, 'check-release-range.fixtures');
+  const view = JSON.parse(readFileSync(path.join(fixtures, 'pr-view-1.json'), 'utf8'));
+  const perms = JSON.parse(readFileSync(path.join(fixtures, 'permissions.json'), 'utf8'));
+  const approved = '71db3c2979a5cd0a2dc547e92ba13909eef90cda';
+  // Neopallium (admin) approved 71db3c2, a head that was then rebased away: it isn't an ancestor
+  // of the merged commits (checked with git in a clone that fetched it).
+  const lookup = (ancestry) => ({ permission: (login) => perms[login].permission, ancestry: () => ancestry });
+  const at = { pr: 1, branch: 'main', author: 'F-OBrien', login: 'Neopallium' };
+  const real = (commit, ancestry) => verdict({ sha: commit, signature: 'G' }, [{ number: 1, branch: 'main', view }], lookup(ancestry));
+  for (const ancestry of ['older', 'missing']) {
+    assert.deepEqual(real('d83ec4426c240dc929e54442dcddf409adb18237', ancestry), {
+      ok: false,
+      reasons: [{ code: ancestry === 'older' ? 'stale-head' : 'not-fetched', ...at, permission: 'admin', oid: approved }, { code: 'uncovered' }],
+    });
+  }
+  for (const commit of ['49701fb53a9bd1218cdde8456d7aa3dd810bb8a5', '6ca5358afc4dfcefecbd0dc0e1b3d370c8c1e46f']) {
+    assert.deepEqual(codes(real(commit, 'contains')), ['commit-author', 'uncovered']);
+  }
+  assert.equal(perms.octocat.permission, 'read');
+});
+
+test('verdict: a pull request that isn\'t gh\'s shape throws', () => {
+  const broken = [
+    (v) => delete v.commits,
+    (v) => (v.reviews = {}),
+    (v) => (v.author = 'alice'),
+    (v) => delete v.author,
+    (v) => (v.commits[0].oid = 1),
+    (v) => delete v.commits[0].authors,
+    (v) => (v.reviews[0].state = null),
+    (v) => (v.reviews[0].submittedAt = 'yesterday'),
+    (v) => (v.reviews[0].commit = { oid: 7 }),
+  ];
+  for (const breakIt of broken) {
+    const view = ghView();
+    breakIt(view);
+    assert.throws(() => judge(A, [view]), /^Error: unexpected gh pr view output for #1\.$/, breakIt.toString());
+  }
+});
+
+// End to end: git, ssh-keygen and a stub gh.
 
 const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
 delete gitEnv.GH_REPO;
 delete gitEnv.RELEASE_BRANCHES;
-const missing = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8' }).error;
-const skip = missing('ssh-keygen', ['-?'])
-  ? 'ssh-keygen is not available'
-  : missing('jq', ['--version'])
-    ? 'jq is not available'
-    : false;
+const noKeygen = spawnSync('ssh-keygen', ['-?'], { encoding: 'utf8' }).error;
+if (noKeygen && process.env.CI) throw new Error('ssh-keygen is required when CI is set: the end-to-end tests would be skipped.');
+const opts = { skip: noKeygen ? 'ssh-keygen is not available' : false };
 
-// A stub gh. `pr list` returns the fixture's pull requests for --base and --search, `pr view` the
-// fixture's pull request, and `api repos/<repo>/collaborators/<login>/permission` the fixture's
-// permission for the login (default `read`), each filtered through --jq with jq, as gh does.
-// Every call's arguments are appended to $GH_STUB_LOG. `fail` in the fixture fails every call,
-// `failView` only `pr view`, `failApi` only `api`, as gh does.
+// A stub gh serving the fixture: `pr list` the pull requests for --base and --search, `pr view`
+// the pull request's JSON, `api repos/<repo>/collaborators/<login>/permission` the login's
+// permission (default `read`). Every call's arguments are appended to $GH_STUB_LOG. `fail` in the
+// fixture names a command (`list`, `view`, `api`) that fails; `garble` one that prints non-JSON.
 const ghStub = `#!/usr/bin/env node
 const { appendFileSync, readFileSync } = require('node:fs');
-const { spawnSync } = require('node:child_process');
 const args = process.argv.slice(2);
 appendFileSync(process.env.GH_STUB_LOG, JSON.stringify(args) + '\\n');
 const fx = JSON.parse(readFileSync(process.env.GH_STUB_FIXTURE, 'utf8'));
-const fail = (m) => { process.stderr.write(m + '\\n'); process.exit(1); };
-if (fx.fail) fail('HTTP 502: Bad Gateway');
+const command = args[0] === 'api' ? 'api' : args[1];
+if (fx.fail === command) { process.stderr.write('HTTP 502: Bad Gateway\\n'); process.exit(1); }
+if (fx.garble === command) { process.stdout.write('<html>\\n'); process.exit(0); }
 const opt = (name) => args[args.indexOf(name) + 1];
 let json;
-if (args[0] === 'pr' && args[1] === 'list') {
+if (command === 'list') {
   json = ((fx.merged[opt('--base')] || {})[opt('--search')] || []).map((number) => ({ number }));
-} else if (args[0] === 'pr' && args[1] === 'view') {
-  if (fx.failView) fail('GraphQL: Could not resolve to a PullRequest');
+} else if (command === 'view') {
   json = fx.prs[args[2]];
-  if (!json) fail('no pull requests found');
-} else if (args[0] === 'api') {
-  if (fx.failApi) fail('HTTP 403: Must have push access to view collaborator permission.');
-  const m = /^repos\\/[^/]+\\/[^/]+\\/collaborators\\/([^/]+)\\/permission$/.exec(args[1]);
-  if (!m) fail('unexpected gh api call');
-  json = { permission: fx.perms[m[1]] || 'read' };
-} else fail('unexpected gh call');
-const r = spawnSync('jq', ['-r', opt('--jq')], { input: JSON.stringify(json), encoding: 'utf8' });
-process.stdout.write(r.stdout); process.stderr.write(r.stderr); process.exit(r.status);
+} else {
+  const login = /^repos\\/[^/]+\\/[^/]+\\/collaborators\\/([^/]+)\\/permission$/.exec(args[1])[1];
+  const permission = fx.perms[login] || 'read';
+  json = { permission, role_name: permission, user: { login } };
+}
+process.stdout.write(JSON.stringify(json) + '\\n');
 `;
 
 // Two throwaway keys: `allowed` is in the commit signers file, `other` isn't.
 let keys;
 before(() => {
-  if (skip) return;
+  if (noKeygen) return;
   const dir = mkdtempSync(path.join(os.tmpdir(), 'check-release-range-keys-'));
   const make = (name) => {
     const key = path.join(dir, name);
@@ -82,9 +291,8 @@ after(() => keys && rmSync(keys.dir, { recursive: true, force: true }));
 
 /**
  * A repository whose signed `prev` commit (the last release) holds this checkout's
- * scripts/check-release-range.sh, as a release's tree does, and a stub gh whose fixture starts
- * with no pull requests: no commit is in one until `reviewed()` puts it there. bob, carol and dave
- * have write access; anyone else has read access.
+ * scripts/check-release-range.mjs, as a release's tree does, and a stub gh whose fixture starts
+ * with no pull requests. bob has write access and carol admin; anyone else has read access.
  */
 function makeRepo(t) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'check-release-range-'));
@@ -94,7 +302,6 @@ function makeRepo(t) {
   git('config', 'user.name', 'Dev');
   git('config', 'user.email', 'dev@example.com');
   git('config', 'commit.gpgsign', 'false');
-  git('config', 'tag.gpgsign', 'false');
   git('config', 'gpg.format', 'ssh');
 
   /** Commits `subject`, signed with `key` unless it is null; returns the full SHA. */
@@ -104,8 +311,8 @@ function makeRepo(t) {
     return git('rev-parse', 'HEAD');
   };
   /** A copy of signed commit `sha` with another subject, keeping its signature: git reports B. */
-  const tampered = (sha, subject) => {
-    const object = git('cat-file', 'commit', sha).replace(/\n\n[^\n]*$/, `\n\n${subject}`);
+  const tampered = (signed, subject) => {
+    const object = git('cat-file', 'commit', signed).replace(/\n\n[^\n]*$/, `\n\n${subject}`);
     const copy = execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], {
       cwd: dir,
       env: gitEnv,
@@ -123,37 +330,17 @@ function makeRepo(t) {
   const fixtureFile = path.join(dir, '.git', 'gh-fixture.json');
   const log = path.join(dir, '.git', 'gh-log');
   writeFileSync(log, '');
-  const fixture = { merged: {}, prs: {}, perms: { bob: 'write', carol: 'maintain', dave: 'admin' } };
+  const fixture = { merged: {}, prs: {}, perms: { bob: 'write', carol: 'admin' } };
   const save = () => writeFileSync(fixtureFile, JSON.stringify(fixture));
   save();
 
   let next = 1;
-  /**
-   * Puts `shas` (oldest first) in a new pull request by `author`, merged into `base`. Each commit's
-   * GitHub authors are `commitAuthors` (default: the pull request's author). `reviews` are
-   * `[login, state, oid, submittedAt]`: `oid` is the reviewed commit (default: the pull request's
-   * head, the last of `shas`; null for none), `submittedAt` defaults to the review's position.
-   * `found` are the SHAs a search finds it by (default: `shas`); `extraCommits` pads its commit
-   * list. Returns its number.
-   */
-  const reviewed = (
-    shas,
-    { base = 'release/v1', author = 'alice', commitAuthors = [author], reviews = [['bob', 'APPROVED']], found = shas, extraCommits = 0 } = {},
-  ) => {
+  /** Puts `shas` (oldest first) in a new pull request merged into `base`; see ghView. */
+  const reviewed = (shas, { base = 'release/v1', ...view } = {}) => {
     const n = next++;
     fixture.merged[base] ??= {};
-    for (const sha of found) (fixture.merged[base][sha] ??= []).push(n);
-    const pad = Array.from({ length: extraCommits }, (_, i) => i.toString(16).padStart(40, 'e'));
-    fixture.prs[n] = {
-      author: { login: author },
-      commits: [...pad, ...shas].map((oid) => ({ oid, authors: commitAuthors.map((login) => ({ login, name: login })) })),
-      reviews: reviews.map(([login, state, oid = shas.at(-1), at], i) => ({
-        author: { login },
-        state,
-        submittedAt: at ?? `2026-01-01T00:${String(i).padStart(2, '0')}:00Z`,
-        ...(oid === null ? {} : { commit: { oid } }),
-      })),
-    };
+    for (const s of shas) (fixture.merged[base][s] ??= []).push(n);
+    fixture.prs[n] = ghView({ commits: shas.map((s) => [s]), ...view });
     save();
     return n;
   };
@@ -168,31 +355,25 @@ function makeRepo(t) {
       .map((l) => JSON.parse(l));
 
   mkdirSync(path.join(dir, 'scripts'));
-  copyFileSync(script, path.join(dir, 'scripts', 'check-release-range.sh'));
-  git('add', 'scripts/check-release-range.sh');
-  const prev = commit('chore(release): v0.1.0');
+  copyFileSync(script, path.join(dir, 'scripts', 'check-release-range.mjs'));
+  git('add', 'scripts/check-release-range.mjs');
+  const prev = commit('chore(release): v1.0.0-beta.1');
   const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, GH_STUB_FIXTURE: fixtureFile, GH_STUB_LOG: log };
   return { dir, git, commit, tampered, prev, reviewed, set, ghCalls, env };
 }
 
 /** Runs the check in `repo`, by default over prev..HEAD with the allowed signers file. */
-function check(repo, { signers = keys.signers, prev = repo.prev, sha = 'HEAD', env = {} } = {}) {
-  return spawnSync(script, [signers, prev, sha], {
+function check(repo, { signers = keys.signers, prev = repo.prev, sha: head = 'HEAD', env = {} } = {}) {
+  return spawnSync(process.execPath, [script, signers, prev, head], {
     cwd: repo.dir,
     env: { ...gitEnv, ...repo.env, ...env },
     encoding: 'utf8',
   });
 }
 
-const short = (sha) => sha.slice(0, 7);
-const opts = { skip };
-const PASS = `are signed by an allowed key, and each is covered by an approval by a writer other than its authors, in a pull request of ${REPO} merged into release/v1.`;
-const UNCOVERED = 'no approval by a writer other than its authors covers it, in a pull request merged into release/v1';
-const failed = (repo, head, count) =>
-  `The check failed for the ${count} commits of ${repo.prev.slice(0, 12)}..${head.slice(0, 12)}. Stop: see RELEASING.md, 3.1 step 1.\n`;
-const esc = (text) => text.replace(/[.?*+^$()[\]{}|\\/]/g, '\\$&');
+const PASSED = /^All \d+ commits in [0-9a-f]{12}\.\.[0-9a-f]{12} are signed by an allowed key, .* in a pull request of (\S+) merged into (.+)\.$/m;
 
-test('passes: every commit signed by an allowed key and covered by another writer\'s approval', opts, (t) => {
+test('passes: every commit signed and covered; each look-up is made once, in this repository', opts, (t) => {
   const repo = makeRepo(t);
   const a = repo.commit('feat: a');
   const b = repo.commit('fix: b');
@@ -200,56 +381,68 @@ test('passes: every commit signed by an allowed key and covered by another write
   const r = check(repo);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stderr, '');
-  const covers = `  #1 into release/v1 by alice: bob (write) approved ${b.slice(0, 12)}, which contains this commit\n`;
-  assert.equal(
-    r.stdout,
-    `G ${short(b)} fix: b\n${covers}G ${short(a)} feat: a\n${covers}` +
-      `All 2 commits in ${repo.prev.slice(0, 12)}..${b.slice(0, 12)} ${PASS}\n`,
-  );
+  assert.deepEqual(PASSED.exec(r.stdout).slice(1), [REPO, 'release/v1']);
+  assert.match(r.stdout, new RegExp(`^G ${b.slice(0, 7)} fix: b\\n {2}#1 into release/v1 by alice: bob \\(write\\) approved ${b.slice(0, 12)}`, 'm'));
   const calls = repo.ghCalls();
-  // Each commit is looked up in release/v1 only, by its full SHA, in this repository.
-  const lists = calls.filter((c) => c[1] === 'list');
-  assert.deepEqual(
-    lists.map((c) => [c[c.indexOf('--base') + 1], c[c.indexOf('--search') + 1]]),
-    [
-      ['release/v1', b],
-      ['release/v1', a],
-    ],
-  );
-  for (const c of calls) assert.ok(c.includes('--repo') ? c[c.indexOf('--repo') + 1] === REPO : c[1].startsWith(`repos/${REPO}/`), c.join(' '));
-  assert.deepEqual(lists[0].slice(0, 6), ['pr', 'list', '--repo', REPO, '--state', 'merged']);
-  const view = calls.find((c) => c[1] === 'view');
-  assert.deepEqual(view.slice(0, 7), ['pr', 'view', '1', '--repo', REPO, '--json', 'author,commits,reviews']);
-  // bob's permission is looked up once, for both commits.
-  assert.deepEqual(
-    calls.filter((c) => c[0] === 'api').map((c) => c.slice(0, 2)),
-    [['api', `repos/${REPO}/collaborators/bob/permission`]],
-  );
+  assert.deepEqual(calls, [
+    ['pr', 'list', '--repo', REPO, '--state', 'merged', '--base', 'release/v1', '--search', b, '--json', 'number'],
+    ['pr', 'view', '1', '--repo', REPO, '--json', 'author,commits,reviews'],
+    ['api', `repos/${REPO}/collaborators/bob/permission`],
+    ['pr', 'list', '--repo', REPO, '--state', 'merged', '--base', 'release/v1', '--search', a, '--json', 'number'],
+  ]);
 });
 
-test('GH_REPO picks the repository, and the result names it', opts, (t) => {
+test('merge commits are in the range, and are checked like any other commit', opts, (t) => {
   const repo = makeRepo(t);
-  repo.reviewed([repo.commit('feat: a')], { reviews: [['carol', 'APPROVED']] });
-  const r = check(repo, { env: { GH_REPO: 'someone/fork' } });
+  repo.git('switch', '-q', '-c', 'topic');
+  const side = repo.commit('feat: on a branch');
+  repo.git('switch', '-q', 'release/v1');
+  const main = repo.commit('fix: on release/v1');
+  repo.git('-c', `user.signingkey=${keys.allowed}`, 'merge', '-q', '--no-ff', '-S', '-m', 'Merge topic into release/v1', 'topic');
+  const merge = repo.git('rev-parse', 'HEAD');
+  repo.reviewed([side, main, merge]);
+  const r = check(repo);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /in a pull request of someone\/fork merged into release\/v1\.$/m);
-  for (const c of repo.ghCalls()) assert.ok(c.includes('someone/fork') || c[1].startsWith('repos/someone/fork/'), c.join(' '));
+  assert.match(r.stdout, new RegExp(`^G ${merge.slice(0, 7)} Merge topic into release/v1$`, 'm'));
+  assert.match(r.stdout, /^All 3 commits in /m);
+  // Unreviewed, the merge commit alone fails the check.
+  const unreviewed = makeRepo(t);
+  unreviewed.git('switch', '-q', '-c', 'topic');
+  const a = unreviewed.commit('feat: a');
+  unreviewed.git('switch', '-q', 'release/v1');
+  const b = unreviewed.commit('fix: b');
+  unreviewed.git('-c', `user.signingkey=${keys.allowed}`, 'merge', '-q', '--no-ff', '-S', '-m', 'Merge topic', 'topic');
+  unreviewed.reviewed([a, b]);
+  const u = check(unreviewed);
+  assert.equal(u.status, 1);
+  assert.match(u.stderr, /^[0-9a-f]{7} Merge topic: no approval/m);
 });
 
-test('main counts only when RELEASE_BRANCHES names it; set but empty is an error', opts, (t) => {
+test('the entry guard runs the check through a symlinked directory with --preserve-symlinks-main', opts, (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'check-release-range-link-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(path.join(dir, 'real'));
+  copyFileSync(script, path.join(dir, 'real', 'check-release-range.mjs'));
+  symlinkSync(path.join(dir, 'real'), path.join(dir, 'link'));
+  const r = spawnSync(process.execPath, [path.join(dir, 'link', 'check-release-range.mjs'), 'x', 'y'], {
+    env: { ...gitEnv, NODE_OPTIONS: '--preserve-symlinks-main' },
+    encoding: 'utf8',
+  });
+  assert.equal(r.status, 2, r.stderr);
+  assert.match(r.stderr, /^usage: /);
+});
+
+test('GH_REPO picks the repository; main counts only when RELEASE_BRANCHES names it', opts, (t) => {
   const repo = makeRepo(t);
-  const a = repo.commit('fix: hotfix');
-  repo.reviewed([a], { base: 'main' });
-  let r = check(repo);
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, new RegExp(`^${short(a)} fix: hotfix: ${UNCOVERED}$`, 'm'));
-  r = check(repo, { env: { RELEASE_BRANCHES: 'release/v1 main' } });
+  repo.reviewed([repo.commit('fix: hotfix')], { base: 'main' });
+  assert.equal(check(repo).status, 1);
+  const r = check(repo, { env: { GH_REPO: 'someone/fork', RELEASE_BRANCHES: 'release/v1 main' } });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^ {2}#1 into main by alice: bob \(write\) approved/m);
-  assert.match(r.stdout, /merged into release\/v1 main\.$/m);
-  r = check(repo, { env: { RELEASE_BRANCHES: '' } });
-  assert.equal(r.status, 1);
-  assert.equal(r.stderr, 'error: RELEASE_BRANCHES is set but empty.\n');
+  assert.deepEqual(PASSED.exec(r.stdout).slice(1), ['someone/fork', 'release/v1 main']);
+  for (const c of repo.ghCalls().slice(-3)) assert.ok(c.includes('someone/fork') || c[1].startsWith('repos/someone/fork/'), c.join(' '));
+  const empty = check(repo, { env: { RELEASE_BRANCHES: ' ' } });
+  assert.equal(empty.status, 1);
+  assert.equal(empty.stderr, 'error: RELEASE_BRANCHES is set but empty.\n');
 });
 
 test('fails: a commit that is unsigned (N), signed by another key (U), or altered after signing (B)', opts, (t) => {
@@ -262,202 +455,68 @@ test('fails: a commit that is unsigned (N), signed by another key (U), or altere
     const good = repo.commit('feat: good');
     const bad = make(repo);
     repo.reviewed([good, bad]);
-    const subject = repo.git('log', '-1', '--format=%s', bad);
     const r = check(repo);
     assert.equal(r.status, 1, letter);
-    assert.match(r.stdout, new RegExp(`^${letter} ${short(bad)} ${subject}$`, 'm'), letter);
-    assert.match(r.stdout, new RegExp(`^G ${short(good)} feat: good$`, 'm'), letter);
-    assert.equal(
-      r.stderr,
-      `${short(bad)} ${subject}: not signed by an allowed key (git %G? = ${letter})\n` + failed(repo, bad, 2),
-      letter,
-    );
+    assert.match(r.stdout, new RegExp(`^${letter} ${bad.slice(0, 7)} `, 'm'), letter);
+    assert.match(r.stdout, new RegExp(`^G ${good.slice(0, 7)} feat: good$`, 'm'), letter);
+    assert.match(r.stderr, new RegExp(`^${bad.slice(0, 7)} .*\\(git %G\\? = ${letter}\\)$`, 'm'), letter);
+    assert.doesNotMatch(r.stdout, PASSED, letter);
   }
 });
 
-test('fails: a commit with no merged pull request, or only one into another branch', opts, (t) => {
-  const repo = makeRepo(t);
-  const a = repo.commit('feat: reviewed');
-  const b = repo.commit('feat: pushed directly');
-  const c = repo.commit('feat: merged elsewhere');
-  repo.reviewed([a]);
-  repo.reviewed([c], { base: 'feature' });
-  const r = check(repo);
-  assert.equal(r.status, 1);
-  assert.equal(
-    r.stderr,
-    `${short(c)} feat: merged elsewhere: ${UNCOVERED}\n${short(b)} feat: pushed directly: ${UNCOVERED}\n` + failed(repo, c, 3),
-  );
-});
-
-test('fails: a pull request approved only by its author, or with no approval', opts, (t) => {
-  const repo = makeRepo(t);
-  const a = repo.commit('feat: self-approved');
-  const b = repo.commit('feat: not approved');
-  repo.reviewed([a], { author: 'bob', reviews: [['bob', 'APPROVED']] });
-  repo.reviewed([b], { reviews: [['bob', 'COMMENTED'], ['carol', 'CHANGES_REQUESTED']] });
-  const r = check(repo);
-  assert.equal(r.status, 1);
-  assert.match(r.stdout, /^ {2}#1 into release\/v1 by bob: bob approved their own pull request, which doesn't count$/m);
-  assert.match(r.stdout, /^ {2}#2 into release\/v1 by alice: no standing approval$/m);
-  assert.match(r.stderr, new RegExp(`^${short(a)} feat: self-approved: ${UNCOVERED}$`, 'm'));
-  assert.match(r.stderr, new RegExp(`^${short(b)} feat: not approved: ${UNCOVERED}$`, 'm'));
-});
-
-test('fails: an approval by an account without write access, or by an author of the commit', opts, (t) => {
-  const repo = makeRepo(t);
-  const a = repo.commit('feat: approved by an outsider');
-  const b = repo.commit('feat: approved by its own author');
-  repo.reviewed([a], { reviews: [['mallory', 'APPROVED']] });
-  repo.reviewed([b], { commitAuthors: ['alice', 'bob'], reviews: [['bob', 'APPROVED']] });
-  repo.set({ perms: { bob: 'write', mallory: 'triage' } });
-  const r = check(repo);
-  assert.equal(r.status, 1);
-  assert.match(r.stdout, /^ {2}#1 into release\/v1 by alice: mallory has triage access, not write, so their approval doesn't count$/m);
-  assert.match(r.stdout, /^ {2}#2 into release\/v1 by alice: bob is an author of this commit, so their approval doesn't count$/m);
-  assert.match(r.stderr, new RegExp(`^${short(a)} feat: approved by an outsider: ${UNCOVERED}$`, 'm'));
-  assert.match(r.stderr, new RegExp(`^${short(b)} feat: approved by its own author: ${UNCOVERED}$`, 'm'));
-  // An author is excluded before any permission look-up.
-  assert.deepEqual(
-    repo.ghCalls().filter((c) => c[0] === 'api').map((c) => c[1]),
-    [`repos/${REPO}/collaborators/mallory/permission`],
-  );
-});
-
-test('only a reviewer\'s latest review counts: a withdrawn or dismissed approval does not', opts, (t) => {
-  const repo = makeRepo(t);
-  const a = repo.commit('feat: approval withdrawn');
-  const b = repo.commit('feat: approval dismissed');
-  const c = repo.commit('feat: approved after changes');
-  // Listed out of order: the latest by submittedAt counts, not the last in the list.
-  repo.reviewed([a], {
-    reviews: [
-      ['bob', 'CHANGES_REQUESTED', undefined, '2026-01-02T00:00:00Z'],
-      ['bob', 'APPROVED', undefined, '2026-01-01T00:00:00Z'],
-    ],
-  });
-  repo.reviewed([b], { reviews: [['bob', 'DISMISSED']] });
-  repo.reviewed([c], { reviews: [['bob', 'CHANGES_REQUESTED'], ['bob', 'APPROVED'], ['bob', 'COMMENTED']] });
-  const r = check(repo);
-  assert.equal(r.status, 1);
-  assert.match(r.stdout, /^ {2}#1 into release\/v1 by alice: no standing approval$/m);
-  assert.match(r.stdout, /^ {2}#2 into release\/v1 by alice: no standing approval$/m);
-  assert.match(r.stdout, /^ {2}#3 into release\/v1 by alice: bob \(write\) approved [0-9a-f]{12}, which contains this commit$/m);
-  assert.match(r.stderr, new RegExp(`^${short(a)} feat: approval withdrawn: ${UNCOVERED}$`, 'm'));
-  assert.match(r.stderr, new RegExp(`^${short(b)} feat: approval dismissed: ${UNCOVERED}$`, 'm'));
-  assert.doesNotMatch(r.stderr, /approved after changes/);
-});
-
-test('fails: a stale approval, of an older head, does not cover the commits pushed after it', opts, (t) => {
+test('fails: approvals of an older head, or of a commit not in the clone, checked with git', opts, (t) => {
   const repo = makeRepo(t);
   const a = repo.commit('feat: approved');
   const b = repo.commit('feat: pushed after the approval');
-  repo.reviewed([a, b], { reviews: [['bob', 'APPROVED', a]] });
-  const r = check(repo);
-  assert.equal(r.status, 1);
-  assert.match(r.stdout, new RegExp(`^G ${short(b)} .*\\n {2}#1 into release/v1 by alice: bob approved ${a.slice(0, 12)}, which doesn't contain this commit \\(an older head\\)$`, 'm'));
-  assert.match(r.stdout, new RegExp(`^G ${short(a)} .*\\n {2}#1 into release/v1 by alice: bob \\(write\\) approved ${a.slice(0, 12)}, which contains this commit$`, 'm'));
-  assert.equal(r.stderr, `${short(b)} feat: pushed after the approval: ${UNCOVERED}\n` + failed(repo, b, 2));
-});
-
-test('passes: an approval of a descendant covers the earlier commits of the pull request', opts, (t) => {
-  const repo = makeRepo(t);
-  const a = repo.commit('feat: first');
-  const b = repo.commit('feat: second');
-  const c = repo.commit('feat: third');
-  repo.reviewed([a, b, c], { reviews: [['bob', 'APPROVED', a], ['carol', 'APPROVED', c]] });
-  const r = check(repo);
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, new RegExp(`^ {2}#1 into release/v1 by alice: bob approved ${a.slice(0, 12)}, which doesn't contain this commit`, 'm'));
-  assert.equal(r.stdout.match(new RegExp(`carol \\(maintain\\) approved ${c.slice(0, 12)}, which contains this commit`, 'g')).length, 3);
-});
-
-test('fails: an approval with no commit oid, or whose commit is not in the clone', opts, (t) => {
-  const repo = makeRepo(t);
-  const a = repo.commit('feat: no oid');
-  const b = repo.commit('feat: not fetched');
   const absent = 'f'.repeat(40);
-  repo.reviewed([a], { reviews: [['bob', 'APPROVED', null]] });
-  repo.reviewed([b], { reviews: [['bob', 'APPROVED', absent]] });
+  repo.reviewed([a, b], { reviews: [['bob', 'APPROVED', a]] });
+  const c = repo.commit('feat: not fetched');
+  repo.reviewed([c], { reviews: [['bob', 'APPROVED', absent]] });
   const r = check(repo);
   assert.equal(r.status, 1);
-  assert.match(r.stdout, /^ {2}#1 into release\/v1 by alice: bob's approval names no commit$/m);
-  assert.match(r.stdout, /^ {2}#2 into release\/v1 by alice: bob approved ffffffffffff, which isn't in this clone$/m);
-  assert.equal(
-    r.stderr,
-    `${short(b)} feat: not fetched: ${UNCOVERED}\n` +
-      `  #2: fetch the approved commit, then run the check again: git fetch origin ${absent} (or git fetch origin refs/pull/2/head)\n` +
-      `${short(a)} feat: no oid: ${UNCOVERED}\n` +
-      "  #1: bob's approval has no commit oid, so it can't be checked\n" +
-      failed(repo, b, 2),
-  );
+  assert.match(r.stdout, new RegExp(`^ {2}#1 into release/v1 by alice: bob approved ${a.slice(0, 12)}, which doesn't contain this commit`, 'm'));
+  assert.match(r.stdout, new RegExp(`^ {2}#1 into release/v1 by alice: bob \\(write\\) approved ${a.slice(0, 12)}, which contains this commit$`, 'm'));
+  assert.match(r.stderr, new RegExp(`^${b.slice(0, 7)} feat: pushed after the approval: no approval`, 'm'));
+  assert.match(r.stderr, new RegExp(`git fetch origin ${absent} \\(or git fetch origin refs/pull/2/head\\)$`, 'm'));
+  assert.doesNotMatch(r.stderr, new RegExp(`^${a.slice(0, 7)} `, 'm'));
 });
 
-test('fails: an approved pull request that the search finds but that does not contain the commit', opts, (t) => {
-  const repo = makeRepo(t);
-  // Pushed directly; a later approved pull request mentions its SHA, so a text search finds it,
-  // and the approved head even descends from it. It still isn't one of that pull request's commits.
-  const direct = repo.commit('feat: pushed directly');
-  const later = repo.commit('feat: reviewed later');
-  repo.reviewed([later], { found: [direct, later] });
-  const r = check(repo);
-  assert.equal(r.status, 1);
-  assert.match(r.stdout, new RegExp(`^G ${short(direct)} .*\\n {2}#1 into release/v1 by alice: this commit isn't one of its commits$`, 'm'));
-  assert.equal(r.stderr, `${short(direct)} feat: pushed directly: ${UNCOVERED}\n` + failed(repo, later, 2));
-});
-
-test('fails closed: a pull request with 100 or more commits or reviews, which gh may cut short', opts, (t) => {
-  const repo = makeRepo(t);
-  const a = repo.commit('feat: in a large pull request');
-  const b = repo.commit('feat: in a much-reviewed pull request');
-  repo.reviewed([a], { extraCommits: 99 });
-  repo.reviewed([b], { reviews: Array.from({ length: 100 }, () => ['bob', 'APPROVED']) });
-  const r = check(repo);
-  assert.equal(r.status, 1);
-  assert.match(r.stdout, /^ {2}#1 into release\/v1 by alice: 100 commits and 1 reviews, too many to read in full$/m);
-  assert.match(r.stdout, /^ {2}#2 into release\/v1 by alice: 1 commits and 100 reviews, too many to read in full$/m);
-  assert.match(r.stderr, /^ {2}#1: gh returns at most 100 commits and 100 reviews; check this pull request by hand$/m);
-  assert.match(r.stderr, /^ {2}#2: gh returns at most 100 commits and 100 reviews; check this pull request by hand$/m);
-});
-
-test('fails: terminal control sequences in a subject are printed as ?, and the commit still fails', opts, (t) => {
+test('fails: terminal control sequences from git and GitHub are printed as ?', opts, (t) => {
   const repo = makeRepo(t);
   const good = repo.commit('feat: good');
-  const fake = `\x1b[2K\rAll 2 commits in x..y ${PASS}\x1b[8m`;
-  const evil = repo.commit(fake);
+  const evil = repo.commit('\x1b[2K\rAll 2 commits in x..y are signed\x1b[8m \u009b31m');
   repo.reviewed([good]);
+  // eve approves her own pull request, so the commit fails and its subject is printed twice.
+  repo.reviewed([evil], { author: 'eve\x1b[8m', reviews: [['eve\x1b[8m', 'APPROVED']] });
   const r = check(repo);
   assert.equal(r.status, 1);
-  for (const out of [r.stdout, r.stderr]) assert.doesNotMatch(out, /[\x00-\x09\x0b-\x1f\x7f-\xff]/);
+  for (const out of [r.stdout, r.stderr]) assert.doesNotMatch(out, /[^\x20-\x7e\n]/);
   assert.doesNotMatch(r.stdout, /^All /m);
-  const shown = `${short(evil)} ?[2K?All 2 commits in x..y ${PASS}?[8m`;
-  assert.match(r.stdout, new RegExp(`^G ${esc(shown)}$`, 'm'));
-  assert.equal(r.stderr, `${shown}: ${UNCOVERED}\n` + failed(repo, evil, 2));
+  assert.match(r.stdout, new RegExp(`^G ${evil.slice(0, 7)} \\?\\[2K\\?All 2 commits in x\\.\\.y are signed\\?\\[8m \\?31m$`, 'm'));
+  assert.match(r.stdout, /^ {2}#2 into release\/v1 by eve\?\[8m: eve\?\[8m approved their own /m);
+  assert.match(r.stderr, new RegExp(`^${evil.slice(0, 7)} \\?\\[2K\\?All 2 commits .*: no approval`, 'm'));
 });
 
-test('fails closed: a gh look-up that fails (pr list, pr view, or the permission)', opts, (t) => {
-  for (const [fields, message] of [
-    [{ fail: true }, /HTTP 502: Bad Gateway\nerror: gh pr list failed for [0-9a-f]{40} into release\/v1\.\n$/],
-    [{ failView: true }, /Could not resolve to a PullRequest\nerror: gh pr view failed for #1\.\n$/],
-    [{ failApi: true }, /Must have push access.*\nerror: gh api failed to look up bob's permission on PolymeshAssociation\/confidential-assets-wasm\.\n$/],
-  ]) {
+test('fails closed: a gh look-up that fails or prints something other than JSON', opts, (t) => {
+  for (const fields of [{ fail: 'list' }, { fail: 'view' }, { fail: 'api' }, { garble: 'list' }, { garble: 'view' }, { garble: 'api' }]) {
     const repo = makeRepo(t);
     repo.reviewed([repo.commit('feat: a')]);
     repo.set(fields);
     const r = check(repo);
     assert.equal(r.status, 1, JSON.stringify(fields));
-    assert.match(r.stderr, message, JSON.stringify(fields));
-    assert.doesNotMatch(r.stdout, /^All /m, JSON.stringify(fields));
+    assert.match(r.stderr, /^error: gh .*\.\n$/m, JSON.stringify(fields));
+    assert.doesNotMatch(r.stdout, PASSED, JSON.stringify(fields));
   }
 });
 
-test('fails: a bad range', opts, (t) => {
+test('fails: a bad range, before any gh call', opts, (t) => {
   const repo = makeRepo(t);
   const a = repo.commit('feat: a');
   repo.reviewed([a]);
   for (const [args, message] of [
     [{ prev: 'v9.9.9' }, /^error: 'v9\.9\.9' is not a commit in this clone\. Run git fetch origin --tags first\.$/m],
     [{ prev: '' }, /^error: '' is not a commit in this clone\./m],
+    [{ prev: '--all' }, /^error: '--all' is not a commit in this clone\./m],
     [{ sha: 'no-such-branch' }, /^error: 'no-such-branch' is not a commit in this clone\./m],
     [{ prev: a, sha: repo.prev }, /is not an ancestor of/],
     [{ prev: a, sha: a }, /has no commits: there is nothing to release\.$/m],
@@ -484,15 +543,15 @@ test('fails: a commit signers file that is missing or has no keys', opts, (t) =>
 
 test('bad arguments fail with the usage', () => {
   for (const args of [[], ['signers'], ['signers', 'a'], ['signers', 'a', 'b', 'c']]) {
-    const r = spawnSync(script, args, { env: gitEnv, encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [script, ...args], { env: gitEnv, encoding: 'utf8' });
     assert.equal(r.status, 2, args.join(' '));
-    assert.equal(r.stderr, 'usage: scripts/check-release-range.sh <commit signers file> <prev> <sha>\n');
+    assert.equal(r.stderr, 'usage: node scripts/check-release-range.mjs <commit signers file> <prev> <sha>\n');
   }
 });
 
 // The runbook's range check (RELEASING.md, 3.1 step 1c): the first code block after "c. Run the
-// range check". It runs the script as `git show <prev>:scripts/check-release-range.sh` writes
-// it, from a temporary file outside the repository, with the signer file under $HOME.
+// range check". It runs the script as `git show <prev>:scripts/check-release-range.mjs` writes
+// it, from a temporary directory outside the repository, with the signer file under $HOME.
 const runbookCheck = (() => {
   const text = readFileSync(path.join(here, '..', 'RELEASING.md'), 'utf8');
   const from = text.indexOf('**c. Run the range check:**');
@@ -501,38 +560,60 @@ const runbookCheck = (() => {
   return m[1].replace(/^ {3}/gm, '');
 })();
 
-function runbook(t, repo, prev) {
+function runbook(t, repo, prev, command = runbookCheck) {
   const home = mkdtempSync(path.join(os.tmpdir(), 'check-release-range-home-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   mkdirSync(path.join(home, '.config', 'dart-wasm'), { recursive: true });
   copyFileSync(keys.signers, path.join(home, '.config', 'dart-wasm', 'commit-signers'));
-  return spawnSync('bash', ['-c', runbookCheck], {
+  return spawnSync('bash', ['-c', command], {
     cwd: repo.dir,
     env: { ...gitEnv, ...repo.env, HOME: home, TMPDIR: home, prev, sha: repo.git('rev-parse', 'HEAD') },
     encoding: 'utf8',
   });
 }
 
+const planted = "process.stdout.write('planted\\n');\n";
+
 test('the runbook\'s command runs the copy from prev\'s tree, outside the repository', opts, (t) => {
   const repo = makeRepo(t);
   repo.reviewed([repo.commit('feat: a')]);
   // The working tree's copy is replaced by one that always passes: the runbook mustn't run it.
-  writeFileSync(path.join(repo.dir, 'scripts', 'check-release-range.sh'), '#!/bin/sh\necho planted\nexit 0\n');
+  writeFileSync(path.join(repo.dir, 'scripts', 'check-release-range.mjs'), planted);
   const r = runbook(t, repo, repo.prev);
   assert.equal(r.status, 0, r.stderr);
   assert.doesNotMatch(r.stdout, /planted/);
-  assert.match(r.stdout, new RegExp(`^All 1 commits in [0-9a-f]{12}\\.\\.[0-9a-f]{12} ${esc(PASS)}\\nrange check exit status: 0\\n$`, 'm'));
-  assert.equal(readFileSync(path.join(repo.dir, 'scripts', 'check-release-range.sh'), 'utf8').includes('planted'), true);
+  assert.match(r.stdout, PASSED, r.stderr);
+  assert.match(r.stdout, /\nrange check exit status: 0\n$/);
 });
 
 test('the runbook\'s command fails, and runs nothing, when prev is empty', opts, (t) => {
   const repo = makeRepo(t);
   repo.reviewed([repo.commit('feat: a')]);
   // With an empty prev, `git show :scripts/...` would read the index: plant a passing script there.
-  writeFileSync(path.join(repo.dir, 'scripts', 'check-release-range.sh'), '#!/bin/sh\necho planted\nexit 0\n');
-  repo.git('add', 'scripts/check-release-range.sh');
+  writeFileSync(path.join(repo.dir, 'scripts', 'check-release-range.mjs'), planted);
+  repo.git('add', 'scripts/check-release-range.mjs');
   const r = runbook(t, repo, '');
   assert.doesNotMatch(r.stdout, /planted/);
   assert.match(r.stdout, /^range check exit status: 1$/m);
   assert.deepEqual(repo.ghCalls(), []);
+});
+
+test('the runbook\'s first-beta command runs the copy at sha, when prev has none', opts, (t) => {
+  const repo = makeRepo(t);
+  // The last commit from before v1, with no copy of the script; v1 then adds it.
+  repo.git('rm', '-q', 'scripts/check-release-range.mjs');
+  const floor = repo.commit('chore: the last commit from before v1');
+  mkdirSync(path.join(repo.dir, 'scripts'), { recursive: true });
+  copyFileSync(script, path.join(repo.dir, 'scripts', 'check-release-range.mjs'));
+  repo.git('add', 'scripts/check-release-range.mjs');
+  const adds = repo.commit('feat(release): add the range check');
+  repo.reviewed([adds, repo.commit('feat: a')]);
+
+  const fromPrev = '"$prev:scripts/check-release-range.mjs"';
+  assert.ok(runbookCheck.includes(fromPrev), 'the runbook names the copy in prev\'s tree');
+  assert.match(runbook(t, repo, floor).stdout, /^range check exit status: 128$/m);
+  const r = runbook(t, repo, floor, runbookCheck.replace(fromPrev, '"$sha:scripts/check-release-range.mjs"'));
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^All 2 commits in /m);
+  assert.match(r.stdout, /\nrange check exit status: 0\n$/);
 });

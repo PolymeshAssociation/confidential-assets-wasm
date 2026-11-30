@@ -6,6 +6,9 @@
 //! `src/test_support/fixtures.rs` (see there to regenerate them). Later wasm tests that need an
 //! account path reuse `account_path.hex`, `issuer_state.hex` and `issuer_mnemonic.txt`.
 
+mod common;
+
+use common::{code, dart_error};
 use polymesh_dart_wasm::*;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::*;
@@ -17,17 +20,6 @@ macro_rules! fixture {
     ($name:literal) => {
         include_str!(concat!("fixtures/", $name)).trim()
     };
-}
-
-/// The `code` property of a thrown `DartWasmError`.
-fn code(err: impl Into<JsValue>) -> String {
-    let err = err.into();
-    let err: js_sys::Error = err.dyn_into().expect("errors are Error objects");
-    assert_eq!(String::from(err.name()), "DartWasmError");
-    js_sys::Reflect::get(&err, &JsValue::from_str("code"))
-        .unwrap()
-        .as_string()
-        .expect("code is a string")
 }
 
 fn did() -> DidLike {
@@ -105,7 +97,7 @@ roundtrip!(
     account_asset_registration_proof,
     AccountAssetRegistrationProof,
     issuer_keys()
-        .account_asset_registration(JsValue::from(1), did(), JsValue::UNDEFINED)
+        .account_asset_registration(JsValue::from(1), did(), None)
         .unwrap()
         .proof()
 );
@@ -113,7 +105,7 @@ roundtrip!(
     batched_account_asset_registration_proof,
     BatchedAccountAssetRegistrationProof,
     issuer_keys()
-        .account_asset_registration(JsValue::from(1), did(), JsValue::UNDEFINED)
+        .account_asset_registration(JsValue::from(1), did(), None)
         .unwrap()
         .batched_proof()
 );
@@ -224,7 +216,7 @@ fn settlement_proof_block_is_the_asset_path_block() {
 /// `AssetLeafPathAndRoot.path()` is the asset path a `SettlementBuilder` takes, the one the path
 /// and root holds: the fixture path, which was taken from the same `LeafPathAndRoot`. With
 /// `root()` and `rootBlock()` it builds a settlement from one `getLeafPathAndRoot` read, at one
-/// block, now that `AssetCurveTree.getRoot` and `getLeafPath` are gone.
+/// block.
 #[wasm_bindgen_test]
 fn asset_path_and_root_gives_its_path() {
     let path_and_root = asset_path();
@@ -274,8 +266,8 @@ fn settlement_leg_encrypted_from_bare_hex() {
     assert_eq!(from_bare.to_bytes(), bytes);
 }
 
-/// B3: `AccountLeafPathAndRoot.fromBytes` returns an `AccountLeafPathAndRoot` (v0.1 returned a
-/// `FeeAccountLeafPathAndRoot`), usable for proofs against the account tree.
+/// `AccountLeafPathAndRoot.fromBytes` returns an `AccountLeafPathAndRoot`, not the fee account
+/// type, usable for proofs against the account tree.
 #[wasm_bindgen_test]
 fn account_path_from_bytes_returns_account_type() {
     let bytes = hex::decode(&fixture!("account_path.hex")[2..]).unwrap();
@@ -294,8 +286,8 @@ fn account_path_from_bytes_returns_account_type() {
     assert!(state.has_pending_state());
 }
 
-/// B5 (fixed in PR 2; kept as a regression test): an index equal to the number of node locations
-/// is `InvalidInput`, and the builder stays usable.
+/// An index equal to the number of node locations is `InvalidInput`, and the builder stays
+/// usable.
 #[wasm_bindgen_test]
 fn set_node_at_index_out_of_range_errors() {
     let mut builder =
@@ -436,7 +428,7 @@ fn public_key_constructors_reject_non_bytes() {
     assert_eq!(parsed.to_bytes(), enc);
 }
 
-/// C1: an `ArrayBuffer` argument is read, never written. On every path that takes one (the key
+/// An `ArrayBuffer` argument is read, never written. On every path that takes one (the key
 /// constructors, the `AccountPublicKeys` object-form fields, `affirmationKey` on both
 /// leg types and `new AssetState`), the caller's buffer holds the same bytes afterwards.
 #[wasm_bindgen_test]
@@ -513,9 +505,9 @@ fn string_arguments_reject_non_strings() {
     };
     for v in not_strings() {
         let message = |r: Result<(), JsValue>| {
-            let err = r.expect_err("must be rejected");
-            assert_eq!(code(err.clone()), "InvalidInput");
-            String::from(err.unchecked_into::<js_sys::Error>().message())
+            let (code, message) = dart_error(r.expect_err("must be rejected"));
+            assert_eq!(code, "InvalidInput");
+            message
         };
         assert_eq!(
             message(AssetTreeRoot::from_hex_js(v.clone()).map(|_| ())),
@@ -645,12 +637,11 @@ fn account_leaf_path_builder_builds_the_tree_path() {
 
 /// An `AccountAssetRegistration` gives its proof two ways, both the same proof:
 /// `batchedProof().toBytes()` is a SCALE vector holding `proof().toBytes()` (compact length 1,
-/// then the proof). The byte getters `getProofBytes()`/`getBatchedProofBytes()` are gone: the
-/// proof objects' own `toBytes()` gives the same bytes.
+/// then the proof).
 #[wasm_bindgen_test]
 fn account_asset_registration_gives_one_proof() {
     let registration: AccountAssetRegistration = issuer_keys()
-        .account_asset_registration(JsValue::from(1), did(), JsValue::UNDEFINED)
+        .account_asset_registration(JsValue::from(1), did(), None)
         .unwrap();
     let proof = registration.proof().to_bytes();
     let batched = registration.batched_proof().to_bytes();

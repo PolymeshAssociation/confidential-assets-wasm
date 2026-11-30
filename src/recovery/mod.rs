@@ -34,9 +34,6 @@ use crate::{AccountAssetState, IdentityId, WasmError, WasmResult};
 /// fails to compile here.
 pub type NullifierSkGenCounter = u16;
 
-/// The registration counters a caller may give: every [`NullifierSkGenCounter`].
-pub const COUNTER_RANGE: RangeInclusive<u32> = 0..=NullifierSkGenCounter::MAX as u32;
-
 /// The account asset state that registering `keys` for `asset_id` as identity `did` with
 /// nullifier counter `counter` creates: what `accountAssetRegistration` returns, without the
 /// proof.
@@ -496,10 +493,7 @@ mod tests {
     /// `(commitment(), nullifier())` of `state`, as the JS getters return them.
     fn hexes(state: NativeAccountAssetState) -> (String, String) {
         let state = AccountAssetState::new(state);
-        (
-            state.commitment_hex().unwrap(),
-            state.nullifier_hex().unwrap(),
-        )
+        (state.commitment().unwrap(), state.nullifier().unwrap())
     }
 
     #[test]
@@ -544,7 +538,7 @@ mod tests {
         assert_eq!(state.leaf_index(), None);
         assert!(!state.has_pending_state());
         // The pending-transaction counter, not the registration counter (65535 here).
-        assert_eq!(state.counter_value(), Ok(0));
+        assert_eq!(state.counter(), Ok(0));
     }
 
     /// A real registration with counter `c` creates exactly the derived state for `c`.
@@ -573,26 +567,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn counters_are_u16_integers() {
-        use crate::core::parse::uint_from_f64;
-        let counter = |n: f64| uint_from_f64(n, "counter", COUNTER_RANGE);
-        assert_eq!(counter(0.0), Ok(0));
-        assert_eq!(counter(-0.0), Ok(0));
-        assert_eq!(counter(65535.0), Ok(65535));
-        for bad in [-1.0, 0.5, 65535.5, 65536.0, f64::NAN, f64::INFINITY] {
-            let e = counter(bad).unwrap_err();
-            assert_eq!(e.code, ErrorCode::InvalidInput, "{}", bad);
-            assert_eq!(
-                e.message,
-                format!(
-                    "Invalid counter: expected an integer from 0 to 65535, not {}",
-                    bad
-                )
-            );
-        }
-    }
-
     // Nullifier lookahead and prefix.
 
     const RECOVERY_VECTORS: &str = include_str!("../../tests/vectors/recovery-v1.json");
@@ -605,9 +579,7 @@ mod tests {
     fn first_upcoming_is_current_nullifier() {
         let keys = fixed_keys("recovery");
         let state = derive_initial_state(&keys, 1, &IdentityId([7; 32]), 0).unwrap();
-        let current = AccountAssetState::new(state.clone())
-            .nullifier_hex()
-            .unwrap();
+        let current = AccountAssetState::new(state.clone()).nullifier().unwrap();
         for count in [1, 2, MAX_UPCOMING_NULLIFIERS] {
             let upcoming = upcoming_nullifiers(&state.current_state, count).unwrap();
             assert_eq!(upcoming.len(), count);
@@ -1051,11 +1023,11 @@ mod transition_tests {
         }
         assert_eq!(recovered.inner.current_state, live.current_state);
         assert_eq!(
-            recovered.commitment_hex().unwrap(),
+            recovered.commitment().unwrap(),
             hex_encode(&live.current_state.commitment().unwrap().encode())
         );
         assert_eq!(recovered.inner.current_state.balance, 700);
-        assert_eq!(recovered.counter_value(), Ok(2));
+        assert_eq!(recovered.counter(), Ok(2));
         assert_eq!(
             recovered.inner.current_state.nullifier().unwrap(),
             upcoming[script.len()]
@@ -1094,7 +1066,7 @@ mod transition_tests {
         assert!(state.has_pending_state());
         let landed_hex = hex_encode(&landed.encode());
         assert_eq!(
-            state.pending_commitment_hex().unwrap(),
+            state.pending_commitment().unwrap(),
             Some(landed_hex.clone())
         );
         state
@@ -1102,9 +1074,9 @@ mod transition_tests {
             .unwrap();
         assert!(!state.has_pending_state());
         assert_eq!(state.inner.current_state.balance, 600);
-        assert_eq!(state.counter_value(), Ok(1));
+        assert_eq!(state.counter(), Ok(1));
         assert_eq!(state.leaf_index(), Some(leaf));
-        assert_eq!(state.commitment_hex().unwrap(), landed_hex);
+        assert_eq!(state.commitment().unwrap(), landed_hex);
         // The same state committing the pending state gives.
         let mut committed = issuer.state.clone();
         assert!(committed.commit_pending_state().unwrap());
@@ -1131,7 +1103,7 @@ mod transition_tests {
             .unwrap();
         assert!(!state.has_pending_state());
         assert_eq!(state.inner.current_state.balance, 50);
-        assert_eq!(state.counter_value(), Ok(0));
+        assert_eq!(state.counter(), Ok(0));
         assert_eq!(state.leaf_index(), Some(99));
     }
 

@@ -116,8 +116,9 @@ async function instantSettle(client, ctx, from, to, amount) {
     console.log(`   executeInstantSettlement took ${Date.now() - t} ms, leaves ${res.leafIndices()}`);
     assert(res.settlementRef() === sref, 'result settlement ref matches');
     assert(res.leafIndices().length === 2, 'two account leaves inserted');
-    from.state.commitPendingState(res.senderLeafIndex(0));
-    to.state.commitPendingState(res.receiverLeafIndex(0));
+    // The chain inserts each affirmation's updated commitment at the result's leaf index.
+    from.state.commitPendingState(res.senderLeafIndex(0), sender.updatedCommitment());
+    to.state.commitPendingState(res.receiverLeafIndex(0), receiver.updatedCommitment());
     expectThrow(() => res.senderLeafIndex(1), /only 2 account leaves/, 'missing leg leaf index errors');
     return leg;
 }
@@ -152,7 +153,7 @@ async function main() {
     const mintTree = await client.getAccountCurveTree();
     const mintPath = await mintTree.getLeafPathAndRoot(leafOf(issuerState));
     const minted = await issuer.mintAsset(issuerState.assetMintingProof(issuerKeys, mintPath, issuerDid, 1000n));
-    issuerState.commitPendingState(minted.leafIndex());
+    issuerState.commitPendingState(minted.leafIndex(), minted.commitment());
     const investorState = await registerAsset(investor, investorDid, investorKeys, assetId);
 
     const ctx = { assetId, mediatorKeys };

@@ -7,7 +7,7 @@
 // - `version()` is the crate version in Cargo.toml, read when this runs (not a literal), and so is
 //   the version in the package's package.json;
 // - `generateMnemonic()` gives 24 words, and `MasterSeed.fromMnemonic` takes them;
-// - a `accountAssetRegistration` proof round-trips through `toHex`/`fromHex`;
+// - an `accountAssetRegistration` proof round-trips through `toHex`/`fromHex`;
 // - a bad mnemonic throws an `Error` with `name` `"DartWasmError"` and `code` `"InvalidInput"`
 //   (src/error.rs).
 //

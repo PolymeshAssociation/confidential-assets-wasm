@@ -12,9 +12,9 @@ The maintainer edits that section, commits it signed as `chore(release): v<versi
 through a reviewed pull request into `release/v1`. When the checks are green, they fast-forward
 `release/v1` to it by pushing, so that every commit keeps its signature; for a stable release,
 they then fast-forward `main` to `release/v1` too. They check the commits since the last release
-on their own machine (`scripts/check-release-range.sh`), then push a signed, annotated
-`v<version>` tag on `release/v1` (a beta) or `main` (a stable release). The tag push
-runs `.github/workflows/release.yml`:
+on their own machine ([the range check](#the-range-check)), then push a signed, annotated
+`v<version>` tag on `release/v1` (a beta) or `main` (a stable release). The tag push runs
+`.github/workflows/release.yml`:
 
 1. `verify` checks the tag's name, that it is annotated, signed by a release maintainer's key and
    on the workflow's commit, the branch, the version in the version files, and a successful
@@ -25,6 +25,10 @@ runs `.github/workflows/release.yml`:
    publishes that same tarball with provenance, through npm trusted publishing. No npm token is
    used or stored.
 4. `github-release` creates the GitHub release from the same notes and tarball.
+
+npm can configure a trusted publisher only for a package that exists, so the package is created
+by hand as `0.0.0`: a placeholder with no code, whose README points to the betas. The first beta,
+`1.0.0-beta.1`, is the first version with code, and the first published through the workflow.
 
 ## Security controls
 
@@ -41,10 +45,53 @@ outside the repository are.
 | Provenance (`npm publish --provenance`, on a public repository) | npm and Sigstore | Lets users check that a tarball came from this repository, workflow and commit |
 | `verify` job: the tag's signature and commit, the version, the branch, a green CI run, the changelog section | workflow (defence in depth) | Mistakes: a wrong branch or version, an unsigned tag, an untested commit, missing notes. It doesn't stop an attacker who can edit the workflow. |
 | `Authenticate commits` (`validate`) and `Commit messages` (`commitlint`), required on `main` and `release/v1` | GitHub | Mistakes, and unsigned commits from honest contributors. They run on `pull_request`, so they run the pull request's own scripts, and a pull request can change its own check: they aren't the boundary. |
-| Local range check, `scripts/check-release-range.sh`, run by the tagging maintainer and again by the approving maintainer, from the last release's tree, with their own copy of the commit-signer list. Each commit since the last release must be signed by an allowed key, and must be one of the commits of a pull request merged into `release/v1` that a writer other than the pull request's and the commit's authors approved, on that commit or a descendant of it, in their latest review. | the maintainers | Unsigned or unknown-signed commits, and commits that no other writer approved, reaching a release, including through a pull request that changed CI's own checks. It doesn't prove that anyone read each commit: one approval of a pull request's head covers all its commits. Its GitHub look-ups haven't yet been run against GitHub itself. |
+| [The range check](#the-range-check), run by the tagging maintainer and again by the approving maintainer, from the last release's tree, with their own copy of the commit-signer list | the maintainers | Unsigned or unknown-signed commits, and commits that no other writer approved, reaching a release, including through a pull request that changed CI's own checks |
 
 The boundary for the code is therefore review plus the local range check; the boundary for the
 release is the tag ruleset, the `release` environment and the npm trusted publisher.
+
+## The range check
+
+`scripts/check-release-range.mjs` checks the code a release adds. The maintainer who tags a
+release runs it, and the maintainer who approves the deployment runs it again, each on their own
+machine, with their own copy of the commit-signer list (`ALLOWED_COMMIT_SIGNERS`) and their own gh
+login. [RELEASING.md](../RELEASING.md), 3.1 step 1, gives the commands.
+
+Every commit in `<prev>..<sha>`, merge commits included, must:
+
+- have a good SSH signature by a key in the commit-signer list (git's `%G?` is `G`); and
+- be covered by an approval. An approval covers a commit when all of these hold:
+  - it is in a pull request merged into `release/v1`, and the commit is one of that pull
+    request's commits. A pull request that only mentions the SHA doesn't count;
+  - it was given on that commit or a descendant of it (the review's commit), so an approval of an
+    older head doesn't cover commits pushed after it;
+  - it is the approver's latest review that isn't a comment, so an approval that was withdrawn
+    (changes requested later) or dismissed doesn't count;
+  - the approver has write access to the repository (GitHub reports `admin` or `write`; the
+    maintain role reads as `write`), and is neither the pull request's author nor a GitHub author
+    of the commit. Logins are compared without case, and reviews by deleted accounts are skipped.
+
+It fails closed. A pull request with 100 or more commits or reviews, more than gh returns, isn't
+read in part: it covers nothing. An approval whose commit isn't in the clone covers nothing (the
+check prints the `git fetch` command), and a failed or malformed GitHub look-up stops the check.
+
+`<prev>` is the last published release tag. The first beta has no earlier release, so its range
+starts after `6ca5358`, the tip of `main` before v1: the last code merged through a reviewed pull
+request. Every commit that ships in v1 is then checked.
+
+`main` doesn't count as a release branch: the `release/v1` → `main` pull request contains every
+commit, and its approval would cover them all. A hotfix merged into `main` first is covered by the
+reviewed pull request that brings it into `release/v1`.
+
+CI's commit checks run a pull request's own scripts, so a pull request can change them. The range
+check is run instead from the last release's tree, so a pull request since then can't change it: a
+change to the check takes effect one release later, after it has itself been checked. The first
+beta's `<prev>` has no copy, so the first beta runs the copy at the commit being released, after
+the maintainer has read it in full.
+
+What it doesn't prove: that anyone read each commit. An approval shows only that a writer other
+than the authors approved a head containing the commit, and one approval of a large pull request
+covers all its commits.
 
 ## Trusted parties
 

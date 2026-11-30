@@ -133,7 +133,7 @@ for (const row of await indexer.openLegs(assetId)) {
 
 ## Resyncing a pending state
 
-The same replay fixes a state whose transaction landed but was never committed, for example after a client-side failure that left the outcome unknown (a `Chain` error from a `PolymeshSigner` transaction; a `TransactionRefused` one means the chain refused it and changed nothing, so discard the pending state instead). The proof says what update it makes: `proof.nullifier()` is the nullifier it spends and `proof.updatedCommitment()` the leaf it inserts. Look the nullifier up; if the update is there with that commitment, replay it with `applyObservedTransition` (which drops the pending state), and if the chain never recorded it, call `discardPendingState()`.
+The same replay fixes a state whose transaction landed but was never committed, for example after a client-side failure that left the outcome unknown ([Pending state](../README.md#pending-state-commit-or-discard) says which outcomes those are). The proof says what update it makes: `proof.nullifier()` is the nullifier it spends and `proof.updatedCommitment()` the leaf it inserts. Look the nullifier up; if the update is there with that commitment, replay it with `applyObservedTransition` (which drops the pending state), and if the chain never recorded it, call `discardPendingState()`.
 
 ```javascript
 const update = await indexer.updateByNullifier(proof.nullifier());

@@ -32,49 +32,29 @@ pub(crate) struct Included {
 }
 
 impl Included {
-    /// `e` with its message prefixed by `Failed to process {what} transaction: `, for an error in
-    /// reading the transaction's events. The code is kept.
-    pub(crate) fn fail(&self, e: WasmError) -> WasmError {
-        e.with_context(&process_context(self.what))
+    /// The value `f` picks out of the last of the transaction's events it matches. A transaction
+    /// that emits the event more than once is read the same way for every event: the last one
+    /// counts.
+    ///
+    /// Without such an event it is `Chain` `Failed to process {what} transaction: No {event}
+    /// event in the transaction's events, which a Polymesh v8.2.1 node emits (the transaction was
+    /// included in block {hash})`. The transaction is in a block, and only `Chain` and
+    /// `TransactionRefused` tell a caller that something was submitted.
+    pub(crate) fn last_event<T>(
+        &self,
+        event: &str,
+        f: impl Fn(&RuntimeEvent) -> Option<T>,
+    ) -> WasmResult<T> {
+        self.events.iter().rev().find_map(f).ok_or_else(|| {
+            WasmError::chain(format!(
+                "{}: No {} event in the transaction's events, which a Polymesh v8.2.1 node emits \
+                 (the transaction was included in block {})",
+                process_context(self.what),
+                event,
+                hex_encode(&self.block_hash.0)
+            ))
+        })
     }
-
-    /// The `Chain` error for a successful transaction without its expected `event`. The
-    /// transaction is in [`Self::block_hash`] all the same, which the message names.
-    pub(crate) fn missing_event(&self, event: &str) -> WasmError {
-        self.fail(WasmError::chain(format!(
-            "No {} event in the transaction's events (the transaction was included in block \
-             {}; is the node Polymesh v8.2.1?)",
-            event,
-            hex_encode(&self.block_hash.0)
-        )))
-    }
-
-    /// The `Chain` error for a successful transaction whose expected `event` holds a value that
-    /// doesn't convert to its DART type (`cause`). Not `DecodeFailed`: the transaction is in
-    /// [`Self::block_hash`], which the message names, and only `Chain` and `TransactionRefused`
-    /// tell a caller that something was submitted.
-    pub(crate) fn bad_event(&self, event: &str, cause: &str) -> WasmError {
-        self.fail(WasmError::chain(format!(
-            "The {} event doesn't convert: {} (the transaction was included in block {})",
-            event,
-            cause,
-            hex_encode(&self.block_hash.0)
-        )))
-    }
-
-    /// The last event `f` picks out. A transaction that emits the event more than once is
-    /// read the same way for every event: the last one counts.
-    pub(crate) fn last_event<T>(&self, f: impl Fn(&RuntimeEvent) -> Option<T>) -> Option<T> {
-        last_event(&self.events, f)
-    }
-}
-
-/// The last of `events` that `f` picks out.
-pub(crate) fn last_event<T>(
-    events: &[RuntimeEvent],
-    f: impl Fn(&RuntimeEvent) -> Option<T>,
-) -> Option<T> {
-    events.iter().rev().find_map(f)
 }
 
 fn process_context(what: &str) -> String {
@@ -140,6 +120,9 @@ impl PolymeshSigner {
     /// to process {what} transaction: ...` (`Chain`, or `TransactionRefused`). See the module
     /// docs for what each code means.
     ///
+    /// The signer's `finalize` setting is read when the call is made, so setting it while the call
+    /// is pending changes only later calls.
+    ///
     /// The signer is held from signing until the transaction is in a block, so concurrent calls
     /// on one `PolymeshSigner` run one after another and take sequential nonces. If the
     /// submission fails or the transaction doesn't reach a block, the signer forgets its nonce,
@@ -149,6 +132,7 @@ impl PolymeshSigner {
         what: &'static str,
         call: polymesh_api_client::Result<WrappedCall>,
     ) -> WasmResult<Included> {
+        let finalize = self.finalize.get();
         let call = call
             .map_err(|e| WasmError::internal(format!("Failed to create {} call: {}", what, e)))?;
 
@@ -184,7 +168,7 @@ impl PolymeshSigner {
             }
         };
 
-        let block_hash = if self.finalize.get() {
+        let block_hash = if finalize {
             match res.wait_finalized().await {
                 Ok(Some(block)) => block,
                 Err(e) => return Err(unknown(what, e)),

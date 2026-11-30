@@ -20,9 +20,17 @@
 //! The proof accessors' test also builds a minting proof from `issuer_state.hex` and
 //! `account_path.hex`, written by `dump_fixtures`.
 
+mod common;
+
+use common::dart_error;
 use polymesh_dart_wasm::*;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::*;
+
+/// The account state commitment `hex` (as `updatedCommitment()` gives it) decoded.
+fn commitment(hex: &str) -> polymesh_dart::AccountStateCommitment {
+    codec::Decode::decode(&mut &hex::decode(&hex[2..]).unwrap()[..]).unwrap()
+}
 
 /// The asset and the amount of the fixture legs.
 const ASSET_ID: u32 = 0;
@@ -33,18 +41,6 @@ macro_rules! fixture {
     ($name:literal) => {
         include_str!(concat!("fixtures/", $name)).trim()
     };
-}
-
-/// The `code` and `message` of a thrown `DartWasmError`.
-fn code_and_message(err: impl Into<JsValue>) -> (String, String) {
-    let err = err.into();
-    let err: js_sys::Error = err.dyn_into().expect("errors are Error objects");
-    assert_eq!(String::from(err.name()), "DartWasmError");
-    let code = js_sys::Reflect::get(&err, &JsValue::from_str("code"))
-        .unwrap()
-        .as_string()
-        .expect("code is a string");
-    (code, String::from(err.message()))
 }
 
 fn bigint(n: u64) -> JsValue {
@@ -156,7 +152,7 @@ macro_rules! assert_codec {
         assert_eq!(hex, format!("0x{}", hex::encode(&bytes)));
         assert_eq!($ty::from_hex(&hex).unwrap().to_hex(), hex);
         let err = $ty::from_hex(&format!("{hex}00")).err().unwrap();
-        assert_eq!(code_and_message(err).0, "TrailingBytes");
+        assert_eq!(dart_error(err).0, "TrailingBytes");
     }};
 }
 
@@ -179,7 +175,12 @@ fn receiver_revert_binding_smoke() {
     assert_codec!(ReceiverRevertAffirmationProof, &proof);
 
     // After the revert, the counter is back to 0 and the balance is unchanged.
-    state.commit_pending_state(leaf_index + 1).unwrap();
+    state
+        .commit_pending_state_js(
+            JsValue::from(leaf_index + 1),
+            JsValue::from_str(&proof.updated_commitment()),
+        )
+        .unwrap();
     assert_eq!(state.counter().unwrap(), 0);
     assert_eq!(state.balance(), bigint(0));
 
@@ -194,7 +195,7 @@ fn receiver_revert_binding_smoke() {
         )
         .err()
         .unwrap();
-    let (code, message) = code_and_message(err);
+    let (code, message) = dart_error(err);
     assert_eq!(code, "ProofFailed");
     assert!(
         message.starts_with("Failed to generate receiver revert proof:"),
@@ -272,7 +273,7 @@ fn assert_checks_like(side: &Side, build: Build, twin: Build) {
             )
             .err()
             .unwrap();
-            code_and_message(err)
+            dart_error(err)
         };
         let built = run(build, &mut state);
         assert_eq!(built.0, expected, "{built:?}");
@@ -317,56 +318,17 @@ fn receiver_claim_checks_like_receiver_affirm() {
     );
 }
 
-/// `instantSenderAffirmationProof` rejects bad arguments as `senderAffirmationProof` does, with its
-/// wording of the mismatch messages.
+/// `instantSenderAffirmationProof` rejects bad arguments as `senderCounterUpdateProof` does, with
+/// the same mismatch messages.
 #[wasm_bindgen_test]
-fn instant_sender_checks_like_sender_affirm() {
+fn instant_sender_checks_like_sender_counter_update() {
     assert_checks_like(
         &SENDER,
         |s, k, p, r, l, c| {
             s.instant_sender_affirmation_proof(k, p, r, l, c, None)
                 .map(drop)
         },
-        |s, k, p, r, l, c| s.sender_affirmation_proof(k, p, r, l, c).map(drop),
-    );
-    // `instantSenderAffirmationProof` gives `senderAffirmationProof`'s frozen mismatch wording (the twin
-    // check above pins that the two match).
-    let mut state = sender_state();
-    let err = state
-        .instant_sender_affirmation_proof(
-            &keys(0),
-            &sender_path(),
-            sender_leg_ref(),
-            &sender_leg(),
-            check(ASSET_ID + 1, None),
-            None,
-        )
-        .err()
-        .unwrap();
-    assert_eq!(
-        code_and_message(err),
-        (
-            "AssetMismatch".to_string(),
-            "Settlement leg asset ID does not match".to_string()
-        )
-    );
-    let err = state
-        .instant_sender_affirmation_proof(
-            &keys(0),
-            &sender_path(),
-            sender_leg_ref(),
-            &sender_leg(),
-            check(ASSET_ID, Some(AMOUNT + 1)),
-            None,
-        )
-        .err()
-        .unwrap();
-    assert_eq!(
-        code_and_message(err),
-        (
-            "AmountMismatch".to_string(),
-            "Settlement leg amount does not match provided amount".to_string()
-        )
+        |s, k, p, r, l, c| s.sender_counter_update_proof(k, p, r, l, c).map(drop),
     );
 }
 
@@ -392,7 +354,9 @@ fn instant_sender_binding_smoke() {
     assert!(state.has_pending_state());
     assert_codec!(InstantSenderAffirmationProof, &proof);
 
-    state.commit_pending_state(leaf_index + 1).unwrap();
+    state
+        .commit_pending_state(leaf_index + 1, &commitment(&proof.updated_commitment()))
+        .unwrap();
     assert_eq!(state.balance(), bigint(1000 - AMOUNT));
     assert_eq!(state.counter().unwrap(), 0);
 
@@ -409,7 +373,7 @@ fn instant_sender_binding_smoke() {
         )
         .err()
         .unwrap();
-    let (code, message) = code_and_message(err);
+    let (code, message) = dart_error(err);
     assert_eq!(code, "ProofFailed");
     assert!(
         message.starts_with("Failed to generate instant sender affirmation proof:"),
@@ -442,7 +406,9 @@ fn instant_receiver_binding_smoke() {
     assert!(state.has_pending_state());
     assert_codec!(InstantReceiverAffirmationProof, &proof);
 
-    state.commit_pending_state(leaf_index + 1).unwrap();
+    state
+        .commit_pending_state(leaf_index + 1, &commitment(&proof.updated_commitment()))
+        .unwrap();
     assert_eq!(state.balance(), bigint(AMOUNT));
     assert_eq!(state.counter().unwrap(), 1);
 }
@@ -467,6 +433,23 @@ struct Accessors {
     update_kind: JsValue,
 }
 
+/// A `legRef()` result: a leg proof's, which may fail, or the minting proof's `undefined`.
+trait LegRefResult {
+    fn value(self) -> JsValue;
+}
+
+impl LegRefResult for JsValue {
+    fn value(self) -> JsValue {
+        self
+    }
+}
+
+impl LegRefResult for Result<JsValue, WasmError> {
+    fn value(self) -> JsValue {
+        self.unwrap()
+    }
+}
+
 /// Calls every accessor of `$proof`.
 macro_rules! accessors {
     ($proof:expr) => {{
@@ -475,7 +458,7 @@ macro_rules! accessors {
             nullifier: proof.nullifier(),
             updated_commitment: proof.updated_commitment(),
             root_block: proof.root_block(),
-            leg_ref: proof.leg_ref().unwrap(),
+            leg_ref: proof.leg_ref().value(),
             update_kind: proof.update_kind().unwrap(),
         }
     }};
@@ -827,7 +810,9 @@ fn sender_counter_update_binding_smoke() {
     assert!(state.has_pending_state());
     assert_codec!(SenderCounterUpdateProof, &proof);
 
-    state.commit_pending_state(leaf_index + 1).unwrap();
+    state
+        .commit_pending_state(leaf_index + 1, &commitment(&proof.updated_commitment()))
+        .unwrap();
     assert_eq!(state.balance(), bigint(1000 - AMOUNT));
     assert_eq!(state.counter().unwrap(), 0);
 }
@@ -851,7 +836,9 @@ fn sender_revert_binding_smoke() {
     assert!(state.has_pending_state());
     assert_codec!(SenderRevertAffirmationProof, &proof);
 
-    state.commit_pending_state(leaf_index + 1).unwrap();
+    state
+        .commit_pending_state(leaf_index + 1, &commitment(&proof.updated_commitment()))
+        .unwrap();
     assert_eq!(state.balance(), bigint(1000));
     assert_eq!(state.counter().unwrap(), 0);
 }
@@ -982,7 +969,7 @@ fn leg_args_are_parsed_strictly() {
         receiver_state()
             .receiver_affirmation_proof(&keys(1), &receiver_path(), leg_ref, &leg(), check)
             .map(drop)
-            .map_err(code_and_message)
+            .map_err(dart_error)
     };
     let good_check = || check(ASSET_ID, None);
     let invalid = |message: &str| Err(("InvalidInput".to_string(), message.to_string()));
@@ -1104,7 +1091,7 @@ fn mediator_checks_arguments_before_decrypting() {
         keys(account)
             .mediator_affirmation_proof(leg_ref, &affirmed_leg(), accept, check, None)
             .map(drop)
-            .map_err(code_and_message)
+            .map_err(dart_error)
             .unwrap_err()
     };
     let bad_check = || check_js(ASSET_ID, JsValue::from_str("abc"));

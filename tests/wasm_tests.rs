@@ -4,7 +4,7 @@ use wasm_bindgen_test::*;
 
 #[wasm_bindgen_test]
 fn test_public_keys_components() {
-    let mnemonic = generate_mnemonic(JsValue::UNDEFINED).unwrap();
+    let mnemonic = generate_mnemonic(None).unwrap();
     let keys = MasterSeed::from_mnemonic(mnemonic, None)
         .unwrap()
         .derive_account_keys(JsValue::from(0.0))

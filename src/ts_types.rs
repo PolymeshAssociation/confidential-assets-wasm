@@ -6,8 +6,9 @@
 //! `AccountPublicKeysLike` and `AssetKeysLike` are only declared here: the key parameters are
 //! `JsValue`s given those types with `unchecked_param_type`, and parsed with
 //! `crate::convert::parse_account_public_key` and its siblings (`AssetKeysLike` with
-//! `crate::convert::parse_asset_keys`). The three key classes are branded here with a type-only property, so the
-//! `.d.ts` doesn't accept one key class where another is expected; the runtime is unchanged.
+//! `crate::convert::parse_asset_keys`). The three key classes are branded here with a type-only
+//! property, so the `.d.ts` doesn't accept one key class where another is expected; the runtime is
+//! unchanged.
 
 use wasm_bindgen::prelude::*;
 
@@ -40,7 +41,7 @@ export interface EncryptionPublicKey { readonly [keyClass]: 'EncryptionPublicKey
 export interface AccountPublicKeys { readonly [keyClass]: 'AccountPublicKeys'; }
 /** Keeps `keyClass` private: a `.d.ts` module with an `export {}` exports only what is marked `export`. */
 export {};
-/** Every error raised by the library's own code: an `Error` with `name` `"DartWasmError"` and a `code`. Errors raised by the wasm-bindgen glue are plain `Error`s or `TypeError`s without a `code`: argument-type and object-lifetime errors (an object of the wrong class, an object used after `free()` or `clear()`, or reentrant use of an object), and the generated `toString()` of `LegBuilder` and `SettlementLeg`, which cannot serialize their `bigint` amount. Treat them as programming errors. */
+/** Every error raised by the library's own code: an `Error` with `name` `"DartWasmError"` and a `code`. Errors raised by the wasm-bindgen glue are plain `Error`s or `TypeError`s without a `code`: argument-type and object-lifetime errors (an object of the wrong class, an object used after `free()` or `clear()`, or reentrant use of an object). Treat them as programming errors. */
 export interface DartWasmError extends Error {
     name: 'DartWasmError';
     code: DartErrorCode;

@@ -39,14 +39,14 @@ confidential-assets-wasm/
 │   ├── recovery/          # Account state recovery (derive, upcoming nullifiers, replay)
 │   ├── client.rs          # Optional PolymeshClient (polymesh-client feature)
 │   ├── client/            # PolymeshSigner and the client's curve trees
-│   ├── polymesh_api.rs    # The chain API, generated from metadata/polymesh-v8.2.1.v14.scale
+│   ├── polymesh_api.rs    # The chain API, generated from metadata/polymesh-v8.2.1.scale
 │   └── test_support/      # Native test ledger and fixture generation
 ├── api/                   # The API snapshot, api/dart-wasm.d.ts (see The API snapshot)
 ├── examples/              # Browser and Node.js examples, checked by `npm run examples:check`
 ├── tests/                 # wasm-bindgen tests, fixtures and shared test vectors
 ├── docs/                  # Browser applications, key file format, state recovery walkthrough
 ├── schemas/               # JSON Schema of the encrypted key file
-├── scripts/               # Packaging, binding coverage, type, example and release checks, metadata tool
+├── scripts/               # Packaging, binding coverage, type, example and release checks
 ├── metadata/              # Checked-in Polymesh v8.2.1 runtime metadata
 ├── Cargo.toml             # Rust dependencies and features
 ├── package.json           # npm scripts
@@ -235,7 +235,7 @@ without it, so build first as the last column says.
 | `npm run test:native` | The native tests (`cargo test --lib`) | |
 | `npm run test:native:client` | The native tests with the `polymesh-client` feature | |
 | `npm run test:wasm` | The wasm-bindgen tests in Node.js (`wasm-pack test --node --release`) | |
-| `npm run test:wasm:client` | The client's wasm tests (`tests/wasm_client.rs`) | |
+| `npm run test:wasm:client` | The in-crate wasm tests and the client's (`tests/wasm_client.rs`), with the client built in | |
 | `npm run test:browser` | The wasm tests in headless Firefox (see [Browser tests](#browser-tests)) | |
 | `npm run lint` | rustfmt, and clippy with `-D warnings`, with and without `polymesh-client` | |
 | `npm run coverage` | Native test coverage (`cargo llvm-cov`), then `coverage:core` | No build: install `cargo-llvm-cov` and the `llvm-tools-preview` component |
@@ -252,9 +252,9 @@ without it, so build first as the last column says.
 | `npm run test:release` | The release scripts: changelog, version bump, tag and release range checks | |
 | `node scripts/check-changelog.mjs` | `cliff.toml` neither drops, leaks, misfiles nor duplicates a commit since the last `v*` tag, and `CHANGELOG.md` starts with its header | A clone with the tags; `npm ci` installs git-cliff |
 
-CI also runs clippy for `wasm32-unknown-unknown` (with each feature set), the metadata tool's check
-of `metadata/` and its tests, and the key file interop check against polkadot.js and the JSON
-Schema (`scripts/key-file-interop/`); `.github/workflows/ci.yml` has the commands.
+CI also runs clippy for `wasm32-unknown-unknown` (with each feature set), and the key file interop
+check against polkadot.js and the JSON Schema (`scripts/key-file-interop/`);
+`.github/workflows/ci.yml` has the commands.
 
 ### Test fixtures
 
@@ -342,7 +342,7 @@ When `Cargo.toml` moves to a new `polymesh-dart` tag:
 
 - Re-check `src/core/decrypt.rs` against DART's own mediator and auditor decryption: it reimplements part of it (the mediator lookup with `affirmationKey`, the `maxAssetId` / `maxAmount` bounds), so a change in DART's leg encryption isn't caught by the compiler.
 - Regenerate the fixtures ([Test fixtures](#test-fixtures)) and the test vectors in `tests/vectors/` only for a deliberate format change, and record it in MIGRATION.md.
-- Check the chain's runtime: the client's API is generated from `metadata/polymesh-v8.2.1.v14.scale` (see [`metadata/README.md`](metadata/README.md)).
+- Check the chain's runtime: the client's API is generated from `metadata/polymesh-v8.2.1.scale` (see [`metadata/README.md`](metadata/README.md)).
 
 ## Additional Resources
 

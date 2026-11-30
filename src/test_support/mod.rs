@@ -10,9 +10,9 @@
 //! only checks the proof, and the test decides what goes into the account tree.
 //!
 //! One leaf insertion (or asset creation) is one block. As in DART's `DartChainState::end_block`,
-//! the ledger moves both trees to the new block *before* changing them, then stores both roots under
-//! it. So a path taken afterwards is against a root the verifier can find, and the roots of earlier
-//! blocks are never overwritten: proofs built against them keep verifying.
+//! the ledger moves both trees to the new block *before* changing them, then stores both roots
+//! under it. So a path taken afterwards is against a root the verifier can find, and the roots of
+//! earlier blocks are never overwritten: proofs built against them keep verifying.
 
 use std::collections::BTreeMap;
 

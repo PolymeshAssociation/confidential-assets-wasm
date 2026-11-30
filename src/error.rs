@@ -8,8 +8,7 @@
 //! Errors raised by the wasm-bindgen glue are plain `Error`s or `TypeError`s without a `code`, and
 //! are programming errors: argument-type and object-lifetime errors (a `number` for a `bigint`
 //! parameter, an object of the wrong class, an object used after `free()` or `clear()`, or
-//! reentrant use of an object), and the generated `toString()` of `LegBuilder` and
-//! `SettlementLeg`, which cannot serialize their `bigint` amount.
+//! reentrant use of an object).
 //!
 //! [`WasmError`] is the crate's only error type, in Rust as in JavaScript: the curve-tree backends
 //! and the `polymesh-client` module use it too.
@@ -152,16 +151,12 @@ impl From<WasmError> for JsValue {
     }
 }
 
-/// A DART error is a failed proof generation or verification; the text is kept.
+/// Any DART error is `ProofFailed`, with its text: a proof that failed to generate or verify,
+/// and also a failed curve tree read, since DART's curve tree backend traits require
+/// `Error: From<polymesh_dart::Error>`.
 impl From<polymesh_dart::Error> for WasmError {
     fn from(e: polymesh_dart::Error) -> Self {
         Self::proof_failed(e.to_string())
-    }
-}
-
-impl From<codec::Error> for WasmError {
-    fn from(e: codec::Error) -> Self {
-        Self::decode_failed(e.to_string())
     }
 }
 
@@ -227,9 +222,6 @@ mod tests {
 
     #[test]
     fn conversions_pick_codes_and_keep_text() {
-        let e = WasmError::from(codec::Error::from("bad"));
-        assert_eq!(e.code, ErrorCode::DecodeFailed);
-        assert_eq!(e.message, "bad");
         let e = WasmError::from(polymesh_dart::Error::LeafNotFound);
         assert_eq!(e.code, ErrorCode::ProofFailed);
         assert_eq!(e.message, polymesh_dart::Error::LeafNotFound.to_string());

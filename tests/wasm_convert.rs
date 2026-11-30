@@ -1,6 +1,9 @@
 //! The JavaScript-boundary conversions in `polymesh_dart_wasm::convert`, and the bindings that use
 //! them.
 
+mod common;
+
+use common::{code, dart_error};
 use polymesh_dart_wasm::convert::*;
 use polymesh_dart_wasm::*;
 use wasm_bindgen::{JsCast, JsValue};
@@ -28,21 +31,6 @@ fn assert_invalid<T: core::fmt::Debug>(r: WasmResult<T>, what: &str) {
         Ok(v) => panic!("{} must be rejected, got {:?}", what, v),
         Err(e) => assert_eq!(e.code, ErrorCode::InvalidInput, "{}: {}", what, e),
     }
-}
-
-/// The `message` of a thrown error.
-fn thrown_message(err: JsValue) -> String {
-    let err: js_sys::Error = err.dyn_into().expect("errors are Error objects");
-    String::from(err.message())
-}
-
-/// The `code` of a thrown `DartWasmError`.
-fn thrown_code(err: JsValue) -> String {
-    let err: js_sys::Error = err.dyn_into().expect("errors are Error objects");
-    js_sys::Reflect::get(&err, &JsValue::from_str("code"))
-        .unwrap()
-        .as_string()
-        .expect("code is a string")
 }
 
 #[wasm_bindgen_test]
@@ -217,8 +205,7 @@ fn asset_data_is_hex_with_prefix_else_utf8() {
             s
         );
     }
-    // Invalid hex keeps v0.1's message. Only one prefix is stripped: v0.1 read `"0x0x12"` as
-    // `[0x12]`, and it is now invalid.
+    // Invalid hex is `InvalidInput`. Only one prefix is stripped, so `"0x0x12"` is invalid.
     for s in ["0xzz", "0x0x12"] {
         let e = parse_asset_data(&JsValue::from_str(s)).unwrap_err();
         assert_eq!(e.code, ErrorCode::InvalidInput, "{}", s);
@@ -262,7 +249,7 @@ fn balance_is_bigint() {
         .account_asset_registration(
             JsValue::from(1),
             JsValue::from_str(VALID_DID).unchecked_into(),
-            JsValue::UNDEFINED,
+            None,
         )
         .unwrap();
     let state = registration.account_asset_state();
@@ -271,20 +258,16 @@ fn balance_is_bigint() {
     assert_eq!(parse_balance(&balance, "amount"), Ok(0));
 }
 
-/// The bindings reject inputs that wasm-bindgen's `JsValue` coercions used to accept.
+/// The bindings reject inputs that wasm-bindgen's own `JsValue` conversions would coerce.
 #[wasm_bindgen_test]
 fn bindings_reject_coerced_inputs() {
     let keys = keys();
-    // A number used to become 32 zero bytes.
+    // wasm-bindgen's conversion would read a number as 32 zero bytes.
     let err = keys
-        .account_asset_registration(
-            JsValue::from(1),
-            JsValue::from(32).unchecked_into(),
-            JsValue::UNDEFINED,
-        )
+        .account_asset_registration(JsValue::from(1), JsValue::from(32).unchecked_into(), None)
         .err()
         .expect("a number DID must be rejected");
-    assert_eq!(thrown_code(err), "InvalidInput");
+    assert_eq!(code(err), "InvalidInput");
 
     let public = keys.public_keys();
     let mediator = MasterSeed::from_mnemonic(String::from(ABANDON_ABOUT), None)
@@ -314,12 +297,8 @@ fn bindings_reject_coerced_inputs() {
         let err = LegBuilder::new(&public, &public, &asset, js(bad).unchecked_into())
             .err()
             .unwrap_or_else(|| panic!("amount {} must be rejected", bad));
-        assert_eq!(thrown_code(err.clone()), "InvalidInput", "{}", bad);
-        assert!(
-            thrown_message(err).starts_with("Invalid amount: "),
-            "{}",
-            bad
-        );
+        assert_eq!(code(err.clone()), "InvalidInput", "{}", bad);
+        assert!(dart_error(err).1.starts_with("Invalid amount: "), "{}", bad);
     }
     let leg: LegBuilder =
         LegBuilder::new(&public, &public, &asset, js("5n").unchecked_into()).unwrap();
@@ -482,18 +461,18 @@ fn asset_state_key_object_accepts_upper_case_prefix() {
             .to_bytes()
     );
 
-    let code = |enc: &str, med: &str| match AssetState::new(
+    let rejection = |enc: &str, med: &str| match AssetState::new(
         JsValue::from(7),
         object("encKeys", enc, med),
         None,
     ) {
         Ok(_) => panic!("{} / {} must be rejected", enc, med),
-        Err(e) => thrown_code(e),
+        Err(e) => code(e),
     };
-    assert_eq!(code("0Xzz", &med), "InvalidInput");
-    assert_eq!(code(&enc, "0X123"), "InvalidInput");
-    assert_eq!(code(&enc[..enc.len() - 2], &med), "DecodeFailed");
-    assert_eq!(code(&enc, &med[..med.len() - 2]), "DecodeFailed");
+    assert_eq!(rejection("0Xzz", &med), "InvalidInput");
+    assert_eq!(rejection(&enc, "0X123"), "InvalidInput");
+    assert_eq!(rejection(&enc[..enc.len() - 2], &med), "DecodeFailed");
+    assert_eq!(rejection(&enc, &med[..med.len() - 2]), "DecodeFailed");
 }
 
 /// A fixture file of `tests/fixtures/`, without its trailing newline.
@@ -516,7 +495,7 @@ fn parse_u32_takes_only_integer_numbers() {
         ("1.5", "1.5"),
         ("2**32", "4294967296"),
         ("NaN", "NaN"),
-        ("1n", "a bigint"),
+        ("1n", "1n"),
         ("null", "null"),
         ("undefined", "undefined"),
         ("true", "true"),
@@ -542,9 +521,29 @@ fn parse_u32_takes_only_integer_numbers() {
     );
 }
 
+/// `parse_optional_u32` reads `null` and `undefined` as absent, and anything else as `parse_u32`.
+#[wasm_bindgen_test]
+fn parse_optional_u32_reads_absent_as_none() {
+    for absent in [None, Some(JsValue::NULL), Some(JsValue::UNDEFINED)] {
+        assert_eq!(parse_optional_u32(absent, "blockNumber"), Ok(None));
+    }
+    assert_eq!(
+        parse_optional_u32(Some(js("7")), "blockNumber"),
+        Ok(Some(7))
+    );
+    let err = parse_optional_u32(Some(js("1n")), "blockNumber").unwrap_err();
+    assert_eq!(
+        (err.code, err.message.as_str()),
+        (
+            ErrorCode::InvalidInput,
+            "Invalid blockNumber: expected an integer from 0 to 2^32 - 1, not 1n"
+        )
+    );
+}
+
 /// Every exported integer parameter (asset ID, leg ID, block number, tree height, index) rejects
-/// a string, a negative number and the other values wasm-bindgen's `u32` glue used to coerce
-/// (`"1"` was 1, `-1` was 2^32 - 1), with `InvalidInput` naming the parameter.
+/// a string, a negative number and the other values wasm-bindgen's `u32` glue coerces (`"1"` to
+/// 1, `-1` to 2^32 - 1), with `InvalidInput` naming the parameter.
 #[wasm_bindgen_test]
 fn u32_params_reject_strings_and_negatives() {
     let keys = MasterSeed::from_mnemonic(String::from(fixture!("issuer_mnemonic.txt")), None)
@@ -587,17 +586,11 @@ fn u32_params_reject_strings_and_negatives() {
     let calls: Vec<(&str, Call)> = vec![
         (
             "assetId",
-            Box::new(|bad| {
-                keys.account_asset_registration(bad, did(), JsValue::UNDEFINED)
-                    .map(drop)
-            }),
+            Box::new(|bad| keys.account_asset_registration(bad, did(), None).map(drop)),
         ),
         (
             "assetId",
-            Box::new(|bad| {
-                keys.derive_account_asset_state(bad, did(), JsValue::UNDEFINED)
-                    .map(drop)
-            }),
+            Box::new(|bad| keys.derive_account_asset_state(bad, did(), None).map(drop)),
         ),
         (
             "assetId",
@@ -764,13 +757,7 @@ fn u32_params_reject_strings_and_negatives() {
                 .err()
                 .unwrap_or_else(|| panic!("call {} ({}): {} must be rejected", k, name, bad));
             let err: js_sys::Error = err.dyn_into().unwrap();
-            assert_eq!(
-                thrown_code(err.clone().into()),
-                "InvalidInput",
-                "call {} {}",
-                k,
-                bad
-            );
+            assert_eq!(code(err.clone()), "InvalidInput", "call {} {}", k, bad);
             let message = String::from(err.message());
             assert!(
                 message.starts_with(&format!("Invalid {}: expected an integer from 0 to ", name)),
@@ -790,7 +777,7 @@ fn u32_params_reject_strings_and_negatives() {
     let err = AssetLeafPathBuilder::new(JsValue::from(0u64), JsValue::from(256), ok.clone())
         .err()
         .unwrap();
-    assert_eq!(thrown_code(err), "InvalidInput");
+    assert_eq!(code(err), "InvalidInput");
 }
 
 /// `parse_u64` takes a `bigint` from 0 to 2^64 - 1, and coerces or wraps nothing.
@@ -871,17 +858,11 @@ fn leaf_path_builder_leaf_index_is_a_strict_bigint() {
             ("0", "0"),
             ("true", "true"),
         ] {
-            let err: js_sys::Error = call(js(expr)).unwrap_err().dyn_into().unwrap();
-            assert_eq!(
-                js_sys::Reflect::get(&err, &"code".into()).unwrap(),
-                "InvalidInput",
-                "{}({})",
-                name,
-                expr
-            );
+            let (code, message) = dart_error(call(js(expr)).unwrap_err());
+            assert_eq!(code, "InvalidInput", "{}({})", name, expr);
             // Named `leafIndex`, so it was read before the bad height (or leaf) that follows.
             assert_eq!(
-                String::from(err.message()),
+                message,
                 format!(
                     "Invalid leafIndex: expected a bigint from 0 to 2^64 - 1, not {}",
                     shown
@@ -928,14 +909,9 @@ fn leg_builder_amount_setter_is_a_strict_balance() {
         // `Reflect.set` runs the generated setter, which throws what the Rust setter returns.
         let err = js_sys::Reflect::set(&leg, &"amount".into(), &js(bad))
             .expect_err(&format!("leg.amount = {} must throw", bad));
-        assert_eq!(
-            thrown_code(err.clone()),
-            "InvalidInput",
-            "leg.amount = {}",
-            bad
-        );
+        assert_eq!(code(err.clone()), "InvalidInput", "leg.amount = {}", bad);
         assert!(
-            thrown_message(err).starts_with("Invalid amount: "),
+            dart_error(err).1.starts_with("Invalid amount: "),
             "leg.amount = {}",
             bad
         );
@@ -1001,13 +977,7 @@ fn bool_params_reject_non_booleans() {
                 .unwrap_or_else(|| panic!("{} = {} must be rejected", name, bad))
                 .dyn_into()
                 .unwrap();
-            assert_eq!(
-                thrown_code(err.clone().into()),
-                "InvalidInput",
-                "{} = {}",
-                name,
-                bad
-            );
+            assert_eq!(code(err.clone()), "InvalidInput", "{} = {}", name, bad);
             let message = String::from(err.message());
             assert!(
                 message.starts_with(&format!("Invalid {}: expected a boolean, not ", name)),
@@ -1048,106 +1018,69 @@ fn bool_params_reject_non_booleans() {
 
 /// The `AssetState` keys object is read through `Reflect`, so nothing it throws escapes as a plain
 /// `Error`, and the instance stays usable. A `Proxy` whose every read throws, or a revoked one, is
-/// the `InvalidInput` of a value that isn't `AssetKeysLike`. An error inside a field, including a
-/// throwing getter or element or a revoked `Proxy`, names the field, and keeps the code the key
-/// would have on its own; a missing or duplicated field is `DecodeFailed`, with serde's (v0.1's)
-/// wording.
+/// the `InvalidInput` of a value that isn't `AssetKeysLike`. Any other error names the field (or
+/// the element, `encKeys[0]`), and keeps the code the key would have on its own: a missing,
+/// unreadable or duplicated field is `InvalidInput`.
 #[wasm_bindgen_test]
 fn asset_state_object_form_errors() {
     let invalid = "Invalid AssetKeys input. Expected hex string, Uint8Array, ArrayBuffer, \
                    Polkadot.js Codec with toU8a() method, or an object with encKeys (or enc_keys) \
                    and mediators";
-    let not_a_key = "Invalid EncryptionPublicKey input. Expected hex string, Uint8Array, \
-                     Polkadot.js Codec with toU8a() method, or existing EncryptionPublicKey object";
-    // (source, code, message): a message without `Invalid AssetKeys` is the object form's, after
-    // its `Failed to decode asset keys from object: ` prefix.
-    let cases: Vec<(&str, &str, String)> = vec![
+    // (source, the start of the message): every case is `InvalidInput`.
+    let cases = [
         (
             "({ encKeys: [], get mediators() { throw new Error('boom'); } })",
-            "InvalidInput",
-            "mediators: could not be read".into(),
+            "Invalid AssetKeys: reading mediators threw",
         ),
         (
             "({ get enc_keys() { throw 1; }, mediators: [] })",
-            "InvalidInput",
-            "enc_keys: could not be read".into(),
+            "Invalid AssetKeys: reading enc_keys threw",
         ),
-        ("new Proxy({}, { get() { throw 1; } })", "InvalidInput", invalid.into()),
+        ("new Proxy({}, { get() { throw 1; } })", invalid),
         (
             "(() => { const r = Proxy.revocable({}, {}); r.revoke(); return r.proxy; })()",
-            "InvalidInput",
-            invalid.into(),
+            invalid,
         ),
-        ("[0, 0]", "InvalidInput", invalid.into()),
-        ("null", "InvalidInput", invalid.into()),
-        ("5", "InvalidInput", invalid.into()),
+        ("[0, 0]", invalid),
+        ("null", invalid),
+        ("5", invalid),
+        ("new Map()", invalid),
         (
             "({ encKeys: Object.defineProperty([], 0, { get() { throw 1; } }), mediators: [] })",
-            "InvalidInput",
-            "encKeys: could not be read".into(),
+            "Invalid encKeys: ",
         ),
         (
             "({ encKeys: [], mediators: new Proxy([], { get() { throw 1; } }) })",
-            "InvalidInput",
-            "mediators: could not be read".into(),
+            "Invalid mediators: ",
         ),
         (
             "({ encKeys: (() => { const r = Proxy.revocable([], {}); r.revoke(); return r.proxy; })(), mediators: [] })",
-            "InvalidInput",
-            "encKeys: could not be read".into(),
+            "Invalid encKeys: ",
         ),
-        ("({ mediators: [] })", "DecodeFailed", "missing field `enc_keys`".into()),
-        ("({ encKeys: [] })", "DecodeFailed", "missing field `mediators`".into()),
-        (
-            "({ enc_keys: undefined, mediators: [] })",
-            "DecodeFailed",
-            "missing field `enc_keys`".into(),
-        ),
+        ("({ mediators: [] })", "Invalid encKeys: "),
+        ("({ encKeys: [] })", "Invalid mediators: "),
+        ("({ encKeys: [], mediators: null })", "Invalid mediators: "),
+        ("({ enc_keys: undefined, mediators: [] })", "Invalid encKeys: "),
         (
             "({ enc_keys: [], encKeys: [], mediators: [] })",
-            "DecodeFailed",
-            "duplicate field `enc_keys`".into(),
+            "Invalid AssetKeys: give encKeys or enc_keys, not both",
         ),
-        (
-            "({ encKeys: [5], mediators: [] })",
-            "InvalidInput",
-            format!("encKeys[0]: {}", not_a_key),
-        ),
-        (
-            "({ enc_keys: [,], mediators: [] })",
-            "InvalidInput",
-            format!("enc_keys[0]: {}", not_a_key),
-        ),
-        (
-            "({ encKeys: {}, mediators: [] })",
-            "InvalidInput",
-            "encKeys: expected an array, not an object".into(),
-        ),
-        (
-            "({ encKeys: new Set(), mediators: [] })",
-            "InvalidInput",
-            "encKeys: expected an array, not an object".into(),
-        ),
-        (
-            "({ encKeys: [], mediators: '0x00' })",
-            "InvalidInput",
-            "mediators: expected an array, not \"0x00\"".into(),
-        ),
+        ("({ encKeys: [5], mediators: [] })", "Invalid encKeys[0]: "),
+        ("({ enc_keys: [,], mediators: [] })", "Invalid enc_keys[0]: "),
+        ("({ encKeys: {}, mediators: [] })", "Invalid encKeys: "),
+        ("({ encKeys: new Set(), mediators: [] })", "Invalid encKeys: "),
+        ("({ encKeys: [], mediators: '0x00' })", "Invalid mediators: "),
     ];
-    for (source, code, message) in cases {
+    for (source, message) in cases {
         let err: js_sys::Error = AssetState::new(JsValue::from(1), js(source), None)
             .err()
             .unwrap_or_else(|| panic!("{} must be rejected", source))
             .dyn_into()
             .expect("errors are Error objects");
         assert_eq!(String::from(err.name()), "DartWasmError", "{}", source);
-        assert_eq!(thrown_code(err.clone().into()), code, "{}", source);
-        let expected = if message == invalid {
-            message
-        } else {
-            format!("Failed to decode asset keys from object: {}", message)
-        };
-        assert_eq!(String::from(err.message()), expected, "{}", source);
+        assert_eq!(code(err.clone()), "InvalidInput", "{}", source);
+        let text = String::from(err.message());
+        assert!(text.starts_with(message), "{}: {}", source, text);
     }
     // Still usable.
     let empty = js("({ encKeys: [], mediators: [] })");

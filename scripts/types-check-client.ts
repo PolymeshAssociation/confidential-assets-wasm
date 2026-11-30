@@ -2,8 +2,8 @@
 // `npm run types-check`, which also checks `types-check.ts`. It is compiled with `tsc --noEmit`,
 // never run.
 //
-// The client methods below returned `any` before 1.0. The `@ts-expect-error` lines fail the check
-// if one is typed `any` again.
+// The `@ts-expect-error` lines fail the check if a client method's parameter or result is typed
+// `any`.
 
 import type {
     AccountPublicKey,
@@ -81,10 +81,6 @@ async function asyncReturns() {
     // gives the root and the path) and getLastBlockNumber.
     const assetPath: AssetLeafPathAndRoot = await assetTree.getLeafPathAndRoot(0n);
     await assetTree.getLeafPathAndRoot(0n, await assetTree.getLastBlockNumber());
-    // @ts-expect-error removed: use getLeafPathAndRoot(leafIndex, blockNumber).root()
-    await assetTree.getRoot(12);
-    // @ts-expect-error removed: use getLeafPathAndRoot(leafIndex, blockNumber).path()
-    await assetTree.getLeafPath(0n, 12);
 
     // createAsset reads its key arrays without consuming them; each element is a key-like.
     await signer.createAsset('Name', 'TKN', 0, [signerKeys, '0x' + '00'.repeat(64)], [auditorKey], 'data');

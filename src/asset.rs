@@ -53,8 +53,8 @@ impl AssetState {
     /// * `assetId` - The Asset ID, an integer `number` from 0 to 2^32 - 1.
     /// * `assetKeys` - An `AssetKeysLike`: the SCALE-encoded `AssetKeys` as a hex string, a
     ///   `Uint8Array`, an `ArrayBuffer` or a Polkadot.js `Codec` (the chain's `Keys` value, such
-    ///   as `keys.unwrap()`), or an object `{ encKeys, mediators }` (or `enc_keys`, the chain's
-    ///   name) where `encKeys` are the auditor and mediator encryption public keys
+    ///   as `keys.unwrap()`), or a plain object `{ encKeys, mediators }` (or `enc_keys`, the
+    ///   chain's name) where `encKeys` are the auditor and mediator encryption public keys
     ///   (`EncryptionPublicKeyLike`) and `mediators` the mediator account public keys
     ///   (`AccountPublicKeyLike`). A number array is not bytes: it is `InvalidInput`.
     /// * `frozen` - Whether the asset is frozen: `true` or `false`. `null` or `undefined` means
@@ -66,9 +66,8 @@ impl AssetState {
     /// * `DecodeFailed` if the bytes don't decode, or any key isn't a point on the curve or is the
     ///   identity, and `TrailingBytes` if the bytes have data after the keys.
     /// * In the object form, a key that doesn't parse throws what it throws on its own (same
-    ///   code), its message prefixed `Failed to decode asset keys from object: encKeys[0]: `; a
-    ///   missing or duplicated field is `DecodeFailed` (``… missing field `mediators` ``), and a
-    ///   field that isn't an array `InvalidInput`.
+    ///   code), its message prefixed `Invalid encKeys[0]: `; a field that is missing or isn't an
+    ///   array, or both `encKeys` and `enc_keys`, is `InvalidInput`.
     /// * `InvalidInput` if `assetKeys` is none of these forms (a number, an array, `null`), its
     ///   hex isn't hex, or a getter, `Proxy` trap or `toU8a()` throws.
     /// * `InvalidInput` if `frozen` is not a boolean, `null` or `undefined` (`"false"`, `1` or a

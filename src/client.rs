@@ -1,4 +1,4 @@
-use crate::{ErrorCode, WasmError};
+use crate::WasmError;
 use futures_util::StreamExt;
 use js_sys::Uint8Array;
 
@@ -86,35 +86,6 @@ impl From<crate::IdentityId> for polymesh_api_client::IdentityId {
     }
 }
 
-/// The error of a curve-tree read from the chain, with the call's context before its message.
-///
-/// The walk runs in DART, which converts its own errors with `From<polymesh_dart::Error>`, the
-/// conversion that makes them `ProofFailed` elsewhere. Here no proof is involved: a DART error
-/// means the chain's tree lacks a root, node or leaf the walk needs, so it is `Chain`, as a failed
-/// query is. A chain value that doesn't convert keeps `DecodeFailed`.
-fn tree_read_error(context: &'static str) -> impl Fn(WasmError) -> WasmError {
-    move |e| {
-        let e = e.with_context(context);
-        match e.code {
-            ErrorCode::ProofFailed => WasmError::chain(e.message),
-            _ => e,
-        }
-    }
-}
-
-/// The block of a tree's last root update, for a read with no block number. A tree with no root
-/// yet (nothing inserted) has the default last update, block 0, and a read there would read the
-/// genesis state: that is `Chain` `The {tree} curve tree has no root yet`.
-fn last_root_update(block_number: u32, tree: &str) -> WasmResult<u32> {
-    if block_number == 0 {
-        return Err(WasmError::chain(format!(
-            "The {} curve tree has no root yet",
-            tree
-        )));
-    }
-    Ok(block_number)
-}
-
 /// The legs read for a settlement, given its `SettlementLegCount`, both read at one block.
 ///
 /// The legs are returned only when their number is the count, or when there is no count and no
@@ -194,10 +165,10 @@ pub struct PolymeshClient {
     pub(crate) api: Api,
     /// A `Cell`, so the setter takes `&self` and works while an async call is pending.
     pub(crate) finalize: std::cell::Cell<bool>,
-    /// Held while an Alice transaction is submitted and until it is included, so concurrent
-    /// calls take sequential nonces.
+    /// Alice, who signs the development helpers' transactions. Her signer queues them, so
+    /// concurrent calls take sequential nonces.
     #[cfg(feature = "dev-helpers")]
-    pub(crate) alice_lock: futures_util::lock::Mutex<()>,
+    pub(crate) alice: PolymeshSigner,
 }
 
 #[wasm_bindgen]
@@ -208,7 +179,8 @@ impl PolymeshClient {
     /// This is typically the first method called when working with the library.
     ///
     /// # Arguments
-    /// * `url` - The WebSocket URL of the Polymesh node (e.g., `"ws://localhost:9944"` or `"wss://dev.polymesh.tech/dart/dev/"`).
+    /// * `url` - The WebSocket URL of the Polymesh node (e.g., `"ws://localhost:9944"` or
+    ///   `"wss://dev.polymesh.tech/dart/dev/"`).
     ///
     /// # Errors
     /// * Rejects with `InvalidInput` if `url` isn't a string.
@@ -232,10 +204,10 @@ impl PolymeshClient {
             .await
             .map_err(|e| WasmError::chain(format!("Failed to connect to node: {}", e)))?;
         Ok(PolymeshClient {
+            #[cfg(feature = "dev-helpers")]
+            alice: PolymeshSigner::new(polymesh_api_client::dev::alice(), &api, true),
             api,
             finalize: std::cell::Cell::new(true),
-            #[cfg(feature = "dev-helpers")]
-            alice_lock: futures_util::lock::Mutex::new(()),
         })
     }
 
@@ -268,7 +240,10 @@ impl PolymeshClient {
         &self,
         #[wasm_bindgen(unchecked_param_type = "boolean")] finalize: JsValue,
     ) -> Result<(), JsValue> {
-        self.finalize.set(parse_bool(&finalize, "finalize")?);
+        let finalize = parse_bool(&finalize, "finalize")?;
+        self.finalize.set(finalize);
+        #[cfg(feature = "dev-helpers")]
+        self.alice.finalize.set(finalize);
         Ok(())
     }
 
@@ -284,14 +259,14 @@ impl PolymeshClient {
     /// const client = await PolymeshClient.connect("ws://localhost:9944");
     /// const assetCurveTree = await client.getAssetCurveTree();
     /// const blockNumber = await assetCurveTree.getLastBlockNumber();
-    /// if (blockNumber === 0) throw new Error("the tree has no root yet");
+    /// if (blockNumber === null) throw new Error("the tree has no root yet");
     /// const assetPath = await assetCurveTree.getLeafPathAndRoot(assetLeafIndex, blockNumber);
     /// ```
     #[wasm_bindgen(js_name = getAssetCurveTree)]
     pub async fn get_asset_curve_tree(&self) -> Result<AssetCurveTree, JsValue> {
         let tree = curve_tree::AssetCurveTree::new(&self.api)
             .await
-            .map_err(tree_read_error("Failed to get asset curve tree"))?;
+            .map_err(|e| e.with_context("Failed to get asset curve tree"))?;
         Ok(AssetCurveTree { inner: tree })
     }
 
@@ -307,14 +282,15 @@ impl PolymeshClient {
     /// const client = await PolymeshClient.connect("ws://localhost:9944");
     /// const accountCurveTree = await client.getAccountCurveTree();
     /// const blockNumber = await accountCurveTree.getLastBlockNumber();
-    /// if (blockNumber === 0) throw new Error("the tree has no root yet");
-    /// const accountPath = await accountCurveTree.getLeafPathAndRoot(accountLeafIndex, blockNumber);
+    /// if (blockNumber === null) throw new Error("the tree has no root yet");
+    /// const accountPath =
+    ///   await accountCurveTree.getLeafPathAndRoot(accountLeafIndex, blockNumber);
     /// ```
     #[wasm_bindgen(js_name = getAccountCurveTree)]
     pub async fn get_account_curve_tree(&self) -> Result<AccountCurveTree, JsValue> {
         let tree = curve_tree::AccountCurveTree::new(&self.api)
             .await
-            .map_err(tree_read_error("Failed to get account curve tree"))?;
+            .map_err(|e| e.with_context("Failed to get account curve tree"))?;
         Ok(AccountCurveTree { inner: tree })
     }
 
@@ -333,7 +309,7 @@ impl PolymeshClient {
     pub async fn get_fee_account_curve_tree(&self) -> Result<FeeAccountCurveTree, JsValue> {
         let tree = curve_tree::FeeAccountCurveTree::new(&self.api)
             .await
-            .map_err(tree_read_error("Failed to get fee account curve tree"))?;
+            .map_err(|e| e.with_context("Failed to get fee account curve tree"))?;
         Ok(FeeAccountCurveTree { inner: tree })
     }
 
@@ -358,7 +334,9 @@ impl PolymeshClient {
     /// const issuer = client.newSigner("//TestIssuer");
     ///
     /// // Create signer from mnemonic
-    /// const investor = client.newSigner("bottom drive obey lake curtain smoke basket hold race lonely fit walk");
+    /// const investor = client.newSigner(
+    ///   "bottom drive obey lake curtain smoke basket hold race lonely fit walk",
+    /// );
     /// ```
     #[wasm_bindgen(js_name = newSigner)]
     pub fn new_signer(
@@ -538,7 +516,8 @@ impl PolymeshClient {
     ///
     /// This method retrieves all the encrypted legs of a settlement from the blockchain.
     /// Legs represent individual asset transfers within the settlement. Each leg is encrypted
-    /// so that only parties with the appropriate keys (sender, receiver, mediators, auditors) can decrypt.
+    /// so that only parties with the appropriate keys (sender, receiver, mediators, auditors) can
+    /// decrypt.
     ///
     /// # Arguments
     /// * `settlementRef` - The settlement reference. Accepts:
@@ -706,7 +685,8 @@ impl PolymeshClient {
     ///
     /// This low-level method retrieves a single inner node from the account curve tree.
     /// Inner nodes are internal nodes in the tree structure connecting leaves to the root.
-    /// This is typically used internally by `AccountLeafPathBuilder` when building curve tree paths.
+    /// This is typically used internally by `AccountLeafPathBuilder` when building curve tree
+    /// paths.
     ///
     /// # Arguments
     /// * `location` - A `Uint8Array` containing the SCALE-encoded location of the node in the tree.
@@ -1134,8 +1114,9 @@ impl PolymeshClient {
     /// Onboard a new signer (CDD + POLYX funding).
     ///
     /// This is only supported on development/test chains, and only built with the `dev-helpers`
-    /// feature. Alice transactions from one client run one at a time. Alice transactions from
-    /// other clients can still take the same nonce.
+    /// feature. The client's Alice signer runs her transactions one at a time and keeps her nonce.
+    /// If anything else signs as Alice between two of this client's calls, the next helper call
+    /// fails with `Chain` (a stale nonce), and the one after works, as with any signer.
     ///
     /// The CDD registration and the funding (100,000 POLYX, transferred from Alice) go in one
     /// `utility.batchAll`, so they land together or not at all. Call it only for a signer whose
@@ -1153,11 +1134,7 @@ impl PolymeshClient {
         #[wasm_bindgen(js_name = newSigner)] new_signer: &PolymeshSigner,
     ) -> Result<(), JsValue> {
         let account_id = new_signer.account;
-        // Use `Alice` to onboard the new signer
-        let _alice_guard = self.alice_lock.lock().await;
-        let alice = PolymeshSigner::alice(&self.api, self.finalize.get());
-
-        alice
+        self.alice
             .onboard_signer(account_id)
             .await
             .map_err(|e| e.with_context("Failed to onboard signer"))?;
@@ -1175,8 +1152,10 @@ impl PolymeshClient {
     /// Elsewhere the transaction fails or the claims are ignored. On other chains the trusted
     /// issuer calls `PolymeshSigner.addConfidentialRoleClaims`. If `requiredClaims(Mediator)` is
     /// unset on chain, mediators are checked against `requiredClaims(Auditor)`, so they need the
-    /// `"Auditor"` claim. Alice transactions from one client run one at a time. Alice
-    /// transactions from other clients can still take the same nonce.
+    /// `"Auditor"` claim. The client's Alice signer runs her transactions one at a time and
+    /// keeps her nonce. If anything else signs as Alice between two of this client's calls, the
+    /// next helper call fails with `Chain` (a stale nonce), and the one after works, as with any
+    /// signer.
     ///
     /// # Arguments
     /// * `signer` - An onboarded signer whose identity receives the claims.
@@ -1203,9 +1182,7 @@ impl PolymeshClient {
         let did = signer.get_did().await?.ok_or_else(|| {
             WasmError::invalid_input("Signer has no identity. Call `onboardSigner` first.")
         })?;
-        let _alice_guard = self.alice_lock.lock().await;
-        let alice = PolymeshSigner::alice(&self.api, self.finalize.get());
-        alice
+        self.alice
             .add_custom_kyc_claims(did, scopes)
             .await
             .map_err(|e| e.with_context("Failed to add role claims"))?;
@@ -1280,20 +1257,11 @@ impl FeeAccountCurveTree {
             leaf_index,
             block_number
         );
-        let read_error = tree_read_error("Failed to get fee account leaf path");
-        let block_number = match block_number {
-            Some(n) => n,
-            None => last_root_update(
-                self.inner.get_block_number().await.map_err(&read_error)?,
-                "fee account",
-            )
-            .map_err(&read_error)?,
-        };
         let path = self
             .inner
-            .get_path_and_root(leaf_index, Some(block_number))
+            .get_path_and_root(leaf_index, block_number)
             .await
-            .map_err(&read_error)?;
+            .map_err(|e| WasmError::from(e).with_context("Failed to get fee account leaf path"))?;
 
         Ok(FeeAccountLeafPathAndRoot { path })
     }
@@ -1303,9 +1271,7 @@ impl FeeAccountCurveTree {
     ///
     /// This is useful for determining which block to use when querying historical tree states.
     ///
-    /// `0` means the tree has no root yet (nothing has been inserted). Don't pass it to
-    /// `getLeafPathAndRoot`: an explicit block number skips the no-root check, and block 0 reads
-    /// the genesis state.
+    /// `null` means the tree has no root yet (nothing has been inserted).
     ///
     /// # Errors
     /// * Rejects with `Chain` if the query fails.
@@ -1315,19 +1281,15 @@ impl FeeAccountCurveTree {
     /// const client = await PolymeshClient.connect("ws://localhost:9944");
     /// const feeAccountCurveTree = await client.getFeeAccountCurveTree();
     /// const lastBlock = await feeAccountCurveTree.getLastBlockNumber();
-    /// console.log(`Fee account tree last updated at block ${lastBlock}`); // 0: no root yet
+    /// console.log(`Fee account tree last updated at block ${lastBlock}`); // null: no root yet
     /// ```
-    #[wasm_bindgen(js_name = getLastBlockNumber)]
-    pub async fn get_last_block_number(&self) -> Result<u32, JsValue> {
-        let block_number = self
-            .inner
-            .get_block_number()
-            .await
-            .map_err(tree_read_error(
-                "Failed to get last block number of fee account curve tree",
-            ))?;
-
-        Ok(block_number)
+    #[wasm_bindgen(js_name = getLastBlockNumber, unchecked_return_type = "number | null")]
+    pub async fn get_last_block_number(&self) -> Result<JsValue, JsValue> {
+        let block_number = self.inner.backend.last_root_block().await.map_err(|e| {
+            WasmError::from(e)
+                .with_context("Failed to get last block number of fee account curve tree")
+        })?;
+        Ok(block_number.map_or(JsValue::NULL, JsValue::from))
     }
 }
 
@@ -1359,7 +1321,8 @@ impl AccountCurveTree {
     /// rejects with `Chain` `... No block hash found for block number {n}`.
     ///
     /// # Arguments
-    /// * `leafIndex` - The index of the target leaf in the account tree, a `bigint` (typically from `accountAssetState.leafIndex()`)
+    /// * `leafIndex` - The index of the target leaf in the account tree, a `bigint` (typically
+    ///   from `accountAssetState.leafIndex()`)
     /// * `blockNumber` - Optional block number at which to query the tree state (the block of the
     ///   tree's last update if omitted or `null`, as above).
     ///   Otherwise an integer `number` from 0 to 2^32 - 1; anything else rejects with
@@ -1400,20 +1363,11 @@ impl AccountCurveTree {
             leaf_index,
             block_number
         );
-        let read_error = tree_read_error("Failed to get account leaf path");
-        let block_number = match block_number {
-            Some(n) => n,
-            None => last_root_update(
-                self.inner.get_block_number().await.map_err(&read_error)?,
-                "account",
-            )
-            .map_err(&read_error)?,
-        };
         let path = self
             .inner
-            .get_path_and_root(leaf_index, Some(block_number))
+            .get_path_and_root(leaf_index, block_number)
             .await
-            .map_err(&read_error)?;
+            .map_err(|e| WasmError::from(e).with_context("Failed to get account leaf path"))?;
 
         Ok(AccountLeafPathAndRoot { path })
     }
@@ -1424,9 +1378,7 @@ impl AccountCurveTree {
     /// This is useful for determining which block to use when generating proofs.
     /// Proofs must reference a specific block's root to be valid.
     ///
-    /// `0` means the tree has no root yet (nothing has been inserted). Don't pass it to
-    /// `getLeafPathAndRoot`: an explicit block number skips the no-root check, and block 0 reads
-    /// the genesis state.
+    /// `null` means the tree has no root yet (nothing has been inserted).
     ///
     /// # Errors
     /// * Rejects with `Chain` if the query fails.
@@ -1437,21 +1389,17 @@ impl AccountCurveTree {
     /// const accountCurveTree = await client.getAccountCurveTree();
     /// const lastBlock = await accountCurveTree.getLastBlockNumber();
     /// console.log(`Account tree last updated at block ${lastBlock}`);
-    /// if (lastBlock === 0) throw new Error("the account tree has no root yet");
+    /// if (lastBlock === null) throw new Error("the account tree has no root yet");
     ///
     /// // Use this block number for proof generation
     /// const pathAndRoot = await accountCurveTree.getLeafPathAndRoot(leafIndex, lastBlock);
     /// ```
-    #[wasm_bindgen(js_name = getLastBlockNumber)]
-    pub async fn get_last_block_number(&self) -> Result<u32, JsValue> {
-        let block_number = self
-            .inner
-            .get_block_number()
-            .await
-            .map_err(tree_read_error(
-                "Failed to get last block number of account curve tree",
-            ))?;
-        Ok(block_number)
+    #[wasm_bindgen(js_name = getLastBlockNumber, unchecked_return_type = "number | null")]
+    pub async fn get_last_block_number(&self) -> Result<JsValue, JsValue> {
+        let block_number = self.inner.backend.last_root_block().await.map_err(|e| {
+            WasmError::from(e).with_context("Failed to get last block number of account curve tree")
+        })?;
+        Ok(block_number.map_or(JsValue::NULL, JsValue::from))
     }
 }
 
@@ -1486,7 +1434,8 @@ impl AssetCurveTree {
     /// to prove the asset state at a specific block.
     ///
     /// # Arguments
-    /// * `leafIndex` - The index of the target leaf in the asset tree, a `bigint` (typically from `assetState.leafIndex()`)
+    /// * `leafIndex` - The index of the target leaf in the asset tree, a `bigint` (typically from
+    ///   `assetState.leafIndex()`)
     /// * `blockNumber` - Optional block number at which to query the tree state (the block of the
     ///   tree's last update if omitted or `null`, as above).
     ///   Otherwise an integer `number` from 0 to 2^32 - 1; anything else rejects with
@@ -1510,7 +1459,8 @@ impl AssetCurveTree {
     /// const assetPath = await assetCurveTree.getLeafPathAndRoot(assetState.leafIndex());
     ///
     /// // Use in settlement builder
-    /// const settlementBuilder = new SettlementBuilder("memo", assetPath.rootBlock(), assetPath.root());
+    /// const settlementBuilder =
+    ///   new SettlementBuilder("memo", assetPath.rootBlock(), assetPath.root());
     /// settlementBuilder.addAssetPath(assetId, assetPath.path());
     /// ```
     #[wasm_bindgen(js_name = getLeafPathAndRoot)]
@@ -1527,20 +1477,11 @@ impl AssetCurveTree {
             leaf_index,
             block_number
         );
-        let read_error = tree_read_error("Failed to get asset leaf path");
-        let block_number = match block_number {
-            Some(n) => n,
-            None => last_root_update(
-                self.inner.get_block_number().await.map_err(&read_error)?,
-                "asset",
-            )
-            .map_err(&read_error)?,
-        };
         let path = self
             .inner
-            .get_path_and_root(leaf_index, Some(block_number))
+            .get_path_and_root(leaf_index, block_number)
             .await
-            .map_err(&read_error)?;
+            .map_err(|e| WasmError::from(e).with_context("Failed to get asset leaf path"))?;
 
         Ok(AssetLeafPathAndRoot { path })
     }
@@ -1551,9 +1492,7 @@ impl AssetCurveTree {
     /// A settlement with legs in several assets needs every asset path at the same block: read
     /// this once and pass it to each `getLeafPathAndRoot`.
     ///
-    /// `0` means the tree has no root yet (nothing has been inserted). Don't pass it to
-    /// `getLeafPathAndRoot`: an explicit block number skips the no-root check, and block 0 reads
-    /// the genesis state.
+    /// `null` means the tree has no root yet (nothing has been inserted).
     ///
     /// # Errors
     /// * Rejects with `Chain` if the query fails.
@@ -1565,25 +1504,21 @@ impl AssetCurveTree {
     ///
     /// // Read several assets' paths at one block
     /// const blockNumber = await assetCurveTree.getLastBlockNumber();
-    /// if (blockNumber === 0) throw new Error("the tree has no root yet");
+    /// if (blockNumber === null) throw new Error("the tree has no root yet");
     /// const pathA = await assetCurveTree.getLeafPathAndRoot(stateA.leafIndex(), blockNumber);
     /// const pathB = await assetCurveTree.getLeafPathAndRoot(stateB.leafIndex(), blockNumber);
     /// const settlementBuilder = new SettlementBuilder("Transfer", blockNumber, pathA.root());
     /// ```
-    #[wasm_bindgen(js_name = getLastBlockNumber)]
-    pub async fn get_last_block_number(&self) -> Result<u32, JsValue> {
-        let block_number = self
-            .inner
-            .get_block_number()
-            .await
-            .map_err(tree_read_error(
-                "Failed to get last block number of asset curve tree",
-            ))?;
+    #[wasm_bindgen(js_name = getLastBlockNumber, unchecked_return_type = "number | null")]
+    pub async fn get_last_block_number(&self) -> Result<JsValue, JsValue> {
+        let block_number = self.inner.backend.last_root_block().await.map_err(|e| {
+            WasmError::from(e).with_context("Failed to get last block number of asset curve tree")
+        })?;
         log::debug!(
-            "get_last_block_number returning block_number: {}",
+            "get_last_block_number returning block_number: {:?}",
             block_number
         );
-        Ok(block_number)
+        Ok(block_number.map_or(JsValue::NULL, JsValue::from))
     }
 }
 
@@ -1663,6 +1598,7 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> ValidateCurveTreeRoot<L
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ErrorCode;
 
     /// A seed that doesn't parse is `InvalidInput` (the caller's input), and the message doesn't
     /// quote it, though the parser's error does. A development account path and a mnemonic
@@ -1684,20 +1620,6 @@ mod tests {
             "bottom drive obey lake curtain smoke basket hold race lonely fit walk"
         )
         .is_ok());
-    }
-
-    /// A tree with no root (last update at block 0) is `Chain`, never a read of genesis state.
-    #[test]
-    fn an_empty_tree_has_no_last_root_update() {
-        let e = last_root_update(0, "fee account").unwrap_err();
-        assert_eq!(e.code, ErrorCode::Chain);
-        assert_eq!(e.message, "The fee account curve tree has no root yet");
-        let e = tree_read_error("Failed to get fee account leaf path")(e);
-        assert_eq!(
-            e.message,
-            "Failed to get fee account leaf path: The fee account curve tree has no root yet"
-        );
-        assert_eq!(last_root_update(3085, "asset"), Ok(3085));
     }
 
     #[test]
@@ -1757,34 +1679,6 @@ mod tests {
             e.message,
             "The two types don't have compatible SCALE encoding: Input buffer has still data left \
              after decoding!"
-        );
-    }
-
-    #[test]
-    fn tree_read_errors_keep_decode_failed_and_make_dart_errors_chain() {
-        let read = tree_read_error("Failed to get account leaf path");
-        // A chain value that doesn't convert: the code and text are kept.
-        let e = read(from_chain::<u64, u32>(&1u64).unwrap_err());
-        assert_eq!(e.code, ErrorCode::DecodeFailed);
-        assert!(e.message.starts_with(
-            "Failed to get account leaf path: The two types don't have compatible SCALE encoding: "
-        ));
-        // A failed query.
-        let e = read(WasmError::chain("Root not found for block number Some(5)"));
-        assert_eq!(
-            e,
-            WasmError::chain(
-                "Failed to get account leaf path: Root not found for block number Some(5)"
-            )
-        );
-        // A DART error in the walk: the chain's tree lacks what the walk needs.
-        let e = read(polymesh_dart::Error::LeafNotFound.into());
-        assert_eq!(
-            e,
-            WasmError::chain(format!(
-                "Failed to get account leaf path: {}",
-                polymesh_dart::Error::LeafNotFound
-            ))
         );
     }
 

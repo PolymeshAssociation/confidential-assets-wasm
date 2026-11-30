@@ -1,18 +1,14 @@
 //! The results of `PolymeshSigner` transactions, each read from an [`Included`] transaction's
 //! events. A missing expected event is `Chain`, naming the block the transaction is in.
 
-use crate::polymesh_api::types::{
-    polymesh_dart::bp::account::AccountStateCommitment,
-    runtime::{events::ConfidentialAssetsEvent, RuntimeEvent},
-};
+use crate::polymesh_api::types::runtime::{events::ConfidentialAssetsEvent, RuntimeEvent};
 use crate::{asset::AssetState, WasmError, WasmResult};
 use codec::Encode;
 use polymesh_api_client::BlockHash;
 use polymesh_dart::{AssetKeys as NativeAssetKeys, AssetState as NativeAssetState, SettlementRef};
 use wasm_bindgen::prelude::*;
 
-use super::from_chain;
-use super::submit::{last_event, Included};
+use super::submit::Included;
 use crate::convert::{block_hash_to_js, parse_u32, settlement_ref_to_js};
 use crate::core::codec::hex_encode;
 
@@ -40,22 +36,18 @@ pub struct CreateSettlementResult {
 
 impl CreateSettlementResult {
     /// The settlement of the transaction's last `ConfidentialAssets.SettlementCreated` event. No
-    /// such event is `Chain`, and so is a reference that doesn't convert: either way the
-    /// transaction has landed, and the message names its block.
+    /// such event is `Chain`.
     pub(crate) fn from_included(tx: &Included) -> WasmResult<Self> {
-        let settlement_ref = tx
-            .last_event(|event| match event {
-                RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::SettlementCreated {
-                    settlement_ref,
-                    ..
-                }) => Some(settlement_ref.clone()),
-                _ => None,
-            })
-            .ok_or_else(|| tx.missing_event("SettlementCreated"))?;
+        let settlement_ref = tx.last_event("SettlementCreated", |event| match event {
+            RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::SettlementCreated {
+                settlement_ref,
+                ..
+            }) => Some(SettlementRef(settlement_ref.0)),
+            _ => None,
+        })?;
         Ok(CreateSettlementResult {
             block_hash: tx.block_hash,
-            settlement_ref: from_chain(&settlement_ref)
-                .map_err(|e| tx.bad_event("SettlementCreated", &e.message))?,
+            settlement_ref,
         })
     }
 }
@@ -101,7 +93,8 @@ impl CreateSettlementResult {
 ///
 /// # Example
 /// ```javascript
-/// const result = await issuer.createAsset("My Asset", "MYA", 6, [], [auditorKey], "My Confidential Asset");
+/// const result =
+///   await issuer.createAsset("My Asset", "MYA", 6, [], [auditorKey], "My Confidential Asset");
 /// const assetId = result.assetId();
 /// const assetState = result.assetState();
 /// const blockHash = result.blockHash();
@@ -120,15 +113,13 @@ impl CreateAssetResult {
     /// The asset of the transaction's last `ConfidentialAssets.AssetCreated` event, with the
     /// `keys` it was created with. No such event is `Chain`.
     pub(crate) fn from_included(tx: &Included, keys: NativeAssetKeys) -> WasmResult<Self> {
-        let asset_id = tx
-            .last_event(|event| match event {
-                RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::AssetCreated {
-                    asset_id,
-                    ..
-                }) => Some(*asset_id),
-                _ => None,
-            })
-            .ok_or_else(|| tx.missing_event("AssetCreated"))?;
+        let asset_id = tx.last_event("AssetCreated", |event| match event {
+            RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::AssetCreated {
+                asset_id,
+                ..
+            }) => Some(*asset_id),
+            _ => None,
+        })?;
         Ok(CreateAssetResult {
             asset_state: AssetState {
                 inner: NativeAssetState {
@@ -192,10 +183,10 @@ impl CreateAssetResult {
 /// transaction without one rejects with `Chain`.
 ///
 /// # Usage
-/// After a successful account state transaction, use the `leafIndex()` to update your local
-/// `AccountAssetState`: `setLeafIndex(leafIndex)` after a registration,
-/// `commitPendingState(leafIndex)` after the other transactions. This keeps your local state
-/// synchronized with the on-chain state.
+/// After a successful account state transaction, use `leafIndex()` and `commitment()` to update
+/// your local `AccountAssetState`: `setLeafIndex(leafIndex)` after a registration,
+/// `commitPendingState(leafIndex, commitment)` after the other transactions. This keeps your
+/// local state synchronized with the on-chain state.
 ///
 /// # Example
 /// ```javascript
@@ -204,7 +195,7 @@ impl CreateAssetResult {
 /// const newLeafIndex = results.leafIndex();
 ///
 /// // Update local state
-/// accountState.commitPendingState(newLeafIndex);
+/// accountState.commitPendingState(newLeafIndex, results.commitment());
 ///
 /// console.log('Transaction confirmed at block:', blockHash);
 /// console.log('New account leaf index:', newLeafIndex);
@@ -220,38 +211,27 @@ pub struct AccountStateResult {
 
 impl AccountStateResult {
     /// The account state of the transaction's last `ConfidentialAssets.AccountStateUpdated`
-    /// event (see [`account_state_from_events`]). No such event is `Chain`.
+    /// event: its leaf index, and its commitment as the `0x`-prefixed lowercase hex of its SCALE
+    /// encoding (as `AccountAssetState.commitment()`). No such event is `Chain`. The deprecated
+    /// `AccountStateLeafInserted` event is not read.
     pub(crate) fn from_included(tx: &Included) -> WasmResult<Self> {
         let (leaf_index, commitment) =
-            account_state_from_events(&tx.events).ok_or_else(|| tx.missing_event(UPDATED))?;
+            tx.last_event("AccountStateUpdated", |event| match event {
+                RuntimeEvent::ConfidentialAssets(
+                    ConfidentialAssetsEvent::AccountStateUpdated {
+                        leaf_index,
+                        account_commitment,
+                        ..
+                    },
+                ) => Some((*leaf_index, hex_encode(&account_commitment.encode()))),
+                _ => None,
+            })?;
         Ok(AccountStateResult {
             block_hash: tx.block_hash,
             leaf_index,
             commitment,
         })
     }
-}
-
-/// The event an account-state transaction's result is read from.
-const UPDATED: &str = "AccountStateUpdated";
-
-/// The leaf index and commitment of the account state a transaction inserted, both from its last
-/// `ConfidentialAssets.AccountStateUpdated` event, or `None` without one. The commitment is the
-/// `0x`-prefixed lowercase hex of its SCALE encoding (as `AccountAssetState.commitment()`). The
-/// deprecated `AccountStateLeafInserted` event is not read.
-pub(crate) fn account_state_from_events(events: &[RuntimeEvent]) -> Option<(u64, String)> {
-    last_event(events, |event| match event {
-        RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::AccountStateUpdated {
-            leaf_index,
-            account_commitment,
-            ..
-        }) => Some((*leaf_index, commitment_hex(account_commitment))),
-        _ => None,
-    })
-}
-
-fn commitment_hex(commitment: &AccountStateCommitment) -> String {
-    hex_encode(&commitment.encode())
 }
 
 #[wasm_bindgen]
@@ -272,8 +252,8 @@ impl AccountStateResult {
     ///
     /// After a successful transaction, use this value to update your local `AccountAssetState`:
     /// `accountState.setLeafIndex(leafIndex)` after a registration (which leaves no pending
-    /// state), `accountState.commitPendingState(leafIndex)` after the other transactions. This
-    /// keeps your local state synchronized with the on-chain account tree.
+    /// state), `accountState.commitPendingState(leafIndex, results.commitment())` after the other
+    /// transactions. This keeps your local state synchronized with the on-chain account tree.
     ///
     /// The leaf index comes from the transaction's `AccountStateUpdated` event.
     ///
@@ -288,7 +268,7 @@ impl AccountStateResult {
     ///
     /// // After a mint, affirmation, claim, etc.: commit the pending state
     /// const minted = await signer.mintAsset(mintingProof);
-    /// accountState.commitPendingState(minted.leafIndex());
+    /// accountState.commitPendingState(minted.leafIndex(), minted.commitment());
     /// ```
     #[wasm_bindgen(js_name = leafIndex)]
     pub fn leaf_index(&self) -> u64 {
@@ -299,15 +279,14 @@ impl AccountStateResult {
     /// `leafIndex()`.
     ///
     /// The commitment is `0x` + the lowercase hex of the SCALE-encoded `AccountStateCommitment`
-    /// (32 bytes), the form `AccountAssetState.commitment()` returns. After
-    /// `commitPendingState(leafIndex)` (or `setLeafIndex` after a registration), the local state's
-    /// `commitment()` equals it.
+    /// (32 bytes), the form `AccountAssetState.commitment()` returns. Pass it to
+    /// `commitPendingState(leafIndex, commitment)`, which throws `CommitmentMismatch`, changing
+    /// nothing, unless it is the pending state's commitment.
     ///
     /// # Example
     /// ```javascript
     /// const results = await signer.mintAsset(mintingProof);
-    /// accountState.commitPendingState(results.leafIndex());
-    /// console.assert(accountState.commitment() === results.commitment());
+    /// accountState.commitPendingState(results.leafIndex(), results.commitment());
     /// ```
     #[wasm_bindgen(js_name = commitment)]
     pub fn commitment(&self) -> String {
@@ -319,7 +298,9 @@ impl AccountStateResult {
 mod tests {
     use super::*;
     use crate::error::ErrorCode;
-    use crate::polymesh_api::types::polymesh_dart::bp::account::AccountStateUpdateAction;
+    use crate::polymesh_api::types::polymesh_dart::bp::account::{
+        AccountStateCommitment, AccountStateUpdateAction,
+    };
     use codec::Decode;
 
     /// A generated chain type decoded from repeated `byte`s.
@@ -397,22 +378,27 @@ mod tests {
     /// The error for a successful transaction without its `event`.
     fn missing(what: &str, event: &str) -> String {
         format!(
-            "Failed to process {} transaction: No {} event in the transaction's events (the \
-             transaction was included in block 0x{}; is the node Polymesh v8.2.1?)",
+            "Failed to process {} transaction: No {} event in the transaction's events, which a \
+             Polymesh v8.2.1 node emits (the transaction was included in block 0x{})",
             what,
             event,
             "ab".repeat(32)
         )
     }
 
+    /// The leaf index and the commitment, `0x` hex of the commitment's SCALE encoding.
+    fn read(events: &[RuntimeEvent]) -> (u64, String) {
+        let result = AccountStateResult::from_included(&included("mint asset", events.to_vec()))
+            .expect("an AccountStateUpdated event");
+        assert_eq!(result.block_hash, BlockHash::repeat_byte(0xab));
+        (result.leaf_index, result.commitment)
+    }
+
     #[test]
     fn leaf_index_from_updated_event() {
         // The chain emits the deprecated event first, then `AccountStateUpdated`.
         let events = [leaf_inserted(7, 1), updated(7, 1)];
-        assert_eq!(
-            account_state_from_events(&events),
-            Some((7, format!("0x{}", "01".repeat(32))))
-        );
+        assert_eq!(read(&events), (7, format!("0x{}", "01".repeat(32))));
         // A registration's `AccountAssetRegistration` action reads the same.
         let registration = [event(ConfidentialAssetsEvent::AccountStateUpdated {
             leaf_index: 0,
@@ -423,21 +409,10 @@ mod tests {
                 counter: 0,
             },
         })];
-        assert_eq!(
-            account_state_from_events(&registration),
-            Some((0, format!("0x{}", "02".repeat(32))))
-        );
+        assert_eq!(read(&registration), (0, format!("0x{}", "02".repeat(32))));
         // With several, the leaf index and the commitment both come from the last.
         let events = [updated(3, 5), leaf_inserted(9, 6), updated(9, 6)];
-        assert_eq!(
-            account_state_from_events(&events),
-            Some((9, format!("0x{}", "06".repeat(32))))
-        );
-        let result = AccountStateResult::from_included(&included("mint asset", events.to_vec()))
-            .expect("an AccountStateUpdated event");
-        assert_eq!(result.leaf_index, 9);
-        assert_eq!(result.commitment, format!("0x{}", "06".repeat(32)));
-        assert_eq!(result.block_hash, BlockHash::repeat_byte(0xab));
+        assert_eq!(read(&events), (9, format!("0x{}", "06".repeat(32))));
     }
 
     #[test]
@@ -455,17 +430,23 @@ mod tests {
     /// An instant affirmation executes the settlement in the same transaction, but at v8.2.1 only
     /// the affirming party's state is inserted: `handle_account_state_update_proof` emits one
     /// `AccountStateUpdated`, and executing or finalizing the settlement emits only
-    /// `SettlementStatusUpdated`. So the result is this party's leaf, whichever events come
-    /// before or after it.
+    /// `SettlementStatusUpdated`. So the result is this party's leaf.
     #[test]
     fn instant_affirmation_reads_the_affirming_partys_leaf() {
         use crate::polymesh_api::types::pallet_confidential_assets::settlement::SettlementStatus;
 
         // The events of an instant sender affirmation that executes and finalizes the
-        // settlement. This is not v8.2.1's order: v8.2.1 emits `SettlementStatusUpdated`
-        // (`Executed`, then `Finalized`) before `LeafInserted` and `AccountStateUpdated`. The
-        // result doesn't depend on the order.
+        // settlement, in v8.2.1's order: the proof's verification updates the settlement, the
+        // account leaf is inserted, and then the affirmation is recorded.
         let events = [
+            event(ConfidentialAssetsEvent::SettlementStatusUpdated {
+                settlement_ref: decoded(3),
+                status: SettlementStatus::Executed,
+            }),
+            event(ConfidentialAssetsEvent::SettlementStatusUpdated {
+                settlement_ref: decoded(3),
+                status: SettlementStatus::Finalized,
+            }),
             leaf_inserted(12, 4),
             event(ConfidentialAssetsEvent::AccountStateUpdated {
                 leaf_index: 12,
@@ -475,14 +456,6 @@ mod tests {
                     leg_ref: decoded(3),
                 },
             }),
-            event(ConfidentialAssetsEvent::SettlementStatusUpdated {
-                settlement_ref: decoded(3),
-                status: SettlementStatus::Executed,
-            }),
-            event(ConfidentialAssetsEvent::SettlementStatusUpdated {
-                settlement_ref: decoded(3),
-                status: SettlementStatus::Finalized,
-            }),
             event(ConfidentialAssetsEvent::SenderAffirmed {
                 leg_ref: decoded(3),
             }),
@@ -490,10 +463,7 @@ mod tests {
                 leg_ref: decoded(3),
             }),
         ];
-        assert_eq!(
-            account_state_from_events(&events),
-            Some((12, format!("0x{}", "04".repeat(32))))
-        );
+        assert_eq!(read(&events), (12, format!("0x{}", "04".repeat(32))));
     }
 
     /// `settlementRef()` is never null: the reference comes from the last `SettlementCreated`
@@ -512,33 +482,6 @@ mod tests {
         let e = CreateSettlementResult::from_included(&tx).unwrap_err();
         assert_eq!(e.code, ErrorCode::Chain);
         assert_eq!(e.message, missing("create settlement", "SettlementCreated"));
-    }
-
-    /// A settlement reference that doesn't convert is `Chain`, not `DecodeFailed`: the
-    /// transaction has landed, so a caller mustn't read the error as "nothing was submitted" and
-    /// create the settlement again. The message names the block. (A 32-byte reference always
-    /// converts, so this is the error `from_included` builds, checked directly.)
-    #[test]
-    fn a_settlement_ref_that_does_not_convert_is_chain() {
-        let tx = included("create settlement", vec![]);
-        let e = tx.bad_event("SettlementCreated", "cause");
-        assert_eq!(e.code, ErrorCode::Chain);
-        assert_eq!(
-            e.message,
-            format!(
-                "Failed to process create settlement transaction: The SettlementCreated event \
-                 doesn't convert: cause (the transaction was included in block 0x{})",
-                "ab".repeat(32)
-            )
-        );
-        // The conversion itself fails with `DecodeFailed`, which `from_included` doesn't keep.
-        let short: WasmResult<SettlementRef> = from_chain(&[0u8; 31]);
-        let cause = short.unwrap_err();
-        assert_eq!(cause.code, ErrorCode::DecodeFailed);
-        assert_eq!(
-            tx.bad_event("SettlementCreated", &cause.message).code,
-            ErrorCode::Chain
-        );
     }
 
     /// `createAsset` reads the last `AssetCreated` event, as the other results read theirs, and
@@ -577,17 +520,15 @@ pub struct InstantSettlementResult {
 impl InstantSettlementResult {
     /// The settlement of the transaction's last `ConfidentialAssets.SettlementCreated` event, and
     /// the leaf index of every `AccountStateLeafInserted` event, in order. No settlement event is
-    /// `Chain`; a reference that doesn't convert is `DecodeFailed`.
+    /// `Chain`.
     pub(crate) fn from_included(tx: &Included) -> WasmResult<Self> {
-        let settlement_ref = tx
-            .last_event(|event| match event {
-                RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::SettlementCreated {
-                    settlement_ref,
-                    ..
-                }) => Some(settlement_ref.clone()),
-                _ => None,
-            })
-            .ok_or_else(|| tx.missing_event("SettlementCreated"))?;
+        let settlement_ref = tx.last_event("SettlementCreated", |event| match event {
+            RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::SettlementCreated {
+                settlement_ref,
+                ..
+            }) => Some(SettlementRef(settlement_ref.0)),
+            _ => None,
+        })?;
         let leaf_indices = tx
             .events
             .iter()
@@ -600,7 +541,7 @@ impl InstantSettlementResult {
             .collect();
         Ok(InstantSettlementResult {
             block_hash: tx.block_hash,
-            settlement_ref: from_chain(&settlement_ref).map_err(|e| tx.fail(e))?,
+            settlement_ref,
             leaf_indices,
         })
     }

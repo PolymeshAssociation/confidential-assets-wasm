@@ -57,10 +57,10 @@ console.log('');
 
 // 6. Back up the account's keys as a password-encrypted key file (docs/KEY_FILE_FORMAT.md).
 // Persist this file (a download, a database, browser storage), never the mnemonic or the
-// secret keys in the clear. `encryptKeyFile` takes about a second and 128 MiB (scrypt).
+// secret keys in the clear. `encryptKeyFile` is slow by design (README "Backing up keys").
 console.log('6. Backing up the keys as an encrypted key file...');
 const password = 'correct horse battery staple'; // ask the user for it
-const keyFileJson = encryptKeyFile(accountKeys, password, 'Account 0', MasterSeed.DART_KEY_PATH_TEMPLATE.replace('{account}', '0'));
+const keyFileJson = encryptKeyFile(accountKeys, password, 'Account 0', "m/44'/595'/0'/0/0");
 const keyFile = decryptKeyFile(keyFileJson, password);
 console.log('   Key file name:', keyFile.name(), 'path:', keyFile.derivationPath());
 console.log('   Restored public keys:', keyFile.accountKeys().publicKeys().toJson());

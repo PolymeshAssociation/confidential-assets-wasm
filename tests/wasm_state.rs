@@ -6,6 +6,9 @@
 //! pending state. The native tests in `src/account.rs` cover committing, discarding and
 //! round-tripping a real pending state.
 
+mod common;
+
+use common::{code, dart_error};
 use polymesh_dart_wasm::*;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::*;
@@ -24,21 +27,10 @@ fn registration_state() -> AccountAssetState {
     keys.account_asset_registration(
         JsValue::from(1),
         JsValue::from_str(VALID_DID).unchecked_into(),
-        JsValue::UNDEFINED,
+        None,
     )
     .unwrap()
     .account_asset_state()
-}
-
-/// The `code` property of a thrown `DartWasmError`.
-fn code(err: impl Into<JsValue>) -> String {
-    let err = err.into();
-    let err: js_sys::Error = err.dyn_into().expect("errors are Error objects");
-    assert_eq!(String::from(err.name()), "DartWasmError");
-    js_sys::Reflect::get(&err, &JsValue::from_str("code"))
-        .unwrap()
-        .as_string()
-        .expect("code is a string")
 }
 
 #[wasm_bindgen_test]
@@ -46,8 +38,9 @@ fn commit_without_pending_throws_and_keeps_leaf() {
     let mut state: AccountAssetState = registration_state();
     assert_eq!(state.leaf_index(), None);
 
+    let commitment = JsValue::from_str(&state.commitment().unwrap());
     let err = state
-        .commit_pending_state(5)
+        .commit_pending_state_js(JsValue::from(5u64), commitment.clone())
         .expect_err("a registration state has no pending state");
     assert_eq!(code(err), "NoPendingState");
     assert_eq!(state.leaf_index(), None);
@@ -55,7 +48,7 @@ fn commit_without_pending_throws_and_keeps_leaf() {
     // Still usable, and the leaf index is unchanged by a later failed commit too.
     state.set_leaf_index(9);
     let err = state
-        .commit_pending_state(u64::MAX)
+        .commit_pending_state_js(JsValue::from(u64::MAX), commitment)
         .expect_err("still no pending state");
     assert_eq!(code(err), "NoPendingState");
     assert_eq!(state.leaf_index(), Some(9));
@@ -79,17 +72,19 @@ fn set_leaf_index_after_registration() {
 }
 
 /// `setLeafIndex` and `commitPendingState` take only a `bigint` from 0 to 2^64 - 1. wasm-bindgen's
-/// `u64` glue wrapped `-1n` to 2^64 - 1 and `2n ** 64n` to 0, and read `"7"` as 7 and `true` as
+/// `u64` glue wraps `-1n` to 2^64 - 1 and `2n ** 64n` to 0, and reads `"7"` as 7 and `true` as
 /// 1. A bad leaf index is `InvalidInput` naming `leafIndex`, before anything else is checked, and
 /// changes nothing.
 #[wasm_bindgen_test]
 fn leaf_index_params_are_strict_bigints() {
     let js = |expr: &str| js_sys::eval(expr).unwrap();
     let message = |err: JsValue| {
-        assert_eq!(code(err.clone()), "InvalidInput");
-        String::from(err.unchecked_into::<js_sys::Error>().message())
+        let (code, message) = dart_error(err);
+        assert_eq!(code, "InvalidInput");
+        message
     };
     let mut state: AccountAssetState = registration_state();
+    let commitment = JsValue::from_str(&state.commitment().unwrap());
     state.set_leaf_index_js(js("9n")).unwrap();
     for (expr, shown) in [
         ("-1n", "-1n"),
@@ -109,7 +104,9 @@ fn leaf_index_params_are_strict_bigints() {
         assert_eq!(message(err), expected, "setLeafIndex({})", expr);
         // The leaf index is read before the pending state is looked at: `InvalidInput`, not
         // `NoPendingState`.
-        let err = state.commit_pending_state_js(js(expr)).unwrap_err();
+        let err = state
+            .commit_pending_state_js(js(expr), commitment.clone())
+            .unwrap_err();
         assert_eq!(message(err), expected, "commitPendingState({})", expr);
         assert_eq!(state.leaf_index(), Some(9), "{}", expr);
     }
@@ -119,9 +116,34 @@ fn leaf_index_params_are_strict_bigints() {
         assert_eq!(state.leaf_index(), Some(expected), "{}", expr);
     }
     // A valid leaf index with no pending state is still `NoPendingState`.
-    let err = state.commit_pending_state_js(js("5n")).unwrap_err();
+    let err = state
+        .commit_pending_state_js(js("5n"), commitment)
+        .unwrap_err();
     assert_eq!(code(err), "NoPendingState");
     assert_eq!(state.leaf_index(), Some(u64::MAX));
+}
+
+/// `commitPendingState`'s `commitment` is a hex string of 32 bytes, read before the pending state
+/// is looked at. A bad one changes nothing.
+#[wasm_bindgen_test]
+fn commit_pending_state_commitment_is_strict() {
+    let mut state: AccountAssetState = registration_state();
+    state.set_leaf_index(9);
+    for (commitment, expected) in [
+        (JsValue::UNDEFINED, "InvalidInput"),
+        (JsValue::from(5), "InvalidInput"),
+        (JsValue::from_str("0xzz"), "InvalidInput"),
+        (JsValue::from_str("0x0102"), "DecodeFailed"),
+    ] {
+        let (code, message) = dart_error(
+            state
+                .commit_pending_state_js(JsValue::from(5u64), commitment.clone())
+                .unwrap_err(),
+        );
+        assert!(message.starts_with("Invalid commitment: "), "{message}");
+        assert_eq!(code, expected, "{:?}", commitment);
+        assert_eq!(state.leaf_index(), Some(9));
+    }
 }
 
 #[wasm_bindgen_test]

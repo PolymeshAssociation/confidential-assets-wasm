@@ -20,13 +20,12 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::account::check_leg;
 use crate::convert::{
-    parse_account_public_key, parse_account_public_keys, parse_bool, parse_did,
-    parse_encryption_public_key, parse_leg_check, parse_leg_ref, parse_one_of, parse_u32,
-    parse_uint, submitter_context,
+    optional, parse_account_public_key, parse_account_public_keys, parse_bool, parse_did,
+    parse_encryption_public_key, parse_leg_check, parse_leg_ref, parse_one_of, parse_u16,
+    parse_u32, parse_uint, submitter_context,
 };
 use crate::core::codec::{decode_exact, decode_exact_with, hex_decode_with};
 use crate::core::parse::{uint_error, ACCOUNT_RANGE, MNEMONIC_WORDS};
-use crate::recovery::bindings::parse_counter;
 use crate::{
     AccountAssetRegistration, AccountAssetState, BytesLike, DidLike, LegCheck,
     MediatorAffirmationProof, SettlementLegEncrypted,
@@ -42,14 +41,14 @@ const DEFAULT_MNEMONIC_WORDS: u32 = 24;
 ///
 /// # Arguments
 /// * `words` - The number of words: 12, 15, 18, 21 or 24. Defaults to 24 when omitted
-///   (`undefined`).
+///   (`undefined` or `null`).
 ///
 /// The words of the mnemonic are separated by single spaces.
 ///
 /// # Errors
 /// * Throws an `InvalidInput` error if `words` isn't the number 12, 15, 18, 21 or 24
-///   (`Invalid words: expected 12, 15, 18, 21 or 24, not …`). Nothing is coerced: `null`,
-///   `false`, `"12"` and `12.5` are rejected.
+///   (`Invalid words: expected 12, 15, 18, 21 or 24, not …`). Nothing is coerced: `false`,
+///   `"12"` and `12.5` are rejected.
 /// * Throws `Internal` if the system random number generator is unavailable.
 ///
 /// # Example
@@ -59,13 +58,10 @@ const DEFAULT_MNEMONIC_WORDS: u32 = 24;
 /// ```
 #[wasm_bindgen(js_name = generateMnemonic)]
 pub fn generate_mnemonic(
-    #[wasm_bindgen(unchecked_optional_param_type = "number")] words: JsValue,
+    #[wasm_bindgen(unchecked_optional_param_type = "number | null")] words: Option<JsValue>,
 ) -> Result<String, JsValue> {
-    let words = if words.is_undefined() {
-        DEFAULT_MNEMONIC_WORDS
-    } else {
-        parse_one_of(&words, "words", &MNEMONIC_WORDS)?
-    };
+    let words = optional(words, |v| parse_one_of(v, "words", &MNEMONIC_WORDS))?
+        .unwrap_or(DEFAULT_MNEMONIC_WORDS);
     // Each 3 words carry 4 bytes of entropy (plus checksum bits).
     let len = words as usize / 3 * 4;
     let mut entropy = Zeroizing::new([0u8; 32]);
@@ -660,8 +656,8 @@ impl AccountKeys {
     /// # Errors
     /// * Throws `InvalidInput` if `assetId` isn't an integer `number` from 0 to 2^32 - 1, or the
     ///   DID isn't 32 bytes as a `Uint8Array` or hex.
-    /// * Throws an `InvalidInput` error if `counter` isn't `undefined` or a number that is an
-    ///   integer from 0 to 65535. Nothing is coerced.
+    /// * Throws an `InvalidInput` error if `counter` isn't `undefined`, `null` or a number that is
+    ///   an integer from 0 to 65535. Nothing is coerced.
     /// * Throws `ProofFailed` if proof generation fails.
     ///
     /// # Example
@@ -679,12 +675,12 @@ impl AccountKeys {
         &self,
         #[wasm_bindgen(js_name = assetId, unchecked_param_type = "number")] asset_id: JsValue,
         did: DidLike,
-        #[wasm_bindgen(unchecked_optional_param_type = "number")] counter: JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "number | null")] counter: Option<JsValue>,
     ) -> Result<AccountAssetRegistration, JsValue> {
         let mut rng = rand::rngs::OsRng;
         let asset_id = parse_u32(&asset_id, "assetId")?;
         let did = parse_did(&did)?;
-        let counter = parse_counter(&counter)?;
+        let counter = optional(counter, |v| parse_u16(v, "counter"))?.unwrap_or(0);
 
         let params = get_account_curve_tree_parameters();
 
@@ -907,12 +903,15 @@ impl AccountPublicKeys {
     ///   - The 64-byte SCALE encoding (the encryption key, then the account key), as a
     ///     `Uint8Array`, an `ArrayBuffer`, or a hex string with an optional `0x`/`0X` prefix
     ///   - A Polkadot.js `Codec` whose `toU8a()` returns that encoding
-    ///   - An object `{ accountPublicKey, encryptionPublicKey }`, each field in any form the
+    ///   - A plain object `{ accountPublicKey, encryptionPublicKey }`, each field in any form the
     ///     `AccountPublicKey` and `EncryptionPublicKey` constructors accept (the `toJs()` form)
     ///
     /// # Errors
     /// * `InvalidInput` if the input is none of these forms (a number, an array, another key
     ///   class, an object whose getter or `toU8a()` throws), or a hex string isn't hex.
+    /// * In the object form, a field that doesn't parse, or is missing, throws what that key
+    ///   throws on its own (same code), its message prefixed `Invalid accountPublicKey: ` or
+    ///   `Invalid encryptionPublicKey: `.
     /// * `DecodeFailed` if the bytes don't decode as the two keys, or a key is not a point on the
     ///   curve or is the identity, and `TrailingBytes` if data follows them.
     ///
@@ -1227,10 +1226,9 @@ mod vectors {
 
     const VECTORS: &str = include_str!("../tests/vectors/derivation-v1.json");
 
-    /// The number of key entries (those without a `kind`) PR 0 committed.
+    /// The number of key entries (those without a `kind`), which come first in the file.
     const KEY_ENTRIES: usize = 10;
-    /// SHA-256 of the file as PR 0 committed it, which held only the key entries: their pretty
-    /// JSON in field order, plus a newline.
+    /// SHA-256 of the key entries alone: their pretty JSON in field order, plus a newline.
     const KEY_ENTRIES_SHA256: &str =
         "d56001769a4fc98e2d3ecc86154e1f554e2df264527dbc00781a97251ae0aa75";
 
@@ -1303,7 +1301,7 @@ mod vectors {
         (hex_encode(&commitment), hex_encode(&nullifier))
     }
 
-    /// The key entries come first, unchanged: byte for byte what PR 0 committed.
+    /// The key entries come first, and are pinned byte for byte by their SHA-256.
     #[test]
     fn key_entries_unchanged() {
         let all = entries();

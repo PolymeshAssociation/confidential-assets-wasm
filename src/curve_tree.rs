@@ -58,8 +58,8 @@ wasm_codec!(FeeAccountLeafPathAndRoot, path: NativeFeeAccountLeafPathAndRoot, "f
 
 #[wasm_bindgen]
 impl FeeAccountLeafPathAndRoot {
-    /// The block of the fee account tree root this path ends at, read from the path (no request to the
-    /// node). A proof built from it is against this block's root.
+    /// The block of the fee account tree root this path ends at, read from the path (no request to
+    /// the node). A proof built from it is against this block's root.
     ///
     /// # Example
     /// ```javascript
@@ -194,14 +194,15 @@ wasm_codec!(AssetLeafPath, path: NativeAssetLeafPath, "asset leaf path");
 /// path builders for each tree type.
 ///
 /// # Description
-/// `LeafPathBuilder` is a generic helper that manages the collection of tree data (leaves, inner nodes,
-/// and the root) needed to construct a complete path from a target leaf to the root. It automatically
-/// calculates which tree nodes and leaves are necessary for the path based on the target leaf index
-/// and tree height, then stores them in memory for later retrieval and path construction.
+/// `LeafPathBuilder` is a generic helper that manages the collection of tree data (leaves, inner
+/// nodes, and the root) needed to construct a complete path from a target leaf to the root. It
+/// automatically calculates which tree nodes and leaves are necessary for the path based on the
+/// target leaf index and tree height, then stores them in memory for later retrieval and path
+/// construction.
 ///
 /// # Type Parameters
-/// * `L` - The branching factor (arity) of the curve tree. Determines how many children each node can have.
-///   For example, `ASSET_TREE_L = 4` means each node has up to 4 children.
+/// * `L` - The branching factor (arity) of the curve tree. Determines how many children each node
+///   can have. For example, `ASSET_TREE_L = 4` means each node has up to 4 children.
 /// * `M` - The compression parameter for inner nodes. Specifies the maximum number of children
 ///   that can be stored in a compressed inner node structure.
 /// * `C` - The curve tree configuration (e.g., `AssetTreeConfig`, `AccountTreeConfig`).
@@ -330,13 +331,15 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
     /// Creates a new `LeafPathBuilder` instance initialized with the given parameters.
     ///
     /// This method automatically calculates which tree nodes and leaves are required to construct
-    /// a path from the target leaf to the root, and sets up the internal data structures to store them.
+    /// a path from the target leaf to the root, and sets up the internal data structures to store
+    /// them.
     ///
     /// # Arguments
     /// * `leaf_index` - The `LeafIndex` of the target leaf in the tree. This is the leaf for which
     ///   the path will be constructed. Typically obtained from an asset or account state.
-    /// * `height` - The `NodeLevel` representing the height of the tree (number of levels from leaf to root).
-    ///   Read it from the chain (`PolymeshClient.getAccountTreeHeight` / `getAssetTreeHeight`).
+    /// * `height` - The `NodeLevel` representing the height of the tree (number of levels from leaf
+    ///   to root). Read it from the chain (`PolymeshClient.getAccountTreeHeight` /
+    ///   `getAssetTreeHeight`).
     /// * `block_number` - The `BlockNumber` at which the tree state should be captured. All queried
     ///   nodes and leaves should be from this specific block.
     ///
@@ -399,8 +402,9 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
 
     /// Retrieves the list of leaf indices that must be queried from the blockchain.
     ///
-    /// These are all the sibling leaves along the path to the target leaf, plus the target leaf itself.
-    /// All these leaves must be fetched from the blockchain and populated using `set_leaf()`.
+    /// These are all the sibling leaves along the path to the target leaf, plus the target leaf
+    /// itself. All these leaves must be fetched from the blockchain and populated using
+    /// `set_leaf()`.
     ///
     /// # Returns
     /// A `Vec<LeafIndex>` containing all the leaf indices needed. These indices can be used to
@@ -464,12 +468,13 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
     /// for the specified block number.
     ///
     /// # Arguments
-    /// * `root` - A byte slice containing the SCALE-encoded tree root value retrieved from the blockchain.
-    ///   This should be the root at the same block number specified during builder construction.
+    /// * `root` - A byte slice containing the SCALE-encoded tree root value retrieved from the
+    ///   blockchain. This should be the root at the same block number specified during builder
+    ///   construction.
     ///
     /// # Side Effects
-    /// Stores an internal clone of the provided root bytes for later use during path construction.
-    /// The root is decoded first, and nothing is stored if that fails.
+    /// Decodes the root and stores it for path construction; nothing is stored if the decode
+    /// fails.
     ///
     /// # Errors
     /// * `DecodeFailed` if the bytes don't decode as a root (`Failed to decode curve tree root:
@@ -577,7 +582,8 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
     /// Stores an inner node at the specified location, or removes it if `None` is provided.
     ///
     /// This is an alternative to `set_node_at_index()` when you have the `NodeLocation` directly
-    /// rather than its index. This method decodes the provided SCALE-encoded node bytes and stores it.
+    /// rather than its index. This method decodes the provided SCALE-encoded node bytes and stores
+    /// it.
     ///
     /// # Arguments
     /// * `location` - A reference to a `NodeLocation<L>` where the node should be stored.
@@ -745,8 +751,8 @@ type AssetLeafPathBuilderType = CurveTreeWithBackend<
 /// Asset leaf path builder.
 ///
 /// A utility for incrementally building curve tree paths for assets in the asset curve tree.
-/// This builder helps you construct paths by querying on-chain data (leaves, inner nodes, and roots)
-/// and assembling them into a complete path structure.
+/// This builder helps you construct paths by querying on-chain data (leaves, inner nodes, and
+/// roots) and assembling them into a complete path structure.
 ///
 /// # Workflow
 /// 1. Create a new builder with the target leaf index, tree height, and block number
@@ -762,7 +768,7 @@ type AssetLeafPathBuilderType = CurveTreeWithBackend<
 /// ```javascript
 /// const assetCurveTree = await client.getAssetCurveTree();
 /// const blockNumber = await assetCurveTree.getLastBlockNumber();
-/// if (blockNumber === 0) throw new Error("the tree has no root yet");
+/// if (blockNumber === null) throw new Error("the tree has no root yet");
 /// const leafIndex = assetState.leafIndex();
 ///
 /// // Create the builder
@@ -809,10 +815,11 @@ impl AssetLeafPathBuilder {
     /// Creates a new asset leaf path builder.
     ///
     /// # Arguments
-    /// * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from `assetState.leafIndex()`)
+    /// * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from
+    ///   `assetState.leafIndex()`)
     /// * `height` - The height of the tree at `blockNumber`: read it with
-    ///   `PolymeshClient.getAssetTreeHeight(blockNumber)`. The chain grows the tree as it fills (a Polymesh
-    ///   v8.2.1 chain starts at 1), so don't hard-code it.
+    ///   `PolymeshClient.getAssetTreeHeight(blockNumber)`. The chain grows the tree as it fills (a
+    ///   Polymesh v8.2.1 chain starts at 1), so don't hard-code it.
     /// * `blockNumber` - The block number at which to build the path
     ///
     /// # Errors
@@ -824,7 +831,7 @@ impl AssetLeafPathBuilder {
     /// ```javascript
     /// const assetCurveTree = await client.getAssetCurveTree();
     /// const blockNumber = await assetCurveTree.getLastBlockNumber();
-    /// if (blockNumber === 0) throw new Error("the tree has no root yet");
+    /// if (blockNumber === null) throw new Error("the tree has no root yet");
     /// const leafIndex = assetState.leafIndex();
     /// const builder = new AssetLeafPathBuilder(leafIndex, height, blockNumber);
     /// ```
@@ -1097,8 +1104,9 @@ impl AssetLeafPathBuilder {
 
     /// Builds the asset leaf path with the root included.
     ///
-    /// Constructs the complete curve tree path from the target leaf to the root, including the root value.
-    /// This is the most common method used as proofs typically require both the path and the root.
+    /// Constructs the complete curve tree path from the target leaf to the root, including the root
+    /// value. This is the most common method used as proofs typically require both the path and the
+    /// root.
     ///
     /// # Errors
     /// * `InvalidInput` if the root isn't set, or the path can't be built from the leaves and
@@ -1155,11 +1163,12 @@ type AccountLeafPathBuilderType = CurveTreeWithBackend<
 /// Account leaf path builder.
 ///
 /// A utility for incrementally building curve tree paths for accounts in the account curve tree.
-/// This builder helps you construct paths by querying on-chain data (leaves, inner nodes, and roots)
-/// and assembling them into a complete path structure.
+/// This builder helps you construct paths by querying on-chain data (leaves, inner nodes, and
+/// roots) and assembling them into a complete path structure.
 ///
-/// The workflow is identical to `AssetLeafPathBuilder` but operates on the account tree instead of the asset tree.
-/// Account paths are used when generating proofs related to account states (balance commitments, etc.).
+/// The workflow is identical to `AssetLeafPathBuilder` but operates on the account tree instead of
+/// the asset tree. Account paths are used when generating proofs related to account states (balance
+/// commitments, etc.).
 ///
 /// # Workflow
 /// 1. Create a new builder with the target leaf index, tree height, and block number
@@ -1175,7 +1184,7 @@ type AccountLeafPathBuilderType = CurveTreeWithBackend<
 /// ```javascript
 /// const accountCurveTree = await client.getAccountCurveTree();
 /// const blockNumber = await accountCurveTree.getLastBlockNumber();
-/// if (blockNumber === 0) throw new Error("the tree has no root yet");
+/// if (blockNumber === null) throw new Error("the tree has no root yet");
 /// const leafIndex = accountState.leafIndex();
 ///
 /// // Create the builder
@@ -1222,10 +1231,11 @@ impl AccountLeafPathBuilder {
     /// Creates a new account leaf path builder.
     ///
     /// # Arguments
-    /// * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from account state)
+    /// * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from account
+    ///   state)
     /// * `height` - The height of the tree at `blockNumber`: read it with
-    ///   `PolymeshClient.getAccountTreeHeight(blockNumber)`. The chain grows the tree as it fills (a Polymesh
-    ///   v8.2.1 chain starts at 1), so don't hard-code it.
+    ///   `PolymeshClient.getAccountTreeHeight(blockNumber)`. The chain grows the tree as it fills
+    ///   (a Polymesh v8.2.1 chain starts at 1), so don't hard-code it.
     /// * `blockNumber` - The block number at which to build the path
     ///
     /// # Errors
@@ -1237,7 +1247,7 @@ impl AccountLeafPathBuilder {
     /// ```javascript
     /// const accountCurveTree = await client.getAccountCurveTree();
     /// const blockNumber = await accountCurveTree.getLastBlockNumber();
-    /// if (blockNumber === 0) throw new Error("the tree has no root yet");
+    /// if (blockNumber === null) throw new Error("the tree has no root yet");
     /// const leafIndex = accountState.leafIndex();
     /// const builder = new AccountLeafPathBuilder(leafIndex, height, blockNumber);
     /// ```
@@ -1480,8 +1490,8 @@ impl AccountLeafPathBuilder {
 
     /// Builds the account leaf path with the root included.
     ///
-    /// Constructs the complete curve tree path from the target leaf to the root, including the root value.
-    /// This is used when generating zero-knowledge proofs about account states.
+    /// Constructs the complete curve tree path from the target leaf to the root, including the root
+    /// value. This is used when generating zero-knowledge proofs about account states.
     ///
     /// # Errors
     /// * `InvalidInput` if the root isn't set, or the path can't be built from the leaves and

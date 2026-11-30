@@ -21,7 +21,7 @@ pub fn decode_exact_with<T: Decode>(
     match T::decode(&mut input) {
         Ok(value) if input.is_empty() => Ok(value),
         Ok(_) => {
-            // The text `DecodeAll::decode_all` gives, so the messages are unchanged.
+            // The text `DecodeAll::decode_all` gives, v0.1's message.
             let cause = ::codec::Error::from(TRAILING_BYTES).to_string();
             Err(WasmError::trailing_bytes(message(&cause)))
         }
@@ -31,13 +31,6 @@ pub fn decode_exact_with<T: Decode>(
 
 /// `DecodeAll::decode_all`'s error text for data left after the value.
 const TRAILING_BYTES: &str = "Input buffer has still data left after decoding!";
-
-/// `s` without a `0x` or `0X` prefix.
-pub fn strip_hex_prefix(s: &str) -> &str {
-    s.strip_prefix("0x")
-        .or_else(|| s.strip_prefix("0X"))
-        .unwrap_or(s)
-}
 
 /// Decodes a hex string, with an optional `0x` or `0X` prefix and digits in either case. Invalid
 /// hex is `InvalidInput` `Invalid hex string: {cause}`.
@@ -51,7 +44,8 @@ pub fn hex_decode(s: &str) -> WasmResult<Vec<u8>> {
 /// this and then by [`decode_exact_with`], never by a library's own hex parser (polymesh-dart's
 /// `from_str` strips only a lowercase `0x`, and gives one error for bad hex and wrong length).
 pub fn hex_decode_with(s: &str, message: impl FnOnce(&str) -> String) -> WasmResult<Vec<u8>> {
-    hex::decode(strip_hex_prefix(s)).map_err(|e| WasmError::invalid_input(message(&e.to_string())))
+    hex::decode(polymesh_dart::strip_hex_prefix(s))
+        .map_err(|e| WasmError::invalid_input(message(&e.to_string())))
 }
 
 /// `0x` + the lowercase hex of `bytes`.
@@ -88,7 +82,7 @@ mod tests {
         assert!(e.message.starts_with("Bad: "), "{}", e);
     }
 
-    /// The messages are what `DecodeAll::decode_all` gave, so the bindings keep their text.
+    /// The messages are `DecodeAll::decode_all`'s text, v0.1's message.
     #[test]
     fn decode_exact_keeps_decode_all_text() {
         use ::codec::DecodeAll;
@@ -115,14 +109,6 @@ mod tests {
             assert_eq!(e.code, ErrorCode::InvalidInput, "{}", s);
             assert!(e.message.starts_with("Invalid hex string: "), "{}", e);
         }
-    }
-
-    #[test]
-    fn strip_hex_prefix_strips_one_prefix() {
-        assert_eq!(strip_hex_prefix("0xab"), "ab");
-        assert_eq!(strip_hex_prefix("0Xab"), "ab");
-        assert_eq!(strip_hex_prefix("ab"), "ab");
-        assert_eq!(strip_hex_prefix("0x0xab"), "0xab");
     }
 
     #[test]

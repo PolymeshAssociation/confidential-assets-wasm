@@ -21,11 +21,12 @@ use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 use crate::convert::{
-    balance_to_js, parse_balance, parse_did, parse_leg_check, parse_leg_ref, parse_u64,
-    submitter_context,
+    balance_to_js, name_field, parse_balance, parse_did, parse_leg_check, parse_leg_ref,
+    parse_string, parse_u64, submitter_context,
 };
 use crate::core::codec::hex_encode;
 use crate::core::state_format::{decode_state, encode_state};
+use crate::recovery::commitment_from_hex;
 use crate::{
     AccountKeys, AccountLeafPathAndRoot, BalanceLike, BytesLike, DidLike,
     InstantReceiverAffirmationProof, InstantSenderAffirmationProof, NativeAccountLeafPathAndRoot,
@@ -55,7 +56,7 @@ use crate::{
 /// const minted = await issuer.mintAsset(
 ///   accountState.assetMintingProof(issuerKeys, path, issuerDid, 1000n),
 /// );
-/// accountState.commitPendingState(minted.leafIndex());
+/// accountState.commitPendingState(minted.leafIndex(), minted.commitment());
 ///
 /// // Check the balance
 /// console.log('Balance:', accountState.balance());
@@ -87,80 +88,56 @@ impl AccountAssetState {
     }
 
     /// Commits the pending state and sets the leaf index to `leaf_index`, as
-    /// `commitPendingState` does. Fails with `NoPendingState`, changing nothing, if there is no
-    /// pending state. For Rust callers.
-    pub fn commit_pending_state(&mut self, leaf_index: u64) -> WasmResult<()> {
-        let committed = self
-            .inner
+    /// `commitPendingState` does, if the pending state's commitment is `commitment`. Fails,
+    /// changing nothing, with `NoPendingState` if there is no pending state, and with
+    /// `CommitmentMismatch` if its commitment isn't `commitment`. For Rust callers.
+    pub fn commit_pending_state(
+        &mut self,
+        leaf_index: u64,
+        commitment: &AccountStateCommitment,
+    ) -> WasmResult<()> {
+        let pending = self.inner.pending_state.as_ref().ok_or_else(|| {
+            WasmError::no_pending_state(
+                "There is no pending state to commit; build a proof first, or use \
+                 setLeafIndex() after registration",
+            )
+        })?;
+        let pending_commitment = pending
+            .commitment()
+            .map_err(|e| WasmError::internal(format!("Failed to compute commitment: {}", e)))?;
+        if pending_commitment != *commitment {
+            return Err(WasmError::commitment_mismatch(format!(
+                "The pending state's commitment is {}, not {}",
+                commitment_hex_of(&pending_commitment),
+                commitment_hex_of(commitment)
+            )));
+        }
+        self.inner
             .commit_pending_state()
             .map_err(|e| WasmError::internal(format!("Failed to commit pending state: {}", e)))?;
-        if !committed {
-            return Err(WasmError::no_pending_state(
-                "There is no pending state to commit; build a proof first, or use setLeafIndex() after registration",
-            ));
-        }
         self.leaf_index = Some(leaf_index);
         Ok(())
     }
 
-    /// Drops the pending state. Returns whether there was one.
-    pub(crate) fn discard(&mut self) -> bool {
-        self.inner.pending_state.take().is_some()
-    }
-
-    /// The canonical hex of the current state's commitment, as JavaScript's `commitment()`.
-    pub(crate) fn commitment_hex(&self) -> WasmResult<String> {
-        state_commitment_hex(&self.inner.current_state)
-    }
-
-    /// The canonical hex of the pending state's commitment, if there is a pending state.
-    pub(crate) fn pending_commitment_hex(&self) -> WasmResult<Option<String>> {
-        self.inner
-            .pending_state
-            .as_ref()
-            .map(state_commitment_hex)
-            .transpose()
-    }
-
-    /// The canonical hex of the current state's nullifier, as JavaScript's `nullifier()`.
-    pub(crate) fn nullifier_hex(&self) -> WasmResult<String> {
-        let nullifier = self
-            .inner
-            .current_state
-            .nullifier()
-            .map_err(|e| WasmError::internal(format!("Failed to compute nullifier: {}", e)))?;
-        Ok(nullifier_hex_of(&nullifier))
-    }
-
-    /// The current state's pending-transaction counter, as JavaScript's `counter()`.
-    pub(crate) fn counter_value(&self) -> WasmResult<u32> {
-        let counter = self.inner.current_state.counter;
-        u32::try_from(counter).map_err(|_| {
-            WasmError::internal(format!(
-                "Pending transaction counter {} does not fit in a u32",
-                counter
-            ))
+    /// Calls `build` with this state, which builds a proof named `proof`, and maps its failure to
+    /// `ProofFailed` `Failed to generate {proof}: …`. A failed build leaves the pending state as
+    /// it was before the call.
+    fn build_proof<P>(
+        &mut self,
+        proof: &str,
+        build: impl FnOnce(&mut NativeAccountAssetState) -> Result<P, polymesh_dart::Error>,
+    ) -> WasmResult<P> {
+        // DART sets the pending state before it generates the proof.
+        let pending = self.inner.pending_state.clone();
+        build(&mut self.inner).map_err(|e| {
+            self.inner.pending_state = pending;
+            WasmError::proof_failed(format!("Failed to generate {}: {}", proof, e))
         })
     }
 
-    /// The public-only JSON of JavaScript's `toJson()`.
-    pub(crate) fn json(&self) -> WasmResult<String> {
-        let json = StateJson {
-            asset_id: self.inner.asset_id(),
-            balance: self.inner.current_state.balance.to_string(),
-            counter: self.counter_value()?,
-            leaf_index: self.leaf_index.map(|i| i.to_string()),
-            commitment: self.commitment_hex()?,
-            nullifier: self.nullifier_hex()?,
-            has_pending_state: self.inner.pending_state.is_some(),
-        };
-        serde_json::to_string(&json)
-            .map_err(|e| WasmError::internal(format!("Failed to serialize to JSON: {}", e)))
-    }
-
     /// The shared core of the leg proof builders: decrypts `leg_enc` with `keys` in `kind`'s role,
-    /// checks it against `check` (see [`prepare_leg`]), then calls `build` with this state and the
-    /// leg's amount, mapping its failure to `ProofFailed` `Failed to generate {proof}: …`.
+    /// checks it against `check` (see [`prepare_leg`]), then builds the proof with `build`, given
+    /// this state and the leg's amount, as [`Self::build_proof`] does.
     ///
     /// `build` calls the DART constructor, whose argument order differs between proof kinds.
     fn leg_proof<P>(
@@ -172,9 +149,7 @@ impl AccountAssetState {
         build: impl FnOnce(&mut NativeAccountAssetState, Balance) -> Result<P, polymesh_dart::Error>,
     ) -> WasmResult<P> {
         let leg = prepare_leg(keys, leg_enc, check, kind)?;
-        build(&mut self.inner, leg.amount).map_err(|e| {
-            WasmError::proof_failed(format!("Failed to generate {}: {}", kind.proof, e))
-        })
+        self.build_proof(kind.proof, |state| build(state, leg.amount))
     }
 
     /// Builds a sender affirmation proof for the leg `leg_ref`, encrypted as `leg_enc`, as
@@ -380,20 +355,20 @@ pub struct LegCheck {
     pub amount: Option<Balance>,
 }
 
-/// The messages of a leg check's `AssetMismatch` and `AmountMismatch` errors. The messages are
-/// part of the error contract, and `senderAffirmationProof` has always worded them differently.
+/// The messages of a leg check's `AssetMismatch` and `AmountMismatch` errors.
 struct MismatchMessages {
     asset: &'static str,
     amount: &'static str,
 }
 
-/// The mismatch messages of every leg proof builder but the sender affirmations.
+/// The mismatch messages of every leg proof builder but `senderAffirmationProof`.
 const LEG_MISMATCH: MismatchMessages = MismatchMessages {
     asset: "Settlement leg asset id does not match",
     amount: "Settlement leg amount does not match",
 };
 
-/// The mismatch messages of `senderAffirmationProof` and `instantSenderAffirmationProof`.
+/// The mismatch messages of `senderAffirmationProof`: v0.1's wording, kept for callers that
+/// matched v0.1's message text.
 const SENDER_AFFIRM_MISMATCH: MismatchMessages = MismatchMessages {
     asset: "Settlement leg asset ID does not match",
     amount: "Settlement leg amount does not match provided amount",
@@ -439,7 +414,7 @@ const RECEIVER_REVERT: LegProofKind = LegProofKind {
 };
 const INSTANT_SENDER_AFFIRMATION: LegProofKind = LegProofKind {
     role: LegRole::sender,
-    mismatch: &SENDER_AFFIRM_MISMATCH,
+    mismatch: &LEG_MISMATCH,
     proof: "instant sender affirmation proof",
 };
 const INSTANT_RECEIVER_AFFIRMATION: LegProofKind = LegProofKind {
@@ -622,21 +597,30 @@ impl AccountAssetState {
     /// Commits the pending state change to the current state and sets the leaf index.
     ///
     /// After a successful transaction that modifies the account state (e.g., minting,
-    /// affirming a settlement), call this method with the new leaf index from the
-    /// transaction results. This updates the local state to match the on-chain state.
+    /// affirming a settlement), call this method with the new leaf index and the leaf's
+    /// commitment from the transaction results. The pending state is committed only if its
+    /// commitment is that leaf, so the local state stays the one the chain stores.
     ///
     /// # Arguments
     /// * `leafIndex` - The new leaf index from the transaction results. Every value,
     ///   including `2n ** 64n - 1n`, is an ordinary leaf index.
+    /// * `commitment` - The leaf the transaction inserted, from the transaction results, as a hex
+    ///   string (32 bytes, with an optional `0x` or `0X` prefix and digits in either case), as
+    ///   `pendingCommitment()` returns it.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is
-    ///   coerced or wrapped: `-1n`, `2n ** 64n`, `7` and `"7"` all throw).
+    ///   coerced or wrapped: `-1n`, `2n ** 64n`, `7` and `"7"` all throw), or if `commitment`
+    ///   isn't a string of hex.
+    /// * Throws `DecodeFailed` if `commitment` is hex of a length other than 32 bytes.
     /// * Throws `NoPendingState` if there is no pending state (no proof was built since the
     ///   last commit or discard, or the state was just registered: use `setLeafIndex()` for
     ///   that).
+    /// * Throws `CommitmentMismatch` if the pending state's commitment isn't `commitment`: the
+    ///   transaction results are for another proof, or the local state is out of sync. Resync
+    ///   with `applyObservedTransition`.
     ///
-    /// On either error the state, the pending state and the leaf index are left unchanged.
+    /// On any error the state, the pending state and the leaf index are left unchanged.
     ///
     /// # Example
     /// ```javascript
@@ -644,47 +628,46 @@ impl AccountAssetState {
     /// const mintingProof = accountState.assetMintingProof(keys, path, did, 1000n);
     /// const results = await signer.mintAsset(mintingProof);
     ///
-    /// // Commit the pending state with the new leaf index
-    /// accountState.commitPendingState(results.leafIndex());
+    /// // Commit the pending state at the leaf the mint inserted
+    /// accountState.commitPendingState(results.leafIndex(), results.commitment());
     /// ```
     #[wasm_bindgen(js_name = commitPendingState)]
     pub fn commit_pending_state_js(
         &mut self,
         #[wasm_bindgen(js_name = leafIndex, unchecked_param_type = "bigint")] leaf_index: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "string")] commitment: JsValue,
     ) -> Result<(), JsValue> {
         let leaf_index = parse_u64(&leaf_index, "leafIndex")?;
-        Ok(self.commit_pending_state(leaf_index)?)
+        let commitment = parse_string(&commitment, "commitment")
+            .and_then(|s| commitment_from_hex(&s))
+            .map_err(|e| name_field("commitment", e))?;
+        Ok(self.commit_pending_state(leaf_index, &commitment)?)
     }
 
     /// Drops the pending state change, keeping the current state and the leaf index.
     ///
-    /// Use it when the chain refused the transaction a proof was built for (`TransactionRefused`),
-    /// when the transaction was never submitted, and after a proof builder throws: DART sets the
-    /// pending state before generating the proof, so a build that fails partway may still leave
-    /// one. After a `Chain` error the outcome is unknown: keep the pending state and resync.
+    /// Use it when nothing changed on chain: the chain refused the transaction a proof was built
+    /// for, or it was never submitted. With `PolymeshSigner`, that is any error code but `Chain`,
+    /// which is an unknown outcome: keep the pending state and resync (README "Pending state").
     ///
     /// # Returns
     /// `true` if a pending state was dropped, `false` if there was none.
     ///
     /// # Example
     /// ```javascript
+    /// let results;
     /// try {
-    ///   const results = await signer.mintAsset(mintingProof);
-    ///   accountState.commitPendingState(results.leafIndex());
+    ///   results = await signer.mintAsset(mintingProof);
     /// } catch (e) {
-    ///   // Any code but `Chain` means nothing changed on chain: discard. A `Chain` error is an
-    ///   // unknown outcome (the transaction may have landed): keep the pending state, look up
-    ///   // `mintingProof.nullifier()` on chain, and resync with `applyObservedTransition` if it
-    ///   // landed, or discard once you know it didn't.
-    ///   if (e.code !== 'Chain') {
-    ///     accountState.discardPendingState();
-    ///   }
+    ///   // Any code but `Chain` means nothing changed on chain (README "Pending state").
+    ///   if (e.code !== 'Chain') accountState.discardPendingState();
     ///   throw e;
     /// }
+    /// accountState.commitPendingState(results.leafIndex(), results.commitment());
     /// ```
     #[wasm_bindgen(js_name = discardPendingState)]
     pub fn discard_pending_state(&mut self) -> bool {
-        self.discard()
+        self.inner.pending_state.take().is_some()
     }
 
     /// Checks if there is a pending state change that hasn't been committed yet.
@@ -696,7 +679,7 @@ impl AccountAssetState {
     /// # Example
     /// ```javascript
     /// if (accountState.hasPendingState()) {
-    ///   console.log('Warning: Pending state exists. Commit or discard before generating new proofs.');
+    ///   console.log('Pending state exists: commit or discard it before building a new proof.');
     /// }
     /// ```
     #[wasm_bindgen(js_name = hasPendingState)]
@@ -728,8 +711,8 @@ impl AccountAssetState {
     /// const commitment = accountState.commitment(); // '0x…' (64 hex digits)
     /// ```
     #[wasm_bindgen(js_name = commitment)]
-    pub fn commitment(&self) -> Result<String, JsValue> {
-        Ok(self.commitment_hex()?)
+    pub fn commitment(&self) -> WasmResult<String> {
+        state_commitment_hex(&self.inner.current_state)
     }
 
     /// Gets the nullifier of the current state: the value the chain records when a proof spends
@@ -749,15 +732,17 @@ impl AccountAssetState {
     /// const nullifier = accountState.nullifier();
     /// ```
     #[wasm_bindgen(js_name = nullifier)]
-    pub fn nullifier(&self) -> Result<String, JsValue> {
-        Ok(self.nullifier_hex()?)
+    pub fn nullifier(&self) -> WasmResult<String> {
+        let nullifier = self
+            .inner
+            .current_state
+            .nullifier()
+            .map_err(|e| WasmError::internal(format!("Failed to compute nullifier: {}", e)))?;
+        Ok(nullifier_hex_of(&nullifier))
     }
 
     /// Gets the commitment of the pending state: the leaf the chain will insert if the last
     /// proof's transaction succeeds.
-    ///
-    /// A proof builder that throws partway may still leave a pending state (DART sets it before
-    /// generating the proof), so call `discardPendingState()` after a failed build.
     ///
     /// # Returns
     /// The commitment, encoded as by `commitment()`, or `undefined` if there is no pending state.
@@ -771,8 +756,12 @@ impl AccountAssetState {
     /// const next = accountState.pendingCommitment(); // the leaf the mint will insert
     /// ```
     #[wasm_bindgen(js_name = pendingCommitment)]
-    pub fn pending_commitment(&self) -> Result<Option<String>, JsValue> {
-        Ok(self.pending_commitment_hex()?)
+    pub fn pending_commitment(&self) -> WasmResult<Option<String>> {
+        self.inner
+            .pending_state
+            .as_ref()
+            .map(state_commitment_hex)
+            .transpose()
     }
 
     /// Gets the pending-transaction counter of the current state: the number of settlement legs
@@ -789,8 +778,14 @@ impl AccountAssetState {
     /// const counter = accountState.counter();
     /// ```
     #[wasm_bindgen(js_name = counter)]
-    pub fn counter(&self) -> Result<u32, JsValue> {
-        Ok(self.counter_value()?)
+    pub fn counter(&self) -> WasmResult<u32> {
+        let counter = self.inner.current_state.counter;
+        u32::try_from(counter).map_err(|_| {
+            WasmError::internal(format!(
+                "Pending transaction counter {} does not fit in a u32",
+                counter
+            ))
+        })
     }
 
     /// Exports the public values of the account asset state as a JSON string, for logging and
@@ -810,8 +805,11 @@ impl AccountAssetState {
     /// * `hasPendingState` - whether there is a pending state, a boolean.
     ///
     /// # Returns
-    /// A JSON string, such as
-    /// `{"assetId":1,"balance":"1000","counter":0,"leafIndex":"7","commitment":"0x…","nullifier":"0x…","hasPendingState":false}`.
+    /// A JSON string, such as:
+    /// ```json
+    /// {"assetId":1,"balance":"1000","counter":0,"leafIndex":"7","commitment":"0x…",
+    ///  "nullifier":"0x…","hasPendingState":false}
+    /// ```
     ///
     /// # Errors
     /// * Throws `Internal` if the state is corrupted (no valid commitment or nullifier, or a
@@ -822,8 +820,18 @@ impl AccountAssetState {
     /// console.log('Account State:', accountState.toJson());
     /// ```
     #[wasm_bindgen(js_name = toJson)]
-    pub fn to_json(&self) -> Result<String, JsValue> {
-        Ok(self.json()?)
+    pub fn to_json(&self) -> WasmResult<String> {
+        let json = StateJson {
+            asset_id: self.inner.asset_id(),
+            balance: self.inner.current_state.balance.to_string(),
+            counter: self.counter()?,
+            leaf_index: self.leaf_index.map(|i| i.to_string()),
+            commitment: self.commitment()?,
+            nullifier: self.nullifier()?,
+            has_pending_state: self.inner.pending_state.is_some(),
+        };
+        serde_json::to_string(&json)
+            .map_err(|e| WasmError::internal(format!("Failed to serialize to JSON: {}", e)))
     }
 
     /// Generates a zero-knowledge proof for minting new assets to this account.
@@ -847,7 +855,8 @@ impl AccountAssetState {
     ///
     /// # Errors
     /// * Throws `ProofFailed` if the proof generation fails.
-    /// * Throws `InvalidInput` if the amount isn't a valid `BalanceLike`, or the DID isn't 32 bytes.
+    /// * Throws `InvalidInput` if the amount isn't a valid `BalanceLike`, or the DID isn't 32
+    ///   bytes.
     ///
     /// # Example
     /// ```javascript
@@ -863,7 +872,7 @@ impl AccountAssetState {
     /// );
     ///
     /// const results = await issuer.mintAsset(mintingProof);
-    /// issuerAccountState.commitPendingState(results.leafIndex());
+    /// issuerAccountState.commitPendingState(results.leafIndex(), results.commitment());
     /// ```
     #[wasm_bindgen(js_name = assetMintingProof)]
     pub fn asset_minting_proof(
@@ -875,24 +884,14 @@ impl AccountAssetState {
     ) -> Result<AssetMintingProof, JsValue> {
         let did = parse_did(&did)?;
         let amount = parse_balance(&amount, "amount")?;
-        let mut rng = rand::rngs::OsRng;
-
-        let proof = NativeAssetMintingProof::new(
-            &mut rng,
-            &keys.inner,
-            &did.0,
-            &mut self.inner,
-            &path.path,
-            amount,
-        )
-        .map_err(|e| {
-            WasmError::proof_failed(format!("Failed to generate asset minting proof: {}", e))
+        let inner = self.build_proof("asset minting proof", |state| {
+            NativeAssetMintingProof::new(&mut OsRng, &keys.inner, &did.0, state, &path.path, amount)
         })?;
-
-        Ok(AssetMintingProof { inner: proof })
+        Ok(AssetMintingProof { inner })
     }
 
-    /// Generates a zero-knowledge proof for the sender to affirm their participation in a settlement leg.
+    /// Generates a zero-knowledge proof for the sender to affirm their participation in a
+    /// settlement leg.
     ///
     /// As the sender in a confidential asset transfer, you must affirm the settlement leg
     /// by proving you have sufficient balance without revealing the amount. This proof
@@ -934,7 +933,7 @@ impl AccountAssetState {
     /// );
     ///
     /// const results = await sender.senderAffirmation(senderProof);
-    /// senderAccountState.commitPendingState(results.leafIndex());
+    /// senderAccountState.commitPendingState(results.leafIndex(), results.commitment());
     /// ```
     #[wasm_bindgen(js_name = senderAffirmationProof)]
     pub fn sender_affirmation_proof(
@@ -1025,9 +1024,8 @@ impl AccountAssetState {
     ///   `InvalidAffirmationStatusTransition`.
     ///
     /// This method can't see the settlement's or the leg's status on chain. A revert the chain
-    /// refuses still builds a proof and leaves a pending state: if the chain refuses it
-    /// (`TransactionRefused`), call `discardPendingState()`; on `Chain` (an unknown outcome),
-    /// keep it and resync.
+    /// refuses still builds a proof and leaves a pending state: discard it if the chain refuses
+    /// the transaction (README "Pending state").
     ///
     /// The chain's refusals (dispatch errors, Polymesh v8.2.1), for the sender:
     /// * `SettlementAlreadyExecuted` - the settlement is neither pending nor rejected: it has
@@ -1075,21 +1073,15 @@ impl AccountAssetState {
     ///   { assetId }, // no amount: take the leg's
     /// );
     ///
+    /// let results;
     /// try {
-    ///   const results = await sender.senderRevert(revertProof);
-    ///   senderAccountState.commitPendingState(results.leafIndex());
+    ///   results = await sender.senderRevert(revertProof);
     /// } catch (err) {
-    ///   // Refused by the chain (`TransactionRefused`, `err.dispatchError` such as
-    ///   // `'ConfidentialAssets.SettlementAlreadyExecuted'`): nothing changed on chain, so
-    ///   // drop the pending state. A `Chain` error is an unknown outcome (the transaction may
-    ///   // have landed): keep it, look up `revertProof.nullifier()` and resync with
-    ///   // `applyObservedTransition` if it landed, or call `discardPendingState()` once you
-    ///   // know it didn't.
-    ///   if (err.code === 'TransactionRefused') {
-    ///     senderAccountState.discardPendingState();
-    ///   }
+    ///   // Any code but `Chain` means nothing changed on chain (README "Pending state").
+    ///   if (err.code !== 'Chain') senderAccountState.discardPendingState();
     ///   throw err;
     /// }
+    /// senderAccountState.commitPendingState(results.leafIndex(), results.commitment());
     /// ```
     #[wasm_bindgen(js_name = senderRevertAffirmationProof)]
     pub fn sender_revert_affirmation_proof(
@@ -1157,7 +1149,7 @@ impl AccountAssetState {
     /// );
     ///
     /// const results = await receiver.receiverAffirmation(receiverProof);
-    /// receiverAccountState.commitPendingState(results.leafIndex());
+    /// receiverAccountState.commitPendingState(results.leafIndex(), results.commitment());
     /// ```
     #[wasm_bindgen(js_name = receiverAffirmationProof)]
     pub fn receiver_affirmation_proof(
@@ -1222,7 +1214,7 @@ impl AccountAssetState {
     /// );
     ///
     /// const results = await receiver.receiverClaim(claimProof);
-    /// receiverAccountState.commitPendingState(results.leafIndex());
+    /// receiverAccountState.commitPendingState(results.leafIndex(), results.commitment());
     ///
     /// // The receiver's balance is now updated with the transferred amount
     /// console.log('New balance:', receiverAccountState.balance());
@@ -1261,14 +1253,14 @@ impl AccountAssetState {
     ///
     /// This method checks only that `counter()` is above 0; it can't see the settlement's or the
     /// leg's status on chain. A revert the chain refuses still builds a proof and leaves a pending
-    /// state: if the chain refuses it (`TransactionRefused`), call `discardPendingState()`; on
-    /// `Chain` (an unknown outcome), keep it and resync.
+    /// state: discard it if the chain refuses the transaction (README "Pending state").
     ///
     /// Submit the proof with `PolymeshSigner.receiverRevert()`, or as the
     /// `confidentialAssets.receiverRevertAffirmation` extrinsic with Polkadot.js
     /// (`proof.toHex()`).
     ///
-    /// It takes the same arguments as `receiverAffirmationProof()`, and checks them in the same order.
+    /// It takes the same arguments as `receiverAffirmationProof()`, and checks them in the same
+    /// order.
     ///
     /// The chain's refusals (dispatch errors, Polymesh v8.2.1), for the receiver:
     /// * `SettlementAlreadyExecuted` - the settlement is neither pending nor rejected: it has
@@ -1315,21 +1307,15 @@ impl AccountAssetState {
     ///   { assetId }, // no amount: take the leg's
     /// );
     ///
+    /// let results;
     /// try {
-    ///   const results = await receiver.receiverRevert(revertProof);
-    ///   receiverAccountState.commitPendingState(results.leafIndex());
+    ///   results = await receiver.receiverRevert(revertProof);
     /// } catch (err) {
-    ///   // Refused by the chain (`TransactionRefused`, `err.dispatchError` such as
-    ///   // `'ConfidentialAssets.SettlementAlreadyExecuted'`): nothing changed on chain, so
-    ///   // drop the pending state. A `Chain` error is an unknown outcome (the transaction may
-    ///   // have landed): keep it, look up `revertProof.nullifier()` and resync with
-    ///   // `applyObservedTransition` if it landed, or call `discardPendingState()` once you
-    ///   // know it didn't.
-    ///   if (err.code === 'TransactionRefused') {
-    ///     receiverAccountState.discardPendingState();
-    ///   }
+    ///   // Any code but `Chain` means nothing changed on chain (README "Pending state").
+    ///   if (err.code !== 'Chain') receiverAccountState.discardPendingState();
     ///   throw err;
     /// }
+    /// receiverAccountState.commitPendingState(results.leafIndex(), results.commitment());
     /// ```
     #[wasm_bindgen(js_name = receiverRevertAffirmationProof)]
     pub fn receiver_revert_affirmation_proof(
@@ -1390,14 +1376,14 @@ impl AccountAssetState {
     /// refuses this one with `NotLastPendingAffirmation`.
     ///
     /// This method can't see the settlement on chain. A refused affirmation still builds a proof
-    /// and leaves a pending state, and the refused transaction changes nothing on chain: if the
-    /// chain refuses it, call `discardPendingState()`.
+    /// and leaves a pending state: discard it if the chain refuses the transaction (README
+    /// "Pending state").
     ///
     /// Submit the proof with `PolymeshSigner.instantSenderAffirmation()`, or as the
     /// `confidentialAssets.instantSenderAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
     ///
-    /// It takes the same arguments as `senderAffirmationProof()`, and checks them in the same order,
-    /// with the same errors.
+    /// It takes the same arguments as `senderAffirmationProof()`, and checks them in the same
+    /// order, with the same errors.
     ///
     /// # Arguments
     /// * `keys` - The account keys proving ownership of this account.
@@ -1446,21 +1432,15 @@ impl AccountAssetState {
     ///   { assetId }, // no amount: take the leg's
     /// );
     ///
+    /// let results;
     /// try {
-    ///   const results = await sender.instantSenderAffirmation(proof);
-    ///   senderAccountState.commitPendingState(results.leafIndex());
+    ///   results = await sender.instantSenderAffirmation(proof);
     /// } catch (err) {
-    ///   // Refused by the chain (`TransactionRefused`, `err.dispatchError` such as
-    ///   // `'ConfidentialAssets.NotLastPendingAffirmation'`): nothing changed on chain, so
-    ///   // drop the pending state. A `Chain` error is an unknown outcome (the transaction may
-    ///   // have landed): keep it, look up `proof.nullifier()` and resync with
-    ///   // `applyObservedTransition` if it landed, or call `discardPendingState()` once you
-    ///   // know it didn't.
-    ///   if (err.code === 'TransactionRefused') {
-    ///     senderAccountState.discardPendingState();
-    ///   }
+    ///   // Any code but `Chain` means nothing changed on chain (README "Pending state").
+    ///   if (err.code !== 'Chain') senderAccountState.discardPendingState();
     ///   throw err;
     /// }
+    /// senderAccountState.commitPendingState(results.leafIndex(), results.commitment());
     /// ```
     #[wasm_bindgen(js_name = instantSenderAffirmationProof)]
     pub fn instant_sender_affirmation_proof(
@@ -1524,15 +1504,15 @@ impl AccountAssetState {
     /// refuses this one with `NotLastPendingAffirmation`.
     ///
     /// This method can't see the settlement on chain. A refused affirmation still builds a proof
-    /// and leaves a pending state, and the refused transaction changes nothing on chain: if the
-    /// chain refuses it, call `discardPendingState()`.
+    /// and leaves a pending state: discard it if the chain refuses the transaction (README
+    /// "Pending state").
     ///
     /// Submit the proof with `PolymeshSigner.instantReceiverAffirmation()`, or as the
     /// `confidentialAssets.instantReceiverAffirmation` extrinsic with Polkadot.js
     /// (`proof.toHex()`).
     ///
-    /// It takes the same arguments as `receiverAffirmationProof()`, and checks them in the same order,
-    /// with the same errors.
+    /// It takes the same arguments as `receiverAffirmationProof()`, and checks them in the same
+    /// order, with the same errors.
     ///
     /// # Arguments
     /// * `keys` - The account keys proving ownership of this account.
@@ -1580,21 +1560,15 @@ impl AccountAssetState {
     ///   { assetId }, // no amount: take the leg's
     /// );
     ///
+    /// let results;
     /// try {
-    ///   const results = await receiver.instantReceiverAffirmation(proof);
-    ///   receiverAccountState.commitPendingState(results.leafIndex());
+    ///   results = await receiver.instantReceiverAffirmation(proof);
     /// } catch (err) {
-    ///   // Refused by the chain (`TransactionRefused`, `err.dispatchError` such as
-    ///   // `'ConfidentialAssets.NotLastPendingAffirmation'`): nothing changed on chain, so
-    ///   // drop the pending state. A `Chain` error is an unknown outcome (the transaction may
-    ///   // have landed): keep it, look up `proof.nullifier()` and resync with
-    ///   // `applyObservedTransition` if it landed, or call `discardPendingState()` once you
-    ///   // know it didn't.
-    ///   if (err.code === 'TransactionRefused') {
-    ///     receiverAccountState.discardPendingState();
-    ///   }
+    ///   // Any code but `Chain` means nothing changed on chain (README "Pending state").
+    ///   if (err.code !== 'Chain') receiverAccountState.discardPendingState();
     ///   throw err;
     /// }
+    /// receiverAccountState.commitPendingState(results.leafIndex(), results.commitment());
     /// ```
     #[wasm_bindgen(js_name = instantReceiverAffirmationProof)]
     pub fn instant_receiver_affirmation_proof(
@@ -1751,7 +1725,7 @@ impl AccountAssetRegistration {
 /// ```javascript
 /// const mintingProof = accountState.assetMintingProof(keys, path, did, 1000000n);
 /// const results = await issuer.mintAsset(mintingProof);
-/// accountState.commitPendingState(results.leafIndex());
+/// accountState.commitPendingState(results.leafIndex(), results.commitment());
 /// ```
 #[wasm_bindgen]
 pub struct AssetMintingProof {
@@ -1792,13 +1766,13 @@ mod tests {
         let state = AccountAssetState::new(native);
         ledger.insert_account_leaf(&proof.account_state_commitment);
 
-        let commitment = state.commitment_hex().expect("commitment");
+        let commitment = state.commitment().expect("commitment");
         assert_eq!(commitment, dart_hex(&proof.account_state_commitment));
         // 32 bytes (a compressed point), lowercase, `0x`-prefixed.
         assert_eq!(commitment.len(), 2 + 64);
         assert!(commitment.starts_with("0x"));
         assert_eq!(commitment, commitment.to_lowercase());
-        assert_eq!(state.pending_commitment_hex().expect("no pending"), None);
+        assert_eq!(state.pending_commitment().expect("no pending"), None);
     }
 
     #[test]
@@ -1809,16 +1783,16 @@ mod tests {
 
         let mut state = AccountAssetState::new(holder.state.clone());
         assert_eq!(
-            state.pending_commitment_hex().expect("pending"),
+            state.pending_commitment().expect("pending"),
             Some(next.clone())
         );
-        assert_ne!(state.commitment_hex().expect("commitment"), next);
+        assert_ne!(state.commitment().expect("commitment"), next);
 
         state
-            .commit_pending_state(9)
+            .commit_pending_state(9, &minting.account_state_commitment())
             .expect("commit the minted state");
-        assert_eq!(state.commitment_hex().expect("commitment"), next);
-        assert_eq!(state.pending_commitment_hex().expect("no pending"), None);
+        assert_eq!(state.commitment().expect("commitment"), next);
+        assert_eq!(state.pending_commitment().expect("no pending"), None);
 
         // It is the leaf the chain inserts: a proof against that leaf verifies.
         holder.commit(&mut ledger, &minting);
@@ -1832,7 +1806,7 @@ mod tests {
     fn nullifier_changes_after_commit() {
         let (mut ledger, _asset, mut holder, _) = setup("issuer", "investor");
         let before = AccountAssetState::new(holder.state.clone())
-            .nullifier_hex()
+            .nullifier()
             .expect("nullifier");
         let minting = mint(&ledger, &mut holder, 1000);
         // The proof spends the current state, so it reveals the state's nullifier.
@@ -1842,7 +1816,7 @@ mod tests {
 
         holder.commit(&mut ledger, &minting);
         let after = AccountAssetState::new(holder.state.clone())
-            .nullifier_hex()
+            .nullifier()
             .expect("nullifier");
         assert_ne!(after, before);
         let next = mint(&ledger, &mut holder, 1);
@@ -1855,7 +1829,7 @@ mod tests {
         let minting = mint(&ledger, &mut issuer, 1000);
         issuer.commit(&mut ledger, &minting);
         let state = AccountAssetState::new(issuer.state.clone());
-        assert_eq!(state.counter_value().expect("counter"), 0);
+        assert_eq!(state.counter().expect("counter"), 0);
 
         let (leg_ref, leg_enc) = settle(&ledger, &issuer, &investor, &asset, 400);
         let path = ledger.account_path(issuer.leaf_index);
@@ -1871,7 +1845,7 @@ mod tests {
         .expect("sender affirmation proof");
         issuer.commit(&mut ledger, &proof);
         let state = AccountAssetState::new(issuer.state.clone());
-        assert_eq!(state.counter_value().expect("counter"), 1);
+        assert_eq!(state.counter().expect("counter"), 1);
     }
 
     #[test]
@@ -1893,7 +1867,7 @@ mod tests {
         .expect("receiver affirmation proof");
         investor.commit(&mut ledger, &proof);
         let mut state = AccountAssetState::new(investor.state.clone());
-        assert_eq!(state.counter_value().expect("counter"), 1);
+        assert_eq!(state.counter().expect("counter"), 1);
 
         // Revert it.
         let path = ledger.account_path(investor.leaf_index);
@@ -1914,10 +1888,10 @@ mod tests {
             .expect("receiver revert verifies");
         let leaf_index = ledger.insert_account_leaf(&revert.account_state_commitment());
         state
-            .commit_pending_state(leaf_index)
+            .commit_pending_state(leaf_index, &revert.account_state_commitment())
             .expect("commit the reverted state");
 
-        assert_eq!(state.counter_value().expect("counter"), 0);
+        assert_eq!(state.counter().expect("counter"), 0);
         assert_eq!(state.inner.current_state.balance, 0);
         assert_eq!(state.leaf_index(), Some(leaf_index));
     }
@@ -1953,10 +1927,10 @@ mod tests {
             .expect("instant sender affirmation verifies");
         let leaf_index = ledger.insert_account_leaf(&send.account_state_commitment());
         sender
-            .commit_pending_state(leaf_index)
+            .commit_pending_state(leaf_index, &send.account_state_commitment())
             .expect("commit the sent state");
         assert_eq!(sender.inner.current_state.balance, 600);
-        assert_eq!(sender.counter_value().expect("counter"), 0);
+        assert_eq!(sender.counter().expect("counter"), 0);
 
         let mut receiver = AccountAssetState::new(investor.state.clone());
         let path = ledger.account_path(investor.leaf_index);
@@ -1978,10 +1952,10 @@ mod tests {
             .expect("instant receiver affirmation verifies");
         let leaf_index = ledger.insert_account_leaf(&receive.account_state_commitment());
         receiver
-            .commit_pending_state(leaf_index)
+            .commit_pending_state(leaf_index, &receive.account_state_commitment())
             .expect("commit the received state");
         assert_eq!(receiver.inner.current_state.balance, 400);
-        assert_eq!(receiver.counter_value().expect("counter"), 0);
+        assert_eq!(receiver.counter().expect("counter"), 0);
     }
 
     #[test]
@@ -2031,7 +2005,7 @@ mod tests {
         assert_eq!(err.code, ErrorCode::AssetMismatch);
         assert_eq!(err.message, "Settlement leg asset id does not match");
 
-        // The sender affirmations word the mismatches their own way.
+        // The sender affirmation words the mismatches its own way.
         let err = prepare_leg(&issuer.keys, &leg_enc, wrong, &SENDER_AFFIRMATION)
             .expect_err("another asset");
         assert_eq!(err.code, ErrorCode::AssetMismatch);
@@ -2099,10 +2073,9 @@ mod tests {
         for (kind, role, proof) in kinds {
             assert_eq!((kind.role)(), role, "{proof}");
             assert_eq!(kind.proof, proof);
-            let sender_affirmation = proof.ends_with("sender affirmation proof");
             assert_eq!(
                 kind.mismatch.asset,
-                if sender_affirmation {
+                if proof == "sender affirmation proof" {
                     SENDER_AFFIRM_MISMATCH.asset
                 } else {
                     LEG_MISMATCH.asset
@@ -2112,9 +2085,9 @@ mod tests {
         }
     }
 
-    /// The five leg proofs that were reachable only through the bindings build natively too: a
-    /// whole transfer (both affirmations, the claim and the counter update), then a sender's
-    /// revert of a second leg, each proof verifying against the ledger.
+    /// The leg proofs build natively: a whole transfer (both affirmations, the claim and the
+    /// counter update), then a sender's revert of a second leg, each proof verifying against the
+    /// ledger.
     #[test]
     fn native_leg_proofs_verify() {
         let (mut ledger, asset, mut issuer, investor) = setup("issuer", "investor");
@@ -2135,7 +2108,9 @@ mod tests {
                       state: &mut AccountAssetState,
                       commitment: AccountStateCommitment| {
             let leaf_index = ledger.insert_account_leaf(&commitment);
-            state.commit_pending_state(leaf_index).expect("commit");
+            state
+                .commit_pending_state(leaf_index, &commitment)
+                .expect("commit");
         };
         let path = |ledger: &TestLedger, state: &AccountAssetState| {
             ledger.account_path(state.leaf_index().expect("a leaf"))
@@ -2168,7 +2143,7 @@ mod tests {
             .expect("receiver claim verifies");
         commit(&mut ledger, &mut receiver, proof.account_state_commitment());
         assert_eq!(receiver.inner.current_state.balance, 400);
-        assert_eq!(receiver.counter_value().expect("counter"), 0);
+        assert_eq!(receiver.counter().expect("counter"), 0);
 
         let p = path(&ledger, &sender);
         let proof = sender
@@ -2179,7 +2154,7 @@ mod tests {
             .expect("sender counter update verifies");
         commit(&mut ledger, &mut sender, proof.account_state_commitment());
         assert_eq!(sender.inner.current_state.balance, 600);
-        assert_eq!(sender.counter_value().expect("counter"), 0);
+        assert_eq!(sender.counter().expect("counter"), 0);
 
         // A second leg, affirmed then reverted: the amount comes back.
         let (leg_ref, leg_enc) = settle(&ledger, &issuer, &investor, &asset, 100);
@@ -2201,7 +2176,7 @@ mod tests {
             .expect("sender revert verifies");
         commit(&mut ledger, &mut sender, proof.account_state_commitment());
         assert_eq!(sender.inner.current_state.balance, 600);
-        assert_eq!(sender.counter_value().expect("counter"), 0);
+        assert_eq!(sender.counter().expect("counter"), 0);
     }
 
     /// A proof DART refuses to build is `ProofFailed`, worded with the proof kind's name, and
@@ -2235,9 +2210,9 @@ mod tests {
         let (_ledger, _asset, holder, _) = setup("issuer", "investor");
         let mut state = AccountAssetState::new(holder.state);
         state.inner.current_state.counter = u64::from(u32::MAX);
-        assert_eq!(state.counter_value().expect("fits"), u32::MAX);
+        assert_eq!(state.counter().expect("fits"), u32::MAX);
         state.inner.current_state.counter = u64::from(u32::MAX) + 1;
-        let err = state.counter_value().expect_err("wider than a u32");
+        let err = state.counter().expect_err("wider than a u32");
         assert_eq!(err.code, ErrorCode::Internal);
     }
 
@@ -2246,7 +2221,7 @@ mod tests {
         let (ledger, _asset, mut holder, _) = setup("issuer", "investor");
         let state = AccountAssetState::new(holder.state.clone());
         let json: serde_json::Value =
-            serde_json::from_str(&state.json().expect("json")).expect("valid JSON");
+            serde_json::from_str(&state.to_json().expect("json")).expect("valid JSON");
         assert_eq!(
             json,
             serde_json::json!({
@@ -2254,21 +2229,23 @@ mod tests {
                 "balance": "0",
                 "counter": 0,
                 "leafIndex": null,
-                "commitment": state.commitment_hex().expect("commitment"),
-                "nullifier": state.nullifier_hex().expect("nullifier"),
+                "commitment": state.commitment().expect("commitment"),
+                "nullifier": state.nullifier().expect("nullifier"),
                 "hasPendingState": false,
             })
         );
 
-        mint(&ledger, &mut holder, 1000);
+        let minting = mint(&ledger, &mut holder, 1000);
         let mut state = AccountAssetState::new(holder.state.clone());
-        let pending = state.json().expect("json");
+        let pending = state.to_json().expect("json");
         assert!(
             pending.ends_with(r#","hasPendingState":true}"#),
             "{pending}"
         );
-        state.commit_pending_state(u64::MAX).expect("commit");
-        let text = state.json().expect("json");
+        state
+            .commit_pending_state(u64::MAX, &minting.account_state_commitment())
+            .expect("commit");
+        let text = state.to_json().expect("json");
         // The fields are in the documented order, and the u64s are decimal strings.
         let head = r#"{"assetId":0,"balance":"1000","counter":0,"leafIndex":"18446744073709551615","commitment":"0x"#;
         assert!(text.starts_with(head), "{text}");
@@ -2297,12 +2274,13 @@ mod tests {
 
     #[test]
     fn commit_without_pending_throws_and_keeps_leaf() {
-        let (_ledger, _asset, holder, _) = setup("issuer", "investor");
-        let mut state = AccountAssetState::new(holder.state);
+        let (ledger, _asset, mut holder, _) = setup("issuer", "investor");
+        let mut state = AccountAssetState::new(holder.state.clone());
         assert!(!state.has_pending_state());
 
+        let minting = mint(&ledger, &mut holder, 1000);
         let err = state
-            .commit_pending_state(5)
+            .commit_pending_state(5, &minting.account_state_commitment())
             .expect_err("no pending state to commit");
         assert_eq!(err.code, ErrorCode::NoPendingState);
         assert_eq!(state.leaf_index(), None);
@@ -2311,23 +2289,77 @@ mod tests {
     #[test]
     fn commit_then_commit_again_throws() {
         let (ledger, _asset, mut holder, _) = setup("issuer", "investor");
-        mint(&ledger, &mut holder, 1000);
+        let minting = mint(&ledger, &mut holder, 1000);
         let mut state = AccountAssetState::new(holder.state.clone());
         assert!(state.has_pending_state());
 
         state
-            .commit_pending_state(7)
+            .commit_pending_state(7, &minting.account_state_commitment())
             .expect("commit the minted state");
         assert_eq!(state.leaf_index(), Some(7));
         assert_eq!(state.inner.current_state.balance, 1000);
         assert!(!state.has_pending_state());
 
         let err = state
-            .commit_pending_state(8)
+            .commit_pending_state(8, &minting.account_state_commitment())
             .expect_err("the pending state was already committed");
         assert_eq!(err.code, ErrorCode::NoPendingState);
         assert_eq!(state.leaf_index(), Some(7));
         assert_eq!(state.inner.current_state.balance, 1000);
+    }
+
+    /// A commitment other than the pending state's is `CommitmentMismatch`, and changes nothing.
+    #[test]
+    fn commit_checks_the_commitment() {
+        let (ledger, _asset, mut holder, mut investor) = setup("issuer", "investor");
+        let other = mint(&ledger, &mut investor, 5);
+        let minting = mint(&ledger, &mut holder, 1000);
+        let mut state = AccountAssetState::new(holder.state.clone());
+        state.set_leaf_index(3);
+
+        let err = state
+            .commit_pending_state(7, &other.account_state_commitment())
+            .expect_err("not the pending state's commitment");
+        assert_eq!(err.code, ErrorCode::CommitmentMismatch);
+        assert_eq!(state.leaf_index(), Some(3));
+        assert_eq!(state.inner.current_state.balance, 0);
+        assert_eq!(
+            state.pending_commitment().expect("pending"),
+            Some(dart_hex(&minting.account_state_commitment()))
+        );
+
+        state
+            .commit_pending_state(7, &minting.account_state_commitment())
+            .expect("the pending state's commitment");
+        assert_eq!(state.inner.current_state.balance, 1000);
+    }
+
+    /// A proof that DART fails to build after it has set a new pending state leaves the pending
+    /// state the account had before.
+    #[test]
+    fn failed_build_keeps_the_pending_state() {
+        let (ledger, _asset, mut holder, other) = setup("issuer", "investor");
+        let minting = mint(&ledger, &mut holder, 1000);
+        let mut state = AccountAssetState::new(holder.state.clone());
+        let before = state.pending_commitment().expect("pending");
+        assert_eq!(before, Some(dart_hex(&minting.account_state_commitment())));
+
+        // The path is to the other account's leaf, so DART fails once it has set the pending
+        // state.
+        let path = ledger.account_path(other.leaf_index);
+        let err = state
+            .build_proof::<NativeAssetMintingProof>("asset minting proof", |state| {
+                NativeAssetMintingProof::new(&mut OsRng, &holder.keys, &DID, state, &path, 5)
+            })
+            .expect_err("the path isn't to this account's leaf");
+        assert_eq!(err.code, ErrorCode::ProofFailed);
+        assert!(
+            err.message
+                .starts_with("Failed to generate asset minting proof: "),
+            "{}",
+            err.message
+        );
+        assert_eq!(state.pending_commitment().expect("pending"), before);
     }
 
     #[test]
@@ -2337,9 +2369,9 @@ mod tests {
         let mut state = AccountAssetState::new(holder.state.clone());
         state.set_leaf_index(3);
 
-        assert!(state.discard(), "a pending state was dropped");
+        assert!(state.discard_pending_state(), "a pending state was dropped");
         assert!(!state.has_pending_state());
-        assert!(!state.discard(), "nothing left to drop");
+        assert!(!state.discard_pending_state(), "nothing left to drop");
         assert_eq!(state.inner.current_state.balance, 0);
         assert_eq!(state.leaf_index(), Some(3));
     }
@@ -2347,11 +2379,11 @@ mod tests {
     #[test]
     fn max_leaf_index_is_an_ordinary_index() {
         let (ledger, _asset, mut holder, _) = setup("issuer", "investor");
-        mint(&ledger, &mut holder, 1000);
+        let minting = mint(&ledger, &mut holder, 1000);
         let mut state = AccountAssetState::new(holder.state.clone());
 
         state
-            .commit_pending_state(u64::MAX)
+            .commit_pending_state(u64::MAX, &minting.account_state_commitment())
             .expect("u64::MAX is just a large index");
         assert_eq!(state.leaf_index(), Some(u64::MAX));
         assert_eq!(state.inner.current_state.balance, 1000);
@@ -2360,28 +2392,25 @@ mod tests {
     #[test]
     fn state_roundtrip_with_pending() {
         let (ledger, _asset, mut holder, _) = setup("issuer", "investor");
-        mint(&ledger, &mut holder, 1000);
+        let minting = mint(&ledger, &mut holder, 1000);
         let mut state = AccountAssetState::new(holder.state.clone());
         state.set_leaf_index(2);
-        let pending = state.pending_commitment_hex().expect("pending");
+        let pending = state.pending_commitment().expect("pending");
         assert!(pending.is_some());
 
         let mut restored = AccountAssetState::from_bytes(&state.to_bytes()).expect("round-trips");
         assert!(restored.has_pending_state());
-        assert_eq!(restored.pending_commitment_hex().expect("pending"), pending);
+        assert_eq!(restored.pending_commitment().expect("pending"), pending);
         assert_eq!(restored.leaf_index(), Some(2));
         assert_eq!(restored.inner.current_state.balance, 0);
 
         restored
-            .commit_pending_state(9)
+            .commit_pending_state(9, &minting.account_state_commitment())
             .expect("commit the restored pending state");
         assert!(!restored.has_pending_state());
         assert_eq!(restored.inner.current_state.balance, 1000);
         assert_eq!(restored.leaf_index(), Some(9));
-        assert_eq!(
-            restored.commitment_hex().expect("commitment"),
-            pending.unwrap()
-        );
+        assert_eq!(restored.commitment().expect("commitment"), pending.unwrap());
     }
 
     #[test]

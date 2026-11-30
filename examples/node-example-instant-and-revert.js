@@ -1,7 +1,7 @@
 // Node.js example: instant affirmations and reverts, against a local development chain.
 // Run with: node examples/node-example-instant-and-revert.js
 //
-// Three single-leg settlements from an issuer to an investor:
+// Four single-leg settlements from an issuer to an investor:
 // 1. The issuer affirms, then the investor affirms with an instant receiver affirmation, the
 //    last pending affirmation, which executes the settlement and credits the investor at once.
 //    The issuer then updates its counter.
@@ -56,7 +56,7 @@ function leafIndexOf(state) {
 
 /**
  * Submits the transaction of a proof just built from `state`, then commits the state's pending
- * update at the leaf the transaction inserted, or discards it if the transaction fails.
+ * update at the leaf the transaction inserted, or discards it unless the outcome is unknown.
  * @param {AccountAssetState} state
  * @param {() => Promise<AccountStateResult>} submit
  */
@@ -65,22 +65,12 @@ async function submitAndCommit(state, submit) {
     try {
         results = await submit();
     } catch (e) {
-        // A transaction the chain refused (`TransactionRefused`, the dispatch error in
-        // `e.dispatchError`) changed nothing on chain: drop the pending update. A `Chain` error
-        // is an unknown outcome (the transaction may have landed): keep the pending update, look
-        // up the proof's `nullifier()` on chain, and resync the state with
-        // `applyObservedTransition` if it landed, or call `discardPendingState()` once you know
-        // it didn't. This example only reports it.
-        if (e instanceof Error && 'code' in e && e.code === 'TransactionRefused') {
-            state.discardPendingState();
-        }
+        // Any code but `Chain` means nothing changed on chain (README "Pending state").
+        if (!(e instanceof Error && 'code' in e && e.code === 'Chain')) state.discardPendingState();
         throw e;
     }
-    state.commitPendingState(results.leafIndex());
-    // The leaf the chain inserted must be the committed state's commitment.
-    if (results.commitment() !== state.commitment()) {
-        throw new Error('The committed state does not match the leaf the chain inserted');
-    }
+    // Commits only if the leaf the chain inserted is the pending state's commitment.
+    state.commitPendingState(results.leafIndex(), results.commitment());
     return results;
 }
 

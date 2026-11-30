@@ -4,9 +4,12 @@
 //! `AccountPublicKeys` an `{ accountPublicKey, encryptionPublicKey }` object), the on-curve check,
 //! and the eager `setRoot` decode.
 
+mod common;
+
 use codec::Decode as _;
+use common::{code, dart_error};
 use polymesh_dart_wasm::*;
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::JsValue;
 use wasm_bindgen_test::*;
 
 const ABANDON_ABOUT: &str =
@@ -18,17 +21,6 @@ fn public_keys() -> AccountPublicKeys {
         .derive_account_keys(JsValue::from(0.0))
         .unwrap()
         .public_keys()
-}
-
-/// The `code` property of a thrown `DartWasmError`.
-fn code(err: impl Into<JsValue>) -> String {
-    let err = err.into();
-    let err: js_sys::Error = err.dyn_into().expect("errors are Error objects");
-    assert_eq!(String::from(err.name()), "DartWasmError");
-    js_sys::Reflect::get(&err, &JsValue::from_str("code"))
-        .unwrap()
-        .as_string()
-        .expect("code is a string")
 }
 
 /// The code of the error `result` holds.
@@ -281,8 +273,8 @@ fn public_key_constructors_accept_hex_and_codec() {
     assert_eq!(code_of(AccountPublicKey::from_hex("0x")), "DecodeFailed");
 }
 
-/// B7: a key of another class is `InvalidInput`, though `EncryptionPublicKey` has the same
-/// encoded length as `AccountPublicKey`.
+/// A key of another class is `InvalidInput`, though `EncryptionPublicKey` has the same encoded
+/// length as `AccountPublicKey`.
 #[wasm_bindgen_test]
 fn public_key_constructors_reject_other_key_classes() {
     let keys = public_keys();
@@ -294,11 +286,11 @@ fn public_key_constructors_reject_other_key_classes() {
     assert_eq!(code_of(AccountPublicKey::new(both())), "InvalidInput");
     assert_eq!(code_of(EncryptionPublicKey::new(account())), "InvalidInput");
     assert_eq!(code_of(EncryptionPublicKey::new(both())), "InvalidInput");
-    // An object that is no other form is read as the object form, which lacks both fields.
-    assert_eq!(code_of(AccountPublicKeys::new(account())), "DecodeFailed");
+    // A class instance isn't the object form, which is a plain object.
+    assert_eq!(code_of(AccountPublicKeys::new(account())), "InvalidInput");
     assert_eq!(
         code_of(AccountPublicKeys::new(encryption())),
-        "DecodeFailed"
+        "InvalidInput"
     );
     // Nor is an object with only a `toBytes()`.
     let to_bytes = js(
@@ -401,23 +393,12 @@ fn account_public_keys_object_form_reads_each_field() {
         &JsValue::from(keys.account_public_key()),
     );
     // A field that doesn't parse keeps the code it has when passed on its own, and the message
-    // names the field after v0.1's `from object` prefix.
-    let error = |object: JsValue| {
-        let err: js_sys::Error = AccountPublicKeys::new(object)
-            .err()
-            .unwrap()
-            .dyn_into()
-            .unwrap();
-        let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
-        (code.as_string().unwrap(), String::from(err.message()))
-    };
+    // names the field.
+    let error = |object: JsValue| dart_error(AccountPublicKeys::new(object).err().unwrap());
     let (code, message) = error(swapped);
     assert_eq!(code, "InvalidInput");
     assert!(
-        message.starts_with(
-            "Failed to decode account public keys from object: encryptionPublicKey: Invalid \
-             EncryptionPublicKey input."
-        ),
+        message.starts_with("Invalid accountPublicKey: Invalid AccountPublicKey input."),
         "{message}"
     );
     let bad_hex = keys_object(&JsValue::from_str("0xzz"), &u8a(&enc));
@@ -429,8 +410,7 @@ fn account_public_keys_object_form_reads_each_field() {
     assert_eq!(code, "DecodeFailed");
     assert_eq!(
         message,
-        "Failed to decode account public keys from object: accountPublicKey: Failed to decode \
-         account public key: not a valid Pallas point"
+        "Invalid accountPublicKey: Failed to decode account public key: not a valid Pallas point"
     );
     let (code, _) = error(keys_object(&u8a(&acct), &u8a(&[&enc[..], &[0]].concat())));
     assert_eq!(code, "TrailingBytes");
@@ -443,53 +423,46 @@ fn account_public_keys_object_form_reads_each_field() {
         error(throwing),
         (
             "InvalidInput".to_string(),
-            "Failed to decode account public keys from object: encryptionPublicKey: could not be \
-             read"
-                .to_string()
+            "Invalid AccountPublicKeys: reading encryptionPublicKey threw".to_string()
         )
     );
 }
 
-/// A missing field of the object form is `DecodeFailed` with v0.1's `missing field` message.
+/// A missing field of the object form, `null` or `undefined`, is `InvalidInput` naming it.
 #[wasm_bindgen_test]
-fn account_public_keys_object_form_missing_field_keeps_v01_error() {
+fn account_public_keys_object_form_missing_field() {
     let keys = public_keys();
     let acct = keys.account_public_key().to_bytes();
     let enc = keys.encryption_public_key().to_bytes();
-    let missing = |object: JsValue| {
-        let err: js_sys::Error = AccountPublicKeys::new(object)
-            .err()
-            .unwrap()
-            .dyn_into()
-            .unwrap();
-        let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
-        (code.as_string().unwrap(), String::from(err.message()))
-    };
-    let encryption =
-        "Failed to decode account public keys from object: missing field `encryptionPublicKey`";
-    let account =
-        "Failed to decode account public keys from object: missing field `accountPublicKey`";
-    assert_eq!(
-        missing(keys_object(&u8a(&acct), &JsValue::UNDEFINED)),
-        ("DecodeFailed".to_string(), encryption.to_string())
-    );
-    assert_eq!(
-        missing(keys_object(&JsValue::UNDEFINED, &u8a(&enc))),
-        ("DecodeFailed".to_string(), account.to_string())
-    );
-    assert_eq!(
-        missing(js_sys::Object::new().into()),
-        ("DecodeFailed".to_string(), encryption.to_string())
-    );
+    let missing = |object: JsValue| dart_error(AccountPublicKeys::new(object).err().unwrap());
+    for (object, field) in [
+        (
+            keys_object(&u8a(&acct), &JsValue::UNDEFINED),
+            "encryptionPublicKey",
+        ),
+        (
+            keys_object(&u8a(&acct), &JsValue::NULL),
+            "encryptionPublicKey",
+        ),
+        (
+            keys_object(&JsValue::UNDEFINED, &u8a(&enc)),
+            "accountPublicKey",
+        ),
+        (js_sys::Object::new().into(), "accountPublicKey"),
+    ] {
+        let (code, message) = missing(object);
+        assert_eq!(code, "InvalidInput");
+        assert!(
+            message.starts_with(&format!("Invalid {}: ", field)),
+            "{message}"
+        );
+    }
 }
 
-/// The `InvalidInput` message of the single-key constructors is v0.1's, word for word.
+/// The `InvalidInput` message of the single-key constructors names the forms they take.
 #[wasm_bindgen_test]
-fn public_key_invalid_input_keeps_v01_text() {
-    let message = |result: Result<(), JsValue>| {
-        let err: js_sys::Error = result.err().unwrap().dyn_into().unwrap();
-        String::from(err.message())
-    };
+fn public_key_invalid_input_names_the_forms() {
+    let message = |result: Result<(), JsValue>| dart_error(result.err().unwrap()).1;
     let object = || JsValue::from(js_sys::Object::new());
     assert_eq!(
         message(AccountPublicKey::new(object()).map(|_| ())),
@@ -512,11 +485,7 @@ fn public_keys_reject_the_identity() {
     let keys = public_keys();
     let acct = keys.account_public_key().to_bytes();
     let enc = keys.encryption_public_key().to_bytes();
-    let message = |result: Result<(), JsValue>| {
-        let err: js_sys::Error = result.expect_err("must be rejected").dyn_into().unwrap();
-        let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
-        (code.as_string().unwrap(), String::from(err.message()))
-    };
+    let message = |result: Result<(), JsValue>| dart_error(result.expect_err("must be rejected"));
     let account = (
         "DecodeFailed".to_string(),
         "Failed to decode account public key: the identity point is not a valid key".to_string(),
@@ -794,12 +763,7 @@ fn asset_keys_take_the_key_byte_forms() {
     // Bytes that aren't one `AssetKeys` are `DecodeFailed`, or `TrailingBytes` for data after it,
     // naming the form.
     let message = |keys: JsValue| {
-        let err: js_sys::Error = AssetState::new(JsValue::from(1), keys, None)
-            .expect_err("must be rejected")
-            .dyn_into()
-            .unwrap();
-        let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
-        (code.as_string().unwrap(), String::from(err.message()))
+        dart_error(AssetState::new(JsValue::from(1), keys, None).expect_err("must be rejected"))
     };
     let (code, text) = message(u8a(&[]));
     assert_eq!(code, "DecodeFailed");
@@ -846,15 +810,18 @@ fn asset_state_keys_reject_identity_and_off_curve() {
     let keys = public_keys();
     let acct = keys.account_public_key().to_bytes();
     let enc = keys.encryption_public_key().to_bytes();
-    let message = |result: Result<AssetState, JsValue>| {
-        let err: js_sys::Error = result.expect_err("must be rejected").dyn_into().unwrap();
-        let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
-        (code.as_string().unwrap(), String::from(err.message()))
-    };
+    let message =
+        |result: Result<AssetState, JsValue>| dart_error(result.expect_err("must be rejected"));
     let expected = |label: &str, field: &str, bad: &str| {
         (
             "DecodeFailed".to_string(),
             format!("Failed to decode {}: {}: {}", label, field, bad),
+        )
+    };
+    let expected_field = |field: &str, bad: &str| {
+        (
+            "DecodeFailed".to_string(),
+            format!("Invalid {}: {}", field, bad),
         )
     };
     let object = |enc_keys: &[&[u8]], mediators: &[&[u8]]| {
@@ -906,8 +873,7 @@ fn asset_state_keys_reject_identity_and_off_curve() {
                     object(&enc_keys, &mediators),
                     None
                 )),
-                expected(
-                    "asset keys from object",
+                expected_field(
                     &format!("{}[0]", field),
                     &format!("Failed to decode {}: {}", key, text)
                 ),
@@ -954,11 +920,7 @@ fn asset_state_keys_reject_identity_and_off_curve() {
 fn key_hex_decodes_like_key_bytes() {
     const TRAILING: &str = "Input buffer has still data left after decoding!";
     let keys = public_keys();
-    let message = |result: Result<(), JsValue>| {
-        let err: js_sys::Error = result.expect_err("must be rejected").dyn_into().unwrap();
-        let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
-        (code.as_string().unwrap(), String::from(err.message()))
-    };
+    let message = |result: Result<(), JsValue>| dart_error(result.expect_err("must be rejected"));
     type Parse = fn(JsValue) -> Result<(), JsValue>;
     let cases: [(&str, String, Parse); 4] = [
         (

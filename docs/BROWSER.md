@@ -8,8 +8,9 @@ configuring a bundler are in the README ([Loading the module](../README.md#loadi
 ## Keys and proofs in a Web Worker
 
 Many proofs, and key files, are slow. In Node.js on a laptop, registering an account for an asset
-takes about a second, and encrypting or opening a key file (scrypt) about two-thirds of a second;
-a phone is slower. On the main thread that freezes the page. Run them in a Web Worker.
+takes about a second, and encrypting or opening a key file takes the scrypt time given in
+[Backing up keys](../README.md#backing-up-keys); a phone is slower. On the main thread that
+freezes the page. Run them in a Web Worker.
 
 Keep the keys in the worker. The page sends the encrypted key file and its password once, the
 worker decrypts the file and holds the `AccountKeys`, and after that the messages carry only

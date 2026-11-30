@@ -34,11 +34,6 @@ jobs:
       - name: clippy (wasm32)
         run: cargo clippy --target wasm32-unknown-unknown --lib -- -D warnings
       # The client builds from the checked-in metadata (metadata/README.md), with no node.
-      # `check` also fails unless the metadata is the baseline runtime (polymesh_dev, spec 8002010).
-      - name: Client metadata is up to date
-        run: cargo run --locked --manifest-path scripts/metadata-v14/Cargo.toml -- check metadata/polymesh-v8.2.1.scale metadata/polymesh-v8.2.1.v14.scale
-      - name: Metadata tool's own tests
-        run: cargo test --locked --manifest-path scripts/metadata-v14/Cargo.toml
       - name: clippy (wasm32, polymesh-client)
         run: cargo clippy --features polymesh-client --target wasm32-unknown-unknown --lib -- -D warnings
       - name: clippy (wasm32, dev-helpers)

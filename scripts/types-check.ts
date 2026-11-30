@@ -1,7 +1,7 @@
 // Type-checks the built package's `.d.ts` (`pkg-node`, from `./build.sh`): run with
 // `npm run types-check`. It is compiled with `tsc --noEmit`, never run.
 //
-// The `@ts-expect-error` lines fail the check if a parameter is typed `any` again.
+// The `@ts-expect-error` lines fail the check if a parameter is typed `any`.
 
 import {
     AccountAssetState,
@@ -60,8 +60,6 @@ const b = seed.deriveAccountKeys(1).publicKeys();
 const asset = new AssetState(1, { encKeys: [], mediators: [] });
 // The auditors' and mediators' encryption keys together.
 const encryptionKeyCount: number = asset.encryptionKeyCount();
-// @ts-expect-error renamed to encryptionKeyCount(): it counts mediators too
-asset.auditorCount();
 
 // Keys come only from a mnemonic or seed bytes, with an optional passphrase.
 MasterSeed.fromMnemonic(generateMnemonic(), 'passphrase');
@@ -70,13 +68,6 @@ MasterSeed.fromBytes(new Uint8Array(64)).clear();
 const pathTemplate: string = MasterSeed.DART_KEY_PATH_TEMPLATE;
 // @ts-expect-error the passphrase is a string
 MasterSeed.fromMnemonic(generateMnemonic(), new Uint8Array(1));
-// The v0.1 seed constructors are removed.
-// @ts-expect-error `new MasterSeed(seed)` is removed: use fromMnemonic or fromBytes
-new MasterSeed(new Uint8Array(32));
-// @ts-expect-error `AccountKeys.fromSeed` is removed: derive keys from a MasterSeed
-AccountKeys.fromSeed(new Uint8Array(32));
-// @ts-expect-error `new AccountKeys(seedHex)` is removed
-new AccountKeys('0x' + '00'.repeat(32));
 const secretHex: string = keys.toSecretKeyHex();
 AccountKeys.fromSecretKeyHex(secretHex).clear();
 // Key files: encrypt one account's keys with a password, and decrypt them back.
@@ -136,18 +127,6 @@ const registration = keys.accountAssetRegistration(1, did);
 const registrationProofBytes: Uint8Array = registration.proof().toBytes();
 const batchedProofBytes: Uint8Array = registration.batchedProof().toBytes();
 const registeredState: AccountAssetState = registration.accountAssetState();
-// @ts-expect-error removed: use proof().toBytes()
-registration.getProofBytes();
-// @ts-expect-error removed: use batchedProof().toBytes()
-registration.getBatchedProofBytes();
-// @ts-expect-error renamed to proof()
-registration.getProof();
-// @ts-expect-error renamed to accountAssetState()
-registration.getAccountAssetState();
-// @ts-expect-error renamed to accountAssetRegistration()
-keys.registerAccountAssetProof(1, did);
-// @ts-expect-error renamed to accountRegistrationProof()
-keys.registerAccountProof(did);
 keys.accountRegistrationProof(did);
 keys.accountAssetRegistration(1, new Uint8Array(32));
 keys.accountAssetRegistration(1, did, 1);
@@ -195,7 +174,7 @@ const created: string = mintingProof.updatedCommitment();
 const rootBlock: number = mintingProof.rootBlock();
 const mintingLeg: LegRef | undefined = mintingProof.legRef();
 const updateKind: TransitionKind = mintingProof.updateKind();
-// @ts-expect-error a minting proof has no leg: legRef() may be undefined
+// @ts-expect-error a minting proof has no leg: legRef() is undefined
 const legSet: LegRef = mintingProof.legRef();
 declare const claimProof: ReceiverClaimProof;
 // A leg proof's legRef() is never undefined.
@@ -216,9 +195,11 @@ const leaf: bigint | undefined = state.leafIndex();
 const leafSet: bigint = state.leafIndex();
 state.setLeafIndex(0n);
 const dropped: boolean = state.discardPendingState();
-state.commitPendingState(0n);
+state.commitPendingState(0n, '0x');
 // @ts-expect-error the leaf index is a bigint
-state.commitPendingState(0);
+state.commitPendingState(0, '0x');
+// @ts-expect-error the commitment is required
+state.commitPendingState(0n);
 // An account leaf path decodes as itself, not as a fee account path.
 declare const placeholderAccountPathBytes: Uint8Array;
 const accountPath: AccountLeafPathAndRoot = AccountLeafPathAndRoot.fromBytes(placeholderAccountPathBytes);
@@ -236,12 +217,6 @@ new SettlementBuilder('memo', assetPathAndRoot.rootBlock(), assetPathAndRoot.roo
     1,
     assetPathAndRoot.path(),
 );
-// @ts-expect-error renamed to rootBlock()
-accountPath.getBlockNumber();
-// @ts-expect-error renamed to rootBlock()
-assetPathAndRoot.getBlockNumber();
-// @ts-expect-error renamed to root()
-assetPathAndRoot.getRoot();
 
 // Phase 0 recovery getters: hex strings, and the counter is a number.
 const commitment: string = state.commitment();
@@ -265,15 +240,6 @@ const memoText: string | undefined = proof.memoText();
 const settlementRootBlock: number = proof.rootBlock();
 const legCount: number = proof.legCount();
 const encryptedLegs: SettlementLegsEncrypted = proof.encryptedLegs();
-// v1 names: each builder is named after the type it returns, and value getters have no `get`.
-// @ts-expect-error renamed to memo()
-proof.getMemo();
-// @ts-expect-error renamed to rootBlock()
-proof.getBlockNumber();
-// @ts-expect-error renamed to legCount()
-proof.getLegCount();
-// @ts-expect-error renamed to encryptedLegs()
-proof.getEncryptedLegs();
 // build() keeps the builder, so it can be completed and built again after a failure.
 const settlementBuilder = new SettlementBuilder('memo', 0, root);
 const built: SettlementProof = settlementBuilder.build();
@@ -296,24 +262,16 @@ new AccountPublicKey({ toU8a: () => new Uint8Array(32) });
 new AccountPublicKey(32);
 // @ts-expect-error a number array is not a key
 new AccountPublicKey([1, 2]);
-// A key's toHex() is the hex its constructor reads back; the redundant fromJs/toJs/toJson are gone.
+// A key's toHex() is the hex its constructor reads back.
 const accountKeyHex: string = accountKey.toHex();
 new AccountPublicKey(accountKeyHex);
-// @ts-expect-error fromJs is gone: use the constructor
-AccountPublicKey.fromJs(accountKeyHex);
-// @ts-expect-error a single key has no toJs(): use toHex()
-accountKey.toJs();
 const encKey: EncryptionPublicKey = new EncryptionPublicKey(a.encryptionPublicKey().toHex());
-// @ts-expect-error a single key has no toJson(): use toHex()
-encKey.toJson();
 // @ts-expect-error a boolean is not a key
 new EncryptionPublicKey(true);
 new AccountPublicKeys(a);
 new AccountPublicKeys(a.toBytes());
 new AccountPublicKeys({ accountPublicKey: accountKey, encryptionPublicKey: '0x' + '00'.repeat(32) });
 new AccountPublicKeys(a.toJs());
-// @ts-expect-error fromJs is gone: use the constructor
-AccountPublicKeys.fromJs(a.toJs());
 // @ts-expect-error both fields are needed
 new AccountPublicKeys({ accountPublicKey: accountKey });
 // AccountPublicKeys.toJs() gives both keys as `0x` hex.
@@ -334,10 +292,6 @@ leg.tryDecryptAsMediatorOrAuditor(enc, { affirmationKey: accountKey, maxAssetId:
 const decryptOptions: DecryptOptions = { affirmationKey: '0x' + '00'.repeat(32), maxAmount: '10' };
 legs.tryDecryptAsMediatorOrAuditor(enc, decryptOptions);
 legs.tryDecryptAsMediatorOrAuditor(enc, { maxAmount: 10, affirmationKey: null });
-// @ts-expect-error the v0.1 positional maxAssetId is removed
-leg.tryDecryptAsMediatorOrAuditor(enc, 5);
-// @ts-expect-error the v0.1 positional maxAssetId is removed
-legs.tryDecryptAsMediatorOrAuditor(enc, 500);
 // @ts-expect-error maxAssetId is a number
 legs.tryDecryptAsMediatorOrAuditor(enc, { maxAssetId: 7n });
 const mediatorIndex: number | undefined = leg.mediatorIndex(enc, accountKey);
@@ -370,7 +324,7 @@ const revertLeg: LegRef = revert.legRef();
 // A leg proof's legRef() feeds straight back into the builders: a LegRef is a LegRefLike.
 derived.receiverAffirmationProof(keys, accountPath, revert.legRef(), leg, legCheck);
 derived.receiverClaimProof(keys, accountPath, revertLeg, leg, legCheck);
-// @ts-expect-error a minting proof's legRef() may be undefined: it is for no leg
+// @ts-expect-error a minting proof's legRef() is undefined: it is for no leg
 derived.receiverAffirmationProof(keys, accountPath, mintingProof.legRef(), leg, legCheck);
 // @ts-expect-error a number is not a settlement reference
 derived.receiverRevertAffirmationProof(keys, accountPath, { settlementRef: 5, legId: 0 }, leg, legCheck);
@@ -379,18 +333,6 @@ const mediatorProof = keys.mediatorAffirmationProof(legRef, leg, true, legCheck)
 const mediatorLeg: LegRef = mediatorProof.legRef();
 keys.mediatorAffirmationProof(mediatorLeg, leg, false, { assetId: 1, amount: null });
 derived.senderCounterUpdateProof(keys, accountPath, mediatorProof.legRef(), leg, legCheck);
-// @ts-expect-error renamed to senderAffirmationProof()
-derived.senderAffirmProof(keys, accountPath, legRef, leg, legCheck);
-// @ts-expect-error renamed to senderRevertAffirmationProof()
-derived.senderRevertProof(keys, accountPath, legRef, leg, legCheck);
-// @ts-expect-error renamed to receiverAffirmationProof()
-derived.receiverAffirmProof(keys, accountPath, legRef, leg, legCheck);
-// @ts-expect-error renamed to receiverRevertAffirmationProof()
-derived.receiverRevertProof(keys, accountPath, legRef, leg, legCheck);
-// @ts-expect-error renamed to instantSenderAffirmationProof()
-derived.instantSenderAffirmProof(keys, accountPath, legRef, leg, legCheck);
-// @ts-expect-error renamed to instantReceiverAffirmationProof()
-derived.instantReceiverAffirmProof(keys, accountPath, legRef, leg, legCheck);
 derived.senderAffirmationProof(keys, accountPath, legRef, leg, legCheck);
 derived.senderAffirmationProof(keys, accountPath, { settlementRef: settlementRefBytes, legId: 0 }, leg, { assetId: 1, amount: 10n });
 derived.senderCounterUpdateProof(keys, accountPath, legRef, leg, { assetId: 1, amount: null });
@@ -401,25 +343,6 @@ const instantSend: InstantSenderAffirmationProof = derived.instantSenderAffirmat
 const instantSendKind: TransitionKind = instantSend.updateKind();
 const instantReceive: InstantReceiverAffirmationProof = derived.instantReceiverAffirmationProof(keys, accountPath, legRef, leg, legCheck);
 const instantReceiveLeg: LegRef = instantReceive.legRef();
-// v1 replaced the positional (settlementRef, legId, legEnc, assetId, amount?) arguments.
-// @ts-expect-error the leg is one LegRefLike object, not settlementRef and legId
-derived.senderAffirmationProof(keys, accountPath, settlementRef, 0, leg, 1);
-// @ts-expect-error the leg is one LegRefLike object, not settlementRef and legId
-derived.senderCounterUpdateProof(keys, accountPath, settlementRef, 0, leg, 1, null);
-// @ts-expect-error the leg is one LegRefLike object, not settlementRef and legId
-derived.senderRevertAffirmationProof(keys, accountPath, settlementRefBytes, 0, leg, 1);
-// @ts-expect-error the leg is one LegRefLike object, not settlementRef and legId
-derived.receiverAffirmationProof(keys, accountPath, settlementRef, 0, leg, 1);
-// @ts-expect-error the leg is one LegRefLike object, not settlementRef and legId
-derived.receiverClaimProof(keys, accountPath, settlementRef, 0, leg, 1, 10n);
-// @ts-expect-error the leg is one LegRefLike object, not settlementRef and legId
-derived.receiverRevertAffirmationProof(keys, accountPath, settlementRef, 0, leg, 1);
-// @ts-expect-error the leg is one LegRefLike object, not settlementRef and legId
-derived.instantSenderAffirmationProof(keys, accountPath, settlementRef, 0, leg, 1);
-// @ts-expect-error the leg is one LegRefLike object, not settlementRef and legId
-derived.instantReceiverAffirmationProof(keys, accountPath, settlementRef, 0, leg, 1);
-// @ts-expect-error the leg is one LegRefLike object, and the check values one LegCheck
-keys.mediatorAffirmationProof(settlementRef, 0, leg, true, 1);
 // @ts-expect-error the check values are one LegCheck object, not a bare asset ID
 derived.senderAffirmationProof(keys, accountPath, legRef, leg, 1);
 // @ts-expect-error the check is required: it carries the asset ID
@@ -466,18 +389,6 @@ const locations: Uint8Array[] = assetBuilder.nodeLocations();
 const indices: BigUint64Array = accountBuilder.leafIndices();
 const minLeaf: bigint = assetBuilder.minLeafIndex();
 const maxLeaf: bigint = accountBuilder.maxLeafIndex();
-// @ts-expect-error renamed to l()
-assetBuilder.getL();
-// @ts-expect-error renamed to m()
-accountBuilder.getM();
-// @ts-expect-error renamed to nodeLocations()
-assetBuilder.getNodeLocations();
-// @ts-expect-error renamed to leafIndices()
-accountBuilder.getLeafIndices();
-// @ts-expect-error renamed to minLeafIndex()
-assetBuilder.getMinLeafIndex();
-// @ts-expect-error renamed to maxLeafIndex()
-accountBuilder.getMaxLeafIndex();
 
 // Errors carry a typed code.
 try {

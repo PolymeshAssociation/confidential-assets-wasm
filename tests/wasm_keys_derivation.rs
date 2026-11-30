@@ -3,6 +3,9 @@
 //! `tests/vectors/derivation-v1.json` is a frozen compatibility contract: a change to it means
 //! existing users' keys can no longer be re-derived from their mnemonics.
 
+mod common;
+
+use common::code;
 use polymesh_dart_wasm::*;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::JsValue;
@@ -552,16 +555,19 @@ fn same_mnemonic_different_accounts_differ() {
 #[wasm_bindgen_test]
 fn generated_mnemonic_has_requested_length_and_valid_checksum() {
     for words in [12, 15, 18, 21, 24] {
-        let phrase = generate_mnemonic(JsValue::from(words)).unwrap();
+        let phrase = generate_mnemonic(Some(JsValue::from(words))).unwrap();
         assert_eq!(phrase.split(' ').count(), words as usize);
         assert!(MasterSeed::from_mnemonic(phrase, None).is_ok());
     }
-    let default = generate_mnemonic(JsValue::UNDEFINED).unwrap();
+    let default = generate_mnemonic(None).unwrap();
     assert_eq!(default.split(' ').count(), 24);
-    assert_ne!(default, generate_mnemonic(JsValue::UNDEFINED).unwrap());
+    // `null` is absent, as for every optional argument.
+    let null = generate_mnemonic(Some(JsValue::NULL)).unwrap();
+    assert_eq!(null.split(' ').count(), 24);
+    assert_ne!(default, generate_mnemonic(None).unwrap());
     for bad in [0, 11, 13, 25, 27] {
         assert!(
-            generate_mnemonic(JsValue::from(bad)).is_err(),
+            generate_mnemonic(Some(JsValue::from(bad))).is_err(),
             "words {}",
             bad
         );
@@ -683,15 +689,6 @@ fn lone_surrogate_passphrase_is_replacement_character() {
     assert_eq!(keys(converted), keys("\u{fffd}".to_string()));
 }
 
-/// The `code` of a thrown `DartWasmError`.
-fn thrown_code(err: impl Into<JsValue>) -> String {
-    let err = err.into();
-    js_sys::Reflect::get(&err, &JsValue::from_str("code"))
-        .unwrap()
-        .as_string()
-        .expect("code is a string")
-}
-
 /// `deriveAccountKeys(index)` and `generateMnemonic(words)` take a number and coerce nothing.
 /// wasm-bindgen's own conversion read `null` and `false` as 0, `24.7` as 24 and `2**32 + 24` as 24.
 #[wasm_bindgen_test]
@@ -716,19 +713,13 @@ fn number_arguments_are_not_coerced() {
             .derive_account_keys(js_sys::eval(expr).unwrap())
             .err()
             .unwrap_or_else(|| panic!("deriveAccountKeys({}) must be rejected", expr));
-        assert_eq!(
-            thrown_code(err),
-            "InvalidInput",
-            "deriveAccountKeys({})",
-            expr
-        );
+        assert_eq!(code(err), "InvalidInput", "deriveAccountKeys({})", expr);
     }
     assert!(seed
         .derive_account_keys(js_sys::eval("2**31 - 1").unwrap())
         .is_ok());
 
     for expr in [
-        "null",
         "false",
         "true",
         "[]",
@@ -739,15 +730,10 @@ fn number_arguments_are_not_coerced() {
         "-24",
         "2**32 + 24",
     ] {
-        let err = generate_mnemonic(js_sys::eval(expr).unwrap())
+        let err = generate_mnemonic(Some(js_sys::eval(expr).unwrap()))
             .err()
             .unwrap_or_else(|| panic!("generateMnemonic({}) must be rejected", expr));
-        assert_eq!(
-            thrown_code(err),
-            "InvalidInput",
-            "generateMnemonic({})",
-            expr
-        );
+        assert_eq!(code(err), "InvalidInput", "generateMnemonic({})", expr);
     }
 }
 
@@ -778,10 +764,10 @@ fn account_index_and_word_count_messages() {
     }
     for (words, shown) in [
         (JsValue::from(13), "13"),
-        (JsValue::NULL, "null"),
+        (JsValue::FALSE, "false"),
         (JsValue::from_str("12"), "\"12\""),
     ] {
-        let err = generate_mnemonic(words).err().unwrap();
+        let err = generate_mnemonic(Some(words)).err().unwrap();
         assert_eq!(
             message(err),
             format!(

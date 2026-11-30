@@ -58,7 +58,7 @@ fn recover(
     // Step 1: the derived initial state is the registration leaf.
     let s0 = derive_initial_state(keys, asset_id, &IdentityId(DID), 0).unwrap();
     let mut state = AccountAssetState::new(s0);
-    assert_eq!(state.commitment_hex().unwrap(), registration_leaf.0);
+    assert_eq!(state.commitment().unwrap(), registration_leaf.0);
     state.set_leaf_index(registration_leaf.1);
 
     // Step 2: replay the updates found under the upcoming nullifiers, in order.
@@ -278,9 +278,9 @@ fn section_2_loop_over_real_proofs() {
     // Step 3 for a recovered state: its next nullifier is unspent, and the chain leaf at its leaf
     // index is its commitment.
     let check_step_3 = |s: &AccountAssetState| {
-        assert!(!spent.contains(&s.nullifier_hex().unwrap()));
+        assert!(!spent.contains(&s.nullifier().unwrap()));
         let leaf_index = s.leaf_index().unwrap();
-        assert_eq!(chain_leaves[&leaf_index], s.commitment_hex().unwrap());
+        assert_eq!(chain_leaves[&leaf_index], s.commitment().unwrap());
     };
 
     for batch in [1usize, 2, 3, 32] {

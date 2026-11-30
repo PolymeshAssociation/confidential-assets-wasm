@@ -16,6 +16,8 @@ The library builds keys, proofs and account states; it doesn't talk to the chain
 npm install @polymesh/dart-wasm
 ```
 
+`latest` is the newest stable release. Betas, including every release before 1.0.0, install with the `beta` tag: `npm install @polymesh/dart-wasm@beta` (until 1.0.0, `latest` is an empty placeholder).
+
 The package needs Node.js 22 or later. It holds three builds of the same library, with the same API. The import path picks the build:
 
 | Import | Build | Loading |
@@ -28,7 +30,7 @@ The package needs Node.js 22 or later. It holds three builds of the same library
 
 ## Loading the module
 
-Only the **web build** (`@polymesh/dart-wasm/web`) has a default export, the loader, which must be awaited before any other call. The **Node.js build** and the **bundler build** (both `@polymesh/dart-wasm`) load the module on import and have no default export; their named `init()` (no argument, nothing to await) only sets up logging and runs on load anyway.
+Only the **web build** (`@polymesh/dart-wasm/web`) has a default export, the loader, which must be awaited before any other call. The **Node.js build** and the **bundler build** (both `@polymesh/dart-wasm`) load the module on import and have no default export.
 
 ```javascript
 // Node.js: no init call. `import { MasterSeed } from '@polymesh/dart-wasm'` gets the same build.
@@ -139,7 +141,7 @@ The generated TypeScript declarations are the reference: every class, method and
 
 | Type | What it is |
 | --- | --- |
-| `MasterSeed` | A BIP-39 mnemonic's seed. `deriveAccountKeys(account)` derives an account's keys at `m/44'/595'/{account}'/0/0`; it is the only way to create keys. |
+| `MasterSeed` | A BIP-39 mnemonic's seed. `deriveAccountKeys(account)` derives an account's keys at `m/44'/595'/{account}'/0/0`; it is the only way to derive new keys. |
 | `AccountKeys` | An account's secret keys. Builds the registration proofs (`accountRegistrationProof`, `accountAssetRegistration`) and mediator affirmations, and decrypts legs. |
 | `AccountPublicKeys`, `AccountPublicKey`, `EncryptionPublicKey`, `EncryptionKeyPair` | The keys an account shares, and the key pair an auditor or mediator decrypts legs with. |
 | `AccountAssetState` | An account's confidential balance for one asset: the only record of it. Builds every proof that spends it, and holds the result as a pending state until the transaction's outcome is known. Persist it with `toBytes()`. |
@@ -166,9 +168,9 @@ Every proof that spends an account state names the update it makes, so a host ca
 
 - **Every 64-bit integer is a `bigint`**, in both directions: balances (`balance()`, `SettlementLeg.amount`, `LegBuilder.amount`) and leaf indices (`leafIndex()`, `setLeafIndex`, `commitPendingState`, `getLeafPathAndRoot`, the leaf path builders). A leaf index must be a `bigint` from 0 to 2^64 - 1: nothing is coerced or wrapped, so a `number`, a string, `-1n` or `2n ** 64n` throws `InvalidInput` naming the argument (`Invalid leafIndex: expected a bigint from 0 to 2^64 - 1, not 5`). Write `5n` or `BigInt(value)`; indexer IDs usually arrive as strings, so wrap them with `BigInt(...)`. `bigint` and `number` don't mix in arithmetic, and `JSON.stringify` throws on a `bigint` (use `.toString()`).
 - **Balance inputs** (`amount`, `maxAmount` and the `LegBuilder.amount` setter, typed `BalanceLike`) accept a `bigint` from 0 to 2^64 - 1, a `number` that is a non-negative safe integer (up to `Number.MAX_SAFE_INTEGER`), a decimal string, or a `0x`/`0X`-prefixed hex string. Anything else throws `InvalidInput`.
-- **32-bit and smaller integers are `number`s**: asset IDs, block numbers, leg IDs, account indices, counters. They must be integers in range (from 0 to 2^32 - 1; to 255 for a leg ID, tree height or `decimals`; to 65535 for a registration `counter`; to 2^31 - 1 for an account index); nothing is coerced, so `"1"`, `1n`, `1.5` or `null` throws `InvalidInput`. Convert Polkadot.js values first: a block number is `header.number.toNumber()`, not the Codec. Booleans (`frozen`, `accept`, `finalize`) must be JavaScript `boolean`s: pass `frozen.isSome`, not a Polkadot.js Codec.
-- **Hex output** is always `0x` + lowercase hex. **Hex input** (`fromHex`, `BytesLike` arguments such as DIDs and settlement references, keys, leaves and roots) takes a `0x` or `0X` prefix or none, and digits in either case. Compare hex strings from other sources (an indexer, Polkadot.js) only after converting them to this form, as the library's own outputs already are.
-- **Bytes**: `fromBytes` and `fromHex` read the exact SCALE encoding. Data after the value throws `TrailingBytes`, as an `Option`-wrapped Polkadot.js value's `toU8a()` does: pass `codec.unwrap().toU8a()`.
+- **32-bit and smaller integers are `number`s**: asset IDs, block numbers, leg IDs, leg and node indices (`index`, `locationIndex`), tree heights, `decimals`, account indices, counters. They must be integers in range (from 0 to 2^32 - 1; to 255 for a leg ID, tree height or `decimals`; to 65535 for a registration `counter`; to 2^31 - 1 for an account index); nothing is coerced, so `"1"`, `1n`, `1.5` or `null` throws `InvalidInput` (an optional one, such as `counter`, is absent when `null` or `undefined`). Convert Polkadot.js values first: a block number is `header.number.toNumber()`, not the Codec. Booleans (`frozen`, `accept`, `finalize`) must be JavaScript `boolean`s: pass `frozen.isSome`, not a Polkadot.js Codec. String arguments (`fromHex`, mnemonics, the key file functions, and the client's `url`, `seed`, `name` and `symbol`) must be strings. An optional field of an options object, like an optional argument, is absent when it is `null` or `undefined`.
+- **Hex output** is always `0x` + lowercase hex. **Hex input** (`fromHex`, `BytesLike` arguments such as DIDs and settlement references, keys, leaves and roots) takes a `0x` or `0X` prefix or none, and digits in either case. DIDs and settlement references are exactly 32 bytes: pass a Polkadot.js `IdentityId` as `did.toHex()`. Compare hex strings from other sources (an indexer, Polkadot.js) only after converting them to this form, as the library's own outputs already are.
+- **Bytes**: `fromBytes` takes only a `Uint8Array` (wrap a number array in `new Uint8Array(...)`), and it and `fromHex` read the exact SCALE encoding. Data after the value throws `TrailingBytes`, as an `Option`-wrapped Polkadot.js value's `toU8a()` does: pass `codec.unwrap().toU8a()`.
 
 ### Errors
 
@@ -194,7 +196,7 @@ try {
 | `AmountMismatch` | A leg has a different amount than expected | The leg proofs with `amount`, `tryDecryptAsMediatorOrAuditor` with `maxAmount` |
 | `NotMediator` | The keys aren't a mediator of the leg | `mediatorAffirmationProof` |
 | `NoPendingState` | There is no pending state to commit | `commitPendingState` without a proof built since the last commit or discard, or after a registration (use `setLeafIndex`) |
-| `CommitmentMismatch` | An observed update doesn't reproduce its commitment | `applyObservedTransition` |
+| `CommitmentMismatch` | An observed update doesn't reproduce its commitment, or a transaction's commitment isn't the pending state's | `applyObservedTransition`, `commitPendingState` |
 | `ProofFailed` | A DART proof couldn't be generated | Proof builders, e.g. a balance below the amount, a revert with `counter()` 0, a settlement without an asset path |
 | `UnknownTransitionKind` | A transition kind this library doesn't know | `applyObservedTransition` |
 | `Chain` | A chain query failed, or a submitted transaction's outcome is unknown | `PolymeshClient`, `PolymeshSigner` |
@@ -210,37 +212,15 @@ Errors from the wasm-bindgen glue are plain `Error`s or `TypeError`s without a `
 
 Every proof that updates an account (`assetMintingProof`, the sender, receiver, revert, counter update, claim and instant proofs of `AccountAssetState`) leaves the new state **pending** in the `AccountAssetState`. Its transaction's outcome decides what happens to it:
 
-- **The transaction succeeded**: call `commitPendingState(leafIndex)` with the leaf index the transaction inserted (from its `ConfidentialAssets.AccountStateUpdated` event, or `AccountStateResult.leafIndex()` from `PolymeshSigner`). The event's commitment (`AccountStateResult.commitment()`) must then equal `state.commitment()`. Persist the state (`toBytes()`).
-- **The chain refused it**: the transaction is in a block with a dispatch error (`TransactionRefused` from `PolymeshSigner`, with the error in `dispatchError`). Call `discardPendingState()`: nothing changed on chain but the fee.
-- **The outcome is unknown**: the submission failed, the connection closed, the node stopped reporting the transaction before it was in a block (or finalized), or it is in a block without its result event (`Chain` from `PolymeshSigner`, which then names the block). It may have landed: **keep the pending state.** Look up the proof's `nullifier()` on chain; if the transaction landed, resync with `applyObservedTransition` (see [Recovering state](#recovering-state)), and if you know it didn't, discard.
-- **It was never submitted** (any other `PolymeshSigner` code, such as `InvalidInput` or `Internal`), or **the proof builder threw**: call `discardPendingState()`. DART sets the pending state before generating the proof, so a builder that fails partway may still leave one.
+- **The transaction succeeded**: call `commitPendingState(leafIndex, commitment)` with the leaf index and the commitment the transaction inserted, from its `ConfidentialAssets.AccountStateUpdated` event. It commits only if the commitment is the pending state's, and throws `CommitmentMismatch` otherwise. Persist the state (`toBytes()`).
+- **Nothing changed on chain**: the chain refused the transaction (it is in a block with a dispatch error, and changed nothing but the fee), or it was never submitted. Call `discardPendingState()`.
+- **The outcome is unknown**: the submission failed, the connection closed, the client lost track of the transaction before it was in a block (or finalized), or it is in a block without its result event. It may have landed: **keep the pending state.** Look up the proof's `nullifier()` on chain; if the transaction landed, resync with `applyObservedTransition` (see [Recovering state](#recovering-state)), and once you know it didn't, discard.
+
+With `PolymeshSigner`, a `Chain` error is the unknown outcome, and any other code (`TransactionRefused`, with the dispatch error in `dispatchError`, or a code such as `InvalidInput` for a call never submitted) means nothing changed on chain: `if (e.code !== 'Chain') state.discardPendingState()`. Its `AccountStateResult.leafIndex()` and `commitment()` are the event's values.
 
 An outcome in a block is final only once the block is finalized. `PolymeshSigner` waits for finality by default (`finalize`); with `finalize = false`, or a client that acts on a best block, a success or a refusal can still be retracted, and the transaction can then land, or be refused, in another block.
 
-An account registration (`accountAssetRegistration`) has no pending state: call `setLeafIndex(leafIndex)` instead. Build one proof per account at a time, and commit or discard it before building the next.
-
-```javascript
-const path = await accountTree.getLeafPathAndRoot(state.leafIndex());
-let proof;
-try {
-  proof = state.senderAffirmationProof(keys, path, { settlementRef, legId: 0 }, leg, { assetId });
-} catch (e) {
-  state.discardPendingState(); // a builder that fails partway may leave a pending state
-  throw e;
-}
-let results;
-try {
-  results = await signer.senderAffirmation(proof);
-} catch (e) {
-  // Any code but `Chain` means nothing changed on chain. A `Chain` error is an unknown outcome:
-  // keep the pending state and look up proof.nullifier().
-  if (e.code !== 'Chain') state.discardPendingState();
-  throw e;
-}
-state.commitPendingState(results.leafIndex());
-if (results.commitment() !== state.commitment()) throw new Error('state out of sync');
-localStore.save(state.toBytes()); // persist after every commit
-```
+An account registration (`accountAssetRegistration`) has no pending state: call `setLeafIndex(leafIndex)` instead. Build one proof per account at a time, and commit or discard it before building the next. QUICKSTART's [`transact`](QUICKSTART.md#the-transaction-flow) applies the rule to a chain client's outcome, and persists the state after every commit.
 
 ### Backing up keys
 
@@ -300,7 +280,7 @@ The library can't see a settlement's or a leg's status, so a revert the chain wi
 | `CurveTreeRootNotFound` | The path's account tree root is missing or expired: rebuild the proof with a fresh path |
 | `InvalidProof` | The proof doesn't verify |
 
-`AlreadyRejected` doesn't occur for a revert, although the pallet's documentation lists it: the chain sets a rejected status only on a mediator that rejects a leg, never on the sender or the receiver. With `PolymeshSigner`, each refusal is a `TransactionRefused` error whose `dispatchError` is the name above with its pallet, such as `ConfidentialAssets.SettlementAlreadyExecuted`; its message is `Failed to process sender revert transaction: refused by the chain in block 0x...: ConfidentialAssets.SettlementAlreadyExecuted (...)` (or `receiver revert`).
+`AlreadyRejected` doesn't occur for a revert, although the pallet's documentation lists it: the chain sets a rejected status only on a mediator that rejects a leg, never on the sender or the receiver. With `PolymeshSigner`, each refusal is a `TransactionRefused` error whose `dispatchError` is the name above with its pallet, such as `ConfidentialAssets.SettlementAlreadyExecuted`.
 
 ## Troubleshooting
 

@@ -31,7 +31,7 @@ console.log('Account public key:', pubKeys.accountPublicKey().toHex());
 console.log('Encryption public key:', pubKeys.encryptionPublicKey().toHex());
 
 // To keep the keys on a device, store a password-encrypted key file, not the mnemonic.
-// It takes about a second and 128 MiB of memory.
+// scrypt makes it slow and memory-hungry (README "Backing up keys").
 const json = encryptKeyFile(keys, 'a long password', 'Account 0', "m/44'/595'/0'/0/0");
 const file = decryptKeyFile(json, 'a long password'); // throws InvalidPassword if wrong
 const restored = file.accountKeys();
@@ -149,18 +149,11 @@ function included(outcome, what) {
  * `state`'s pending state by the outcome. Every proof that leaves a pending state goes through it.
  */
 async function transact(state, call, build) {
-  let proof;
-  try {
-    proof = build();
-  } catch (e) {
-    state.discardPendingState(); // a builder that fails partway may leave a pending state
-    throw e;
-  }
+  const proof = build();
   const outcome = await chain.submit(call, proof.toHex());
   switch (outcome.status) {
     case 'included':
-      state.commitPendingState(outcome.leafIndex);
-      if (state.commitment() !== outcome.commitment) throw new Error('state out of sync');
+      state.commitPendingState(outcome.leafIndex, outcome.commitment);
       store.save(state.toBytes()); // persist after every commit
       return outcome;
     case 'refused':

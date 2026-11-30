@@ -11,8 +11,8 @@ use polymesh_dart::{
 use wasm_bindgen::prelude::*;
 
 use crate::convert::{
-    parse_account_public_key, parse_balance, parse_memo, parse_u32, parse_u8, settlement_ref_to_js,
-    submitter_context, OptionsObject,
+    name_field, parse_account_public_key, parse_balance, parse_memo, parse_u32, parse_u8,
+    settlement_ref_to_js, submitter_context, PlainObject,
 };
 use crate::core::codec::decode_exact_with;
 use crate::recovery::Role;
@@ -70,7 +70,8 @@ impl SettlementBuilder {
     /// # Example
     /// ```javascript
     /// const assetPath = await assetCurveTree.getLeafPathAndRoot(assetState.leafIndex());
-    /// const builder = new SettlementBuilder("My settlement", assetPath.rootBlock(), assetPath.root());
+    /// const builder = new SettlementBuilder(
+    ///     "My settlement", assetPath.rootBlock(), assetPath.root());
     /// ```
     #[wasm_bindgen(constructor)]
     pub fn new(
@@ -121,7 +122,8 @@ impl SettlementBuilder {
     ///
     /// # Example
     /// ```javascript
-    /// const assetPath = await assetCurveTree.getLeafPathAndRoot(assetState.leafIndex(), blockNumber);
+    /// const assetPath =
+    ///     await assetCurveTree.getLeafPathAndRoot(assetState.leafIndex(), blockNumber);
     /// builder.addAssetPath(assetId, assetPath.path());
     /// ```
     #[wasm_bindgen(js_name = addAssetPath)]
@@ -202,7 +204,7 @@ impl SettlementBuilder {
 // field (`sender`, `receiver`, `asset`) takes the value by move, which frees the caller's object,
 // and its setter for a `u64` field (`amount`) converts with ToBigInt64, which wraps `-1n` to
 // 2^64 - 1 and `2n ** 64n` to 0.
-#[wasm_bindgen(inspectable)]
+#[wasm_bindgen]
 pub struct LegBuilder {
     #[wasm_bindgen(skip)]
     pub sender: AccountPublicKeys,
@@ -404,7 +406,7 @@ impl SettlementLegsEncrypted {
     /// `undefined` for the other legs.
     ///
     /// # Arguments
-    /// * `accountKeys` - The account keys to use for decryption.
+    /// * `keys` - The account keys to use for decryption.
     ///
     /// # Errors
     /// * `DecryptFailed` (`Failed to decrypt leg {index}: …`) for the first leg that is malformed
@@ -421,14 +423,11 @@ impl SettlementLegsEncrypted {
     /// }
     /// ```
     #[wasm_bindgen(js_name = tryDecrypt)]
-    pub fn try_decrypt(
-        &self,
-        #[wasm_bindgen(js_name = accountKeys)] account_keys: &AccountKeys,
-    ) -> Result<SettlementLegs, JsValue> {
+    pub fn try_decrypt(&self, keys: &AccountKeys) -> Result<SettlementLegs, JsValue> {
         let mut legs = Vec::with_capacity(self.inner.len());
         for (leg_index, leg_enc) in self.inner.iter().enumerate() {
             let leg = leg_enc
-                .try_decrypt_partial(&account_keys.inner)
+                .try_decrypt_partial(&keys.inner)
                 .map_err(|e| {
                     WasmError::decrypt_failed(format!("Failed to decrypt leg {}: {}", leg_index, e))
                 })?
@@ -466,7 +465,10 @@ impl SettlementLegsEncrypted {
     /// const decryptedLegs = encryptedLegs.tryDecryptAsMediatorOrAuditor(
     ///     accountKeys.encryptionKeyPair(),
     ///     // `maxAmount` bounds every leg: the largest total supply among the legs' assets.
-    ///     { affirmationKey: accountKeys.publicKeys().accountPublicKey(), maxAmount: largestSupply });
+    ///     {
+    ///         affirmationKey: accountKeys.publicKeys().accountPublicKey(),
+    ///         maxAmount: largestSupply,
+    ///     });
     /// for (let i = 0; i < decryptedLegs.legCount(); i++) {
     ///     const leg = decryptedLegs.getLeg(i);
     ///     if (leg?.role === 'Mediator') console.log(`Leg ${i}: mediator ${leg.roleIndex}`);
@@ -658,7 +660,7 @@ impl SettlementLegEncrypted {
     /// This method tries to decrypt the leg if you are the sender or receiver of the transfer.
     ///
     /// # Arguments
-    /// * `accountKeys` - The account keys to use for decryption.
+    /// * `keys` - The account keys to use for decryption.
     ///
     /// # Returns
     /// The decrypted leg, or `undefined` if the keys are neither its sender nor its receiver.
@@ -678,13 +680,10 @@ impl SettlementLegEncrypted {
     /// }
     /// ```
     #[wasm_bindgen(js_name = tryDecrypt)]
-    pub fn try_decrypt(
-        &self,
-        #[wasm_bindgen(js_name = accountKeys)] account_keys: &AccountKeys,
-    ) -> Result<Option<SettlementLeg>, JsValue> {
+    pub fn try_decrypt(&self, keys: &AccountKeys) -> Result<Option<SettlementLeg>, JsValue> {
         let decrypted = self
             .inner
-            .try_decrypt_partial(&account_keys.inner)
+            .try_decrypt_partial(&keys.inner)
             .map_err(|e| WasmError::decrypt_failed(format!("Failed to decrypt leg: {}", e)))?;
         Ok(decrypted.map(|(leg, role)| SettlementLeg::from_native(leg, role)))
     }
@@ -713,8 +712,8 @@ impl SettlementLegEncrypted {
     /// The decrypted leg, or `undefined` if `keys` can't decrypt it (not a party).
     ///
     /// # Errors
-    /// * `InvalidInput` if `options` is not a plain object (such as the positional arguments of
-    ///   v0.1), a property getter throws, `maxAssetId` is not an integer `number` from 0 to
+    /// * `InvalidInput` if `options` is not a plain object (such as a number or a key), a
+    ///   property getter throws, `maxAssetId` is not an integer `number` from 0 to
     ///   2^32 - 1 (a string, a boolean or a `bigint` is not coerced), `maxAmount` is not a valid
     ///   balance, or `affirmationKey` is not an account public key form, such as an
     ///   `AccountPublicKeys` or an `EncryptionPublicKey`. The message names the option.
@@ -729,7 +728,8 @@ impl SettlementLegEncrypted {
     ///
     /// # Example
     /// ```javascript
-    /// const decrypted = encryptedLeg.tryDecryptAsMediatorOrAuditor(accountKeys.encryptionKeyPair(), {
+    /// const encKeys = accountKeys.encryptionKeyPair();
+    /// const decrypted = encryptedLeg.tryDecryptAsMediatorOrAuditor(encKeys, {
     ///     affirmationKey: accountKeys.publicKeys().accountPublicKey(),
     ///     maxAmount: totalSupply,
     /// });
@@ -751,13 +751,14 @@ impl SettlementLegEncrypted {
 
     /// Returns the mediator index of `affirmationKey` in this leg, without decrypting the leg.
     ///
-    /// Each mediator entry of the leg is checked with `encryptionKey` for an encryption of
+    /// Each mediator entry of the leg is checked with `keys` for an encryption of
     /// `affirmationKey`. This works for any account, including a sender or receiver that also
     /// mediates the leg, for which `tryDecrypt` reports only the participant role.
     ///
     /// # Arguments
-    /// * `encryptionKey` - The encryption key pair of the account.
-    /// * `affirmationKey` - The account public key of the account.
+    /// * `keys` - The encryption key pair of the account.
+    /// * `affirmationKey` - The account public key of the account, in any form the
+    ///   `AccountPublicKey` constructor accepts.
     ///
     /// # Returns
     /// The index the chain records the mediator's affirmation under
@@ -765,6 +766,8 @@ impl SettlementLegEncrypted {
     /// account is not a mediator of the leg.
     ///
     /// # Errors
+    /// * Throws `InvalidInput` if `affirmationKey` is not an account public key form, such as an
+    ///   `AccountPublicKeys` or an `EncryptionPublicKey`.
     /// * Throws `DecodeFailed` if the leg or `affirmationKey` cannot be decoded.
     ///
     /// # Example
@@ -779,12 +782,15 @@ impl SettlementLegEncrypted {
     #[wasm_bindgen(js_name = mediatorIndex)]
     pub fn mediator_index(
         &self,
-        #[wasm_bindgen(js_name = encryptionKey)] encryption_key: &EncryptionKeyPair,
-        #[wasm_bindgen(js_name = affirmationKey)] affirmation_key: &AccountPublicKey,
+        keys: &EncryptionKeyPair,
+        #[wasm_bindgen(js_name = affirmationKey, unchecked_param_type = "AccountPublicKeyLike")]
+        affirmation_key: JsValue,
     ) -> Result<Option<u8>, JsValue> {
+        let affirmation_key = parse_account_public_key(&affirmation_key)
+            .map_err(|e| name_field("affirmationKey", e))?;
         let mediator = self
             .inner
-            .find_mediator(&encryption_key.inner, &affirmation_key.inner)
+            .find_mediator(&keys.inner, &affirmation_key)
             .map_err(|e| WasmError::decode_failed(format!("Failed to find mediator: {}", e)))?;
         mediator
             .map(|(index, _)| {
@@ -868,14 +874,15 @@ impl SettlementLegEncrypted {
 /// }
 ///
 /// // As a mediator, `roleIndex` is the index the chain records the affirmation under.
-/// const mediated = encryptedLeg.tryDecryptAsMediatorOrAuditor(encKeys, { affirmationKey: accountPublicKey });
+/// const mediated = encryptedLeg.tryDecryptAsMediatorOrAuditor(
+///     encKeys, { affirmationKey: accountPublicKey });
 /// if (mediated?.role === 'Mediator') {
 ///     const status = await api.query.confidentialAssets.legAffirmationStatus(
 ///         settlementRef, legId, { Mediator: mediated.roleIndex });
 /// }
 /// ```
 // `role` is a getter, not a field, so its `.d.ts` type can be the `LegRole` union.
-#[wasm_bindgen(inspectable)]
+#[wasm_bindgen]
 #[derive(Clone, Debug)]
 pub struct SettlementLeg {
     role: Role,
@@ -1151,17 +1158,16 @@ struct DecryptOptions {
 }
 
 impl DecryptOptions {
-    /// Parses `{ affirmationKey?, maxAssetId?, maxAmount? }`, an [`OptionsObject`]: `null` or
-    /// `undefined`, for the object or a field, means absent. The plain-object rule rejects the
-    /// v0.1 positional arguments, a `maxAssetId` number for a leg and an `affirmationKey` for the
-    /// legs, which would otherwise be read as no options at all.
+    /// Parses `{ affirmationKey?, maxAssetId?, maxAmount? }`, a [`PlainObject`]: `null` or
+    /// `undefined`, for the object or a field, means absent. A number or a key in place of the
+    /// object is `InvalidInput`, not read as no options at all.
     ///
     /// `affirmationKey` is parsed with [`parse_account_public_key`] (an `AccountPublicKey`, not
-    /// consumed, a hex string, a `Uint8Array`, an `ArrayBuffer` or a `Codec`; B7: an
+    /// consumed, a hex string, a `Uint8Array`, an `ArrayBuffer` or a `Codec`; an
     /// `AccountPublicKeys` or an `EncryptionPublicKey`, the same encoded length, is
-    /// `InvalidInput`), its error prefixed `Invalid affirmationKey: `.
+    /// `InvalidInput`).
     fn parse(options: Option<JsValue>) -> WasmResult<DecryptOptions> {
-        let Some(options) = OptionsObject::parse_optional(
+        let Some(options) = PlainObject::parse_optional(
             options,
             "options",
             "{ affirmationKey?, maxAssetId?, maxAmount? }",
@@ -1170,23 +1176,10 @@ impl DecryptOptions {
             return Ok(DecryptOptions::default());
         };
         let affirmation_key = options
-            .field("affirmationKey")?
-            .map(|v| {
-                parse_account_public_key(&v)
-                    .map(AccountPublicKey::from_native)
-                    .map_err(|e| {
-                        WasmError::new(e.code, format!("Invalid affirmationKey: {}", e.message))
-                    })
-            })
-            .transpose()?;
-        let max_asset_id = options
-            .field("maxAssetId")?
-            .map(|v| parse_u32(&v, "maxAssetId"))
-            .transpose()?;
-        let max_amount = options
-            .field("maxAmount")?
-            .map(|v| parse_balance(&v, "maxAmount"))
-            .transpose()?;
+            .optional("affirmationKey", parse_account_public_key)?
+            .map(AccountPublicKey::from_native);
+        let max_asset_id = options.optional("maxAssetId", |v| parse_u32(v, "maxAssetId"))?;
+        let max_amount = options.optional("maxAmount", |v| parse_balance(v, "maxAmount"))?;
         Ok(DecryptOptions {
             affirmation_key,
             max_asset_id,
@@ -1384,9 +1377,8 @@ mod tests {
         assert_eq!(as_receiver.role_index, None);
     }
 
-    /// The fields of a decrypted `SettlementLeg` are readonly getters: assigning one changes
-    /// nothing. `leg.role = 5` used to trap in the generated string setter, and `leg.assetId = -1`
-    /// stored 2^32 - 1.
+    /// The fields of a decrypted `SettlementLeg` are readonly getters: assigning one, whatever the
+    /// value, changes nothing.
     #[wasm_bindgen_test]
     fn settlement_leg_role_is_readonly() {
         let sender = new_keys();
@@ -1394,14 +1386,9 @@ mod tests {
         let decrypted: SettlementLeg = leg.try_decrypt(&sender).unwrap().unwrap();
         let other_key: JsValue = decrypted.receiver.into();
         let decrypted = JsValue::from(decrypted);
-        // `role` is a getter giving the role's name, and `toJSON()` (from `inspectable`) has it.
+        // `role` is a getter giving the role's name.
         let role = JsValue::from_str("role");
         assert_eq!(js_sys::Reflect::get(&decrypted, &role).unwrap(), "Sender");
-        let to_json: js_sys::Function = js_sys::Reflect::get(&decrypted, &"toJSON".into())
-            .unwrap()
-            .unchecked_into();
-        let json = to_json.call0(&decrypted).unwrap();
-        assert_eq!(js_sys::Reflect::get(&json, &role).unwrap(), "Sender");
         for (field, value) in [
             ("role", JsValue::from(5)),
             ("role", JsValue::from_str("Auditor")),
@@ -1449,7 +1436,7 @@ mod tests {
             let index = leg
                 .mediator_index(
                     &mediator.encryption_key_pair(),
-                    &mediator.public_keys().account_public_key(),
+                    mediator.public_keys().account_public_key().into(),
                 )
                 .unwrap();
             assert!(index.is_some());
@@ -1459,10 +1446,30 @@ mod tests {
         let index = leg
             .mediator_index(
                 &other.encryption_key_pair(),
-                &other.public_keys().account_public_key(),
+                other.public_keys().account_public_key().into(),
             )
             .unwrap();
         assert_eq!(index, None);
+
+        // The affirmation key may be any account public key form, such as hex; the keys of
+        // another class are `InvalidInput` naming the argument.
+        let hex = JsValue::from_str(&first.public_keys().account_public_key().to_hex());
+        let index = leg
+            .mediator_index(&first.encryption_key_pair(), hex)
+            .unwrap();
+        assert_eq!(index, decrypt_as_mediator(&leg, &first).role_index);
+        let err = leg
+            .mediator_index(&first.encryption_key_pair(), first.public_keys().into())
+            .unwrap_err();
+        assert_eq!(
+            js_sys::Reflect::get(&err, &"code".into()).unwrap(),
+            "InvalidInput"
+        );
+        let message = js_sys::Reflect::get(&err, &"message".into())
+            .unwrap()
+            .as_string()
+            .unwrap();
+        assert!(message.starts_with("Invalid affirmationKey: "), "{message}");
     }
 
     #[wasm_bindgen_test]
@@ -1474,7 +1481,7 @@ mod tests {
         let index = leg
             .mediator_index(
                 &sender.encryption_key_pair(),
-                &sender.public_keys().account_public_key(),
+                sender.public_keys().account_public_key().into(),
             )
             .unwrap();
         assert_eq!(index, Some(0));
@@ -1904,8 +1911,8 @@ mod tests {
             "Invalid affirmationKey: ",
         );
 
-        // The options must be a plain object: the old positional arguments (a `maxAssetId`
-        // number for a leg, a key for the legs) are rejected rather than read as no options.
+        // The options must be a plain object: a number or a key, among others, is rejected rather
+        // than read as no options.
         for bad in [
             JsValue::from_f64(5.0),
             JsValue::from_str(&format!("0x{}", "00".repeat(32))),

@@ -1,6 +1,9 @@
 //! Account state recovery bindings: `AccountKeys.deriveAccountAssetState` and the optional
 //! registration counter of `AccountKeys.accountAssetRegistration`.
 
+mod common;
+
+use common::code;
 use polymesh_dart_wasm::*;
 use serde::Deserialize;
 use wasm_bindgen::{JsCast, JsValue};
@@ -45,16 +48,6 @@ fn did(hex: &str) -> DidLike {
     JsValue::from_str(hex).unchecked_into()
 }
 
-/// The `code` property of a thrown `DartWasmError`.
-fn code(err: JsValue) -> String {
-    let err: js_sys::Error = err.dyn_into().expect("errors are Error objects");
-    assert_eq!(String::from(err.name()), "DartWasmError");
-    js_sys::Reflect::get(&err, &JsValue::from_str("code"))
-        .unwrap()
-        .as_string()
-        .expect("code is a string")
-}
-
 #[wasm_bindgen_test]
 fn derived_state_matches_vectors() {
     let vectors = initial_state_vectors();
@@ -65,7 +58,7 @@ fn derived_state_matches_vectors() {
             .derive_account_asset_state(
                 JsValue::from(v.asset_id),
                 did(&v.did),
-                JsValue::from(v.counter),
+                Some(JsValue::from(v.counter)),
             )
             .unwrap();
         assert_eq!(state.commitment().unwrap(), v.commitment);
@@ -79,11 +72,19 @@ fn derived_state_equals_registered_state() {
     let keys: AccountKeys = keys_of(ABANDON_ABOUT, 0);
     for counter in [0u16, 1] {
         let registered = keys
-            .account_asset_registration(JsValue::from(1), did(VALID_DID), JsValue::from(counter))
+            .account_asset_registration(
+                JsValue::from(1),
+                did(VALID_DID),
+                Some(JsValue::from(counter)),
+            )
             .unwrap()
             .account_asset_state();
         let derived: AccountAssetState = keys
-            .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::from(counter))
+            .derive_account_asset_state(
+                JsValue::from(1),
+                did(VALID_DID),
+                Some(JsValue::from(counter)),
+            )
             .unwrap();
         assert_eq!(
             registered.commitment().unwrap(),
@@ -94,25 +95,29 @@ fn derived_state_equals_registered_state() {
             derived.nullifier().unwrap()
         );
     }
-    // An omitted counter is 0, for both.
+    // An omitted or `null` counter is 0, for both.
     let registered = keys
-        .account_asset_registration(JsValue::from(1), did(VALID_DID), JsValue::UNDEFINED)
+        .account_asset_registration(JsValue::from(1), did(VALID_DID), None)
         .unwrap()
         .account_asset_state();
     let derived = keys
-        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::UNDEFINED)
+        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), None)
         .unwrap();
     let zero = keys
-        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::from(0))
+        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), Some(JsValue::from(0)))
         .unwrap();
     assert_eq!(
         registered.commitment().unwrap(),
         derived.commitment().unwrap()
     );
     assert_eq!(derived.commitment().unwrap(), zero.commitment().unwrap());
+    let null = keys
+        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), Some(JsValue::NULL))
+        .unwrap();
+    assert_eq!(null.commitment().unwrap(), zero.commitment().unwrap());
     // Counter 1 is a different state.
     let one = keys
-        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::from(1))
+        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), Some(JsValue::from(1)))
         .unwrap();
     assert_ne!(one.commitment().unwrap(), zero.commitment().unwrap());
 }
@@ -121,7 +126,7 @@ fn derived_state_equals_registered_state() {
 fn derived_state_has_no_leaf_index_or_pending_state() {
     let keys: AccountKeys = keys_of(ABANDON_ABOUT, 0);
     let state: AccountAssetState = keys
-        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::UNDEFINED)
+        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), None)
         .unwrap();
     assert_eq!(state.leaf_index(), None);
     assert!(!state.has_pending_state());
@@ -132,11 +137,11 @@ fn derived_state_has_no_leaf_index_or_pending_state() {
 fn derived_state_with_wrong_did_differs() {
     let keys: AccountKeys = keys_of(ABANDON_ABOUT, 0);
     let right = keys
-        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::UNDEFINED)
+        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), None)
         .unwrap();
     let wrong_did = "0x0707070707070707070707070707070707070707070707070707070707070706";
     let wrong = keys
-        .derive_account_asset_state(JsValue::from(1), did(wrong_did), JsValue::UNDEFINED)
+        .derive_account_asset_state(JsValue::from(1), did(wrong_did), None)
         .unwrap();
     assert_ne!(right.commitment().unwrap(), wrong.commitment().unwrap());
     assert_ne!(right.nullifier().unwrap(), wrong.nullifier().unwrap());
@@ -151,7 +156,6 @@ fn counter_out_of_range_rejected() {
         JsValue::from(1.5),
         JsValue::from(f64::NAN),
         JsValue::from(f64::INFINITY),
-        JsValue::NULL,
         JsValue::from(false),
         JsValue::from_str("1"),
         js_sys::BigInt::from(1u32).into(),
@@ -159,22 +163,22 @@ fn counter_out_of_range_rejected() {
     for counter in bad {
         let what = format!("{:?}", counter);
         let err = keys
-            .derive_account_asset_state(JsValue::from(1), did(VALID_DID), counter.clone())
+            .derive_account_asset_state(JsValue::from(1), did(VALID_DID), Some(counter.clone()))
             .expect_err(&what);
         assert_eq!(code(err), "InvalidInput", "{}", what);
         let err = keys
-            .account_asset_registration(JsValue::from(1), did(VALID_DID), counter)
+            .account_asset_registration(JsValue::from(1), did(VALID_DID), Some(counter))
             .err()
             .expect(&what);
         assert_eq!(code(err), "InvalidInput", "{}", what);
     }
     // The bounds are accepted.
     assert!(keys
-        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::from(65535))
+        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), Some(JsValue::from(65535)))
         .is_ok());
     // And a bad DID is still rejected.
     let err = keys
-        .derive_account_asset_state(JsValue::from(1), did("zz"), JsValue::UNDEFINED)
+        .derive_account_asset_state(JsValue::from(1), did("zz"), None)
         .expect_err("a bad DID");
     assert_eq!(code(err), "InvalidInput");
 }
@@ -203,7 +207,7 @@ fn upcoming_nullifiers_match_recovery_vectors() {
             .derive_account_asset_state(
                 JsValue::from(s["assetId"].as_u64().unwrap() as u32),
                 did(s["did"].as_str().unwrap()),
-                JsValue::from(s["counter"].as_u64().unwrap() as u32),
+                Some(JsValue::from(s["counter"].as_u64().unwrap() as u32)),
             )
             .unwrap();
         assert_eq!(state.commitment().unwrap(), s["commitmentHex"]);
@@ -227,7 +231,7 @@ fn upcoming_nullifiers_match_recovery_vectors() {
 fn upcoming_nullifiers_count_is_strict() {
     let keys: AccountKeys = keys_of(ABANDON_ABOUT, 0);
     let state: AccountAssetState = keys
-        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::UNDEFINED)
+        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), None)
         .unwrap();
     assert_eq!(
         state.upcoming_nullifiers(JsValue::from(1)).unwrap().len(),
@@ -272,8 +276,12 @@ fn upcoming_nullifiers_count_is_strict() {
     );
     assert_eq!(
         message(
-            keys.derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::from(-1))
-                .unwrap_err()
+            keys.derive_account_asset_state(
+                JsValue::from(1),
+                did(VALID_DID),
+                Some(JsValue::from(-1))
+            )
+            .unwrap_err()
         ),
         "Invalid counter: expected an integer from 0 to 65535, not -1"
     );
@@ -360,7 +368,7 @@ fn bigint(n: u64) -> JsValue {
 
 fn fresh_state() -> AccountAssetState {
     keys_of(ABANDON_ABOUT, 0)
-        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), JsValue::UNDEFINED)
+        .derive_account_asset_state(JsValue::from(1), did(VALID_DID), None)
         .unwrap()
 }
 
@@ -501,7 +509,7 @@ fn apply_observed_transition_js_shape() {
         })
     };
 
-    // Not a plain object (an `OptionsObject`), or one whose reads throw.
+    // Not a plain object, or one whose reads throw.
     for t in [
         JsValue::UNDEFINED,
         JsValue::NULL,

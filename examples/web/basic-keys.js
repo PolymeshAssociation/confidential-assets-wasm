@@ -12,7 +12,7 @@ import init, {
 
 // Account 0 of the mnemonic, at path m/44'/595'/0'/0/0.
 const ACCOUNT = 0;
-const DERIVATION_PATH = MasterSeed.DART_KEY_PATH_TEMPLATE.replace('{account}', String(ACCOUNT));
+const DERIVATION_PATH = "m/44'/595'/0'/0/0";
 
 /** @type {string | null} */
 let currentMnemonic = null;

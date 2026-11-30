@@ -5,32 +5,26 @@ the file below, so building the client needs no node.
 
 | File | What it is |
 |---|---|
-| `polymesh-v8.2.1.scale` | Polymesh v8.2.1 runtime metadata, V16, as saved by `polymesh-types` (`scripts/fetchDefinitions.ts`, polkadot.js `api.runtimeMetadata.toHex()`) when it was updated for the 8.2.1 chain (commit `03bf5cd`). It is the hex-decoded `result` of that `metadata.json`. `System.Version`: `spec_name` `polymesh_dev`, `spec_version` `8002010`, `impl_version` `0`, `transaction_version` `8`, as in the `v8.2.1` tag of the Polymesh repository. |
-| `polymesh-v8.2.1.v14.scale` | The same metadata as V14, derived from `polymesh-v8.2.1.scale` by `scripts/metadata-v14`. polymesh-api's codegen reads only V14. The codegen macro reads this file. |
+| `polymesh-v8.2.1.scale` | Polymesh v8.2.1 runtime metadata, V14: the hex-decoded `result` of `state_getMetadata` from a node of the `polymeshassociation/polymesh:8.2.1-mainnet-debian` image run with `--dev`. `System.Version`: `spec_name` `polymesh_dev`, `spec_version` `8002010`, `impl_version` `0`, `transaction_version` `8`, as in the `v8.2.1` tag of the Polymesh repository. polymesh-api's codegen reads only V14, which is what `state_getMetadata` returns. |
 
-The V14 file keeps the V16 type registry and every pallet's storage, calls, events, constants and
-errors. It drops what V14 has no place for: docs and deprecation info on pallets, associated types,
-view functions, runtime APIs, outer enums and custom metadata. Conversion also fails if a storage entry has a
-`Compact` key: polymesh-api's codegen drops the `Compact` wrapper from storage key types (it keeps
-it on value types from 3.9.1 on), so the generated query for such an entry builds the wrong key
-(see `KNOWN_COMPACT_STORAGE_KEYS` in `scripts/metadata-v14/src/main.rs`). CI checks that it is up to date, and
-that `polymesh-v8.2.1.scale` is the baseline runtime (`spec_name` `polymesh_dev`, `spec_version`
-`8002010`, the tool's `EXPECTED_SPEC_NAME` and `EXPECTED_SPEC_VERSION`):
-
-```sh
-cargo run --locked --manifest-path scripts/metadata-v14/Cargo.toml -- \
-  check metadata/polymesh-v8.2.1.scale metadata/polymesh-v8.2.1.v14.scale
-```
+A test (`src/polymesh_api.rs`, run by `npm run test:native:client`) checks that the file is that
+runtime, and that no storage entry has a `Compact` key: polymesh-api-codegen 3.9.1 drops the
+`Compact` wrapper from storage key types, so its query for such an entry would build the wrong key
+([polymesh-api#9](https://github.com/PolymeshAssociation/polymesh-api/issues/9)).
 
 ## Updating for a new runtime
 
-1. Save the metadata of a node running the new runtime as `{"result": "0x6d657461..."}`, for example with `polymesh-types`' `fetchDefinitions.ts`. Then write its bytes:
-   `cargo run --manifest-path scripts/metadata-v14/Cargo.toml -- extract metadata.json metadata/polymesh-vX.Y.Z.scale`
-2. Derive the V14 file:
-   `cargo run --manifest-path scripts/metadata-v14/Cargo.toml -- convert metadata/polymesh-vX.Y.Z.scale metadata/polymesh-vX.Y.Z.v14.scale`
-   Both commands print `System.Version`. Check it against the runtime's `spec_version`.
-3. Point `src/polymesh_api.rs`, `Cargo.toml` and the CI check at the new files, and set
-   `EXPECTED_SPEC_NAME` and `EXPECTED_SPEC_VERSION` in `scripts/metadata-v14/src/main.rs` to the
+1. Save the metadata of a node running the new runtime:
+
+   ```sh
+   curl -s -H 'Content-Type: application/json' \
+     -d '{"id":1,"jsonrpc":"2.0","method":"state_getMetadata","params":[]}' http://127.0.0.1:9944 |
+     node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(Buffer.from(JSON.parse(s).result.slice(2),"hex")))' \
+     > metadata/polymesh-vX.Y.Z.scale
+   ```
+
+2. Point `src/polymesh_api.rs` (the macro, the `include_bytes!` and the test) and the `Cargo.toml`
+   comments at the new file, and set the test's expected `spec_name` and `spec_version` to the
    new runtime's.
 
 To build against a running node instead, enable the `download_metadata` feature. It reads the

@@ -27,8 +27,8 @@ use crate::keys::{
     check_encryption_public_key,
 };
 use crate::{
-    AccountPublicKey, AccountPublicKeys, EncryptionPublicKey, ErrorCode, IdentityId, LegCheck,
-    WasmError, WasmResult,
+    AccountPublicKey, AccountPublicKeys, EncryptionPublicKey, IdentityId, LegCheck, WasmError,
+    WasmResult,
 };
 
 /// A balance argument named `name` (its JavaScript name, such as `amount` or `maxAmount`): a
@@ -143,17 +143,18 @@ pub fn parse_list<T>(
     elements: &str,
     element: impl Fn(&JsValue) -> WasmResult<T>,
 ) -> WasmResult<Vec<T>> {
-    let not_array = || {
+    read_list(v, name, elements)?.iter().map(element).collect()
+}
+
+/// The elements of the array argument `name`, read as [`read_array`] reads them; a value that
+/// isn't one is `InvalidInput` `Invalid {name}: expected an array of {elements}`.
+fn read_list(v: &JsValue, name: &str, elements: &str) -> WasmResult<Vec<JsValue>> {
+    read_array(v).ok_or_else(|| {
         WasmError::invalid_input(format!(
             "Invalid {}: expected an array of {}",
             name, elements
         ))
-    };
-    read_array(v)
-        .ok_or_else(not_array)?
-        .iter()
-        .map(element)
-        .collect()
+    })
 }
 
 /// The elements of `v` if it is an array (`Array.isArray`), read through `Reflect`; `None` if it
@@ -228,6 +229,13 @@ pub fn parse_u8(v: &JsValue, name: &str) -> WasmResult<u8> {
     Ok(parse_uint(v, name, 0..=u8::MAX.into())? as u8)
 }
 
+/// A `u16` argument (a registration counter), read as [`parse_u32`] reads one: an integer from 0
+/// to 65535.
+pub fn parse_u16(v: &JsValue, name: &str) -> WasmResult<u16> {
+    // At most 65535, so the cast is exact.
+    Ok(parse_uint(v, name, 0..=u16::MAX.into())? as u16)
+}
+
 /// An optional `u32` argument, read as [`parse_u32`] reads one: `null` or `undefined` is `None`.
 pub fn parse_optional_u32(v: Option<JsValue>, name: &str) -> WasmResult<Option<u32>> {
     optional(v, |v| parse_u32(v, name))
@@ -243,17 +251,7 @@ pub fn parse_optional_u32(v: Option<JsValue>, name: &str) -> WasmResult<Option<u
 /// `number` throws a `TypeError` that isn't a `DartWasmError`.
 pub fn parse_u64(v: &JsValue, name: &str) -> WasmResult<u64> {
     // wasm-bindgen's own exact conversion: `None` unless `v` is a `bigint` in range.
-    u64::try_from_js_value_ref(v).ok_or_else(|| u64_error(name, &describe_integer(v)))
-}
-
-/// [`describe`], with a `bigint` shown as its value (`-1n`) rather than as "a bigint".
-fn describe_integer(v: &JsValue) -> String {
-    if v.is_bigint() {
-        if let Ok(decimal) = v.unchecked_ref::<js_sys::BigInt>().to_string(10) {
-            return format!("{}n", String::from(decimal));
-        }
-    }
-    describe(v)
+    u64::try_from_js_value_ref(v).ok_or_else(|| u64_error(name, &describe(v)))
 }
 
 /// A boolean argument named `name` (its JavaScript name, such as `accept`): only `true` or
@@ -325,28 +323,23 @@ pub fn parse_settlement_ref(v: &JsValue) -> WasmResult<SettlementRef> {
     Ok(SettlementRef(parse_array(v)?))
 }
 
-/// A leg proof builder's `legRef` argument, a `LegRefLike` `{ settlementRef, legId }`: an
-/// [`OptionsObject`] (so a plain object, such as a proof's `legRef()`; other properties are
-/// ignored). `settlementRef` is read as [`parse_settlement_ref`] reads one, its error prefixed
-/// `Invalid settlementRef: `, and `legId` as [`parse_u8`] reads one.
+/// A leg proof builder's `legRef` argument, a `LegRefLike` `{ settlementRef, legId }`: a
+/// [`PlainObject`], such as a proof's `legRef()`. `settlementRef` is read as
+/// [`parse_settlement_ref`] reads one, and `legId` as [`parse_u8`] reads one.
 pub fn parse_leg_ref(v: &JsValue) -> WasmResult<LegRef> {
-    let leg_ref = OptionsObject::parse(v, "legRef", "{ settlementRef, legId }")?;
-    let settlement_ref = parse_settlement_ref(&leg_ref.get("settlementRef")?)
-        .map_err(|e| WasmError::new(e.code, format!("Invalid settlementRef: {}", e.message)))?;
-    let leg_id = parse_u8(&leg_ref.get("legId")?, "legId")?;
+    let leg_ref = PlainObject::parse(v, "legRef", "{ settlementRef, legId }")?;
+    let settlement_ref = leg_ref.required("settlementRef", parse_settlement_ref)?;
+    let leg_id = leg_ref.required("legId", |v| parse_u8(v, "legId"))?;
     Ok(LegRef::new(settlement_ref, leg_id))
 }
 
-/// A leg proof builder's `check` argument, a `LegCheck` `{ assetId, amount? }`: an
-/// [`OptionsObject`] whose `assetId` is read as [`parse_u32`] reads one, and whose `amount`, if
-/// present (not `null` or `undefined`), as [`parse_balance`] reads one.
+/// A leg proof builder's `check` argument, a `LegCheck` `{ assetId, amount? }`: a
+/// [`PlainObject`] whose `assetId` is read as [`parse_u32`] reads one, and whose optional
+/// `amount` as [`parse_balance`] reads one.
 pub fn parse_leg_check(v: &JsValue) -> WasmResult<LegCheck> {
-    let check = OptionsObject::parse(v, "check", "{ assetId, amount? }")?;
-    let asset_id = parse_u32(&check.get("assetId")?, "assetId")?;
-    let amount = check
-        .field("amount")?
-        .map(|amount| parse_balance(&amount, "amount"))
-        .transpose()?;
+    let check = PlainObject::parse(v, "check", "{ assetId, amount? }")?;
+    let asset_id = check.required("assetId", |v| parse_u32(v, "assetId"))?;
+    let amount = check.optional("amount", |v| parse_balance(v, "amount"))?;
     Ok(LegCheck { asset_id, amount })
 }
 
@@ -395,7 +388,7 @@ pub fn parse_asset_data(v: &JsValue) -> WasmResult<Vec<u8>> {
 }
 
 /// A short description of `v` for an error message: the value of a number, string, boolean,
-/// `null` or `undefined`, otherwise its kind.
+/// `bigint` (as `-1n`), `null` or `undefined`, otherwise its kind.
 pub fn describe(v: &JsValue) -> String {
     if let Some(n) = v.as_f64() {
         n.to_string()
@@ -410,7 +403,10 @@ pub fn describe(v: &JsValue) -> String {
     } else if is_array(v) == Some(true) {
         "an array".to_string()
     } else if v.is_bigint() {
-        "a bigint".to_string()
+        match v.unchecked_ref::<js_sys::BigInt>().to_string(10) {
+            Ok(decimal) => format!("{}n", String::from(decimal)),
+            Err(_) => "a bigint".to_string(),
+        }
     } else {
         "an object".to_string()
     }
@@ -444,30 +440,34 @@ pub fn is_non_array_object(v: &JsValue) -> bool {
     (v.is_object() || v.is_function()) && is_array(v) == Some(false)
 }
 
-/// An options-object argument, such as `DecryptOptions` or `ObservedTransition`: a plain object
-/// whose fields are read with `Reflect.get`. Other properties are ignored.
+/// An object argument whose fields are read with `Reflect.get`: an options object such as
+/// `DecryptOptions`, `legRef`, `check` or `ObservedTransition`, or the object form of a key type
+/// (`{ accountPublicKey, encryptionPublicKey }`). Other properties are ignored.
 ///
-/// A plain object is one whose prototype is `null` (`Object.create(null)`) or has the prototype
-/// `null`: `Object.prototype`, of this realm or of another (a `vm` context, an iframe), whose
-/// objects have their own `Object.prototype`. A class instance, such as a key or a
-/// `Uint8Array`, has a prototype chain at least two deep, and is rejected. The rule tests the
+/// It must be a plain object: one whose prototype is `null` (`Object.create(null)`) or has the
+/// prototype `null`: `Object.prototype`, of this realm or of another (a `vm` context, an
+/// iframe), whose objects have their own `Object.prototype`. A class instance, such as a key or
+/// a `Uint8Array`, has a prototype chain at least two deep, and is rejected. The rule tests the
 /// chain's depth, not which object is the prototype, so an object whose prototype is any
-/// null-prototype object (`Object.create(Object.create(null))`) is accepted too.
+/// null-prototype object (`Object.create(Object.create(null))`) is accepted too. So a value
+/// passed in the wrong place, such as a number, a key or a `Uint8Array`, is `InvalidInput`
+/// instead of being read as an object with no fields.
 ///
-/// Requiring a plain object means a value passed in the wrong place, such as a number, a key or
-/// a `Uint8Array`, is `InvalidInput` instead of being read as an object with no fields. Every
-/// error names the argument: `Invalid {name}: …`.
-pub struct OptionsObject {
+/// A field is absent if it is `null` or `undefined`, as for [`optional`]. Every field error is
+/// its parser's, with its code, named after the field: `Invalid {field}: …`, or `Invalid
+/// {field}[{i}]: …` for an element of a list field. A field whose getter or `Proxy` trap throws
+/// is `InvalidInput` `Invalid {name}: reading {field} threw`, `name` being the argument's.
+pub struct PlainObject {
     object: JsValue,
     name: &'static str,
 }
 
-impl OptionsObject {
-    /// Reads `v` as the options object `name`, the JS parameter's name (such as `options`).
+impl PlainObject {
+    /// Reads `v` as the object argument `name`, the JS parameter's name (such as `options`).
     /// `example` (such as `{ affirmationKey?, maxAssetId?, maxAmount? }`) is shown in the error
     /// for a value that isn't an object. `null` or `undefined` is `InvalidInput`, like any other
     /// non-object.
-    pub fn parse(v: &JsValue, name: &'static str, example: &str) -> WasmResult<OptionsObject> {
+    pub fn parse(v: &JsValue, name: &'static str, example: &str) -> WasmResult<PlainObject> {
         let invalid =
             |reason: String| WasmError::invalid_input(format!("Invalid {}: {}", name, reason));
         if !v.is_object() || is_array(v) != Some(false) {
@@ -488,34 +488,74 @@ impl OptionsObject {
                 example
             )));
         }
-        Ok(OptionsObject {
+        Ok(PlainObject {
             object: v.clone(),
             name,
         })
     }
 
-    /// Reads an optional options object, as [`OptionsObject::parse`] does: `None` if it is
+    /// Reads an optional object argument, as [`PlainObject::parse`] does: `None` if it is
     /// absent, `null` or `undefined`.
     pub fn parse_optional(
         v: Option<JsValue>,
         name: &'static str,
         example: &str,
-    ) -> WasmResult<Option<OptionsObject>> {
-        optional(v, |v| OptionsObject::parse(v, name, example))
+    ) -> WasmResult<Option<PlainObject>> {
+        optional(v, |v| PlainObject::parse(v, name, example))
     }
 
-    /// The field `field`, as it is (`undefined` if absent). A getter or `Proxy` trap that throws
-    /// is `InvalidInput` `Invalid {name}: reading {field} threw`.
-    pub fn get(&self, field: &str) -> WasmResult<JsValue> {
+    /// The field `field` read with `parse`. An absent field is given to `parse` as it is, so
+    /// `parse` decides its error.
+    pub fn required<T>(
+        &self,
+        field: &str,
+        parse: impl FnOnce(&JsValue) -> WasmResult<T>,
+    ) -> WasmResult<T> {
+        parse(&self.get(field)?).map_err(|e| name_field(field, e))
+    }
+
+    /// The optional field `field` read with `parse`: `None` if it is absent.
+    pub fn optional<T>(
+        &self,
+        field: &str,
+        parse: impl FnOnce(&JsValue) -> WasmResult<T>,
+    ) -> WasmResult<Option<T>> {
+        optional(Some(self.get(field)?), parse).map_err(|e| name_field(field, e))
+    }
+
+    /// The list field `field`, read as [`parse_list`] reads an array of `elements`, each element
+    /// read with `parse`.
+    pub fn list<T, C: FromIterator<T>>(
+        &self,
+        field: &str,
+        elements: &str,
+        parse: impl Fn(&JsValue) -> WasmResult<T>,
+    ) -> WasmResult<C> {
+        read_list(&self.get(field)?, field, elements)?
+            .iter()
+            .enumerate()
+            .map(|(i, element)| {
+                parse(element).map_err(|e| name_field(&format!("{}[{}]", field, i), e))
+            })
+            .collect()
+    }
+
+    /// The field `field`, as it is (`undefined` if absent).
+    fn get(&self, field: &str) -> WasmResult<JsValue> {
         read_property(&self.object, field).ok_or_else(|| {
             WasmError::invalid_input(format!("Invalid {}: reading {} threw", self.name, field))
         })
     }
+}
 
-    /// The optional field `field`: `None` if it is absent, `null` or `undefined`.
-    pub fn field(&self, field: &str) -> WasmResult<Option<JsValue>> {
-        Ok(Some(self.get(field)?).filter(|v| !v.is_null_or_undefined()))
+/// `e`, named after the field or argument `field`: its message prefixed `Invalid {field}: `,
+/// unless a parser given the field's name has already named it.
+pub fn name_field(field: &str, e: WasmError) -> WasmError {
+    let prefix = format!("Invalid {}: ", field);
+    if e.message.starts_with(&prefix) {
+        return e;
     }
+    WasmError::new(e.code, prefix + &e.message)
 }
 
 fn not_bytes() -> WasmError {
@@ -551,15 +591,6 @@ impl KeyClass {
         decode_exact_with(bytes, |cause| {
             format!("Failed to decode {} {}: {}", self.label, from, cause)
         })
-    }
-
-    /// An error of the object form, with `code`: `Failed to decode {label} from object:
-    /// {cause}`, v0.1's (serde's) wording.
-    fn object_error(&self, code: ErrorCode, cause: impl core::fmt::Display) -> WasmError {
-        WasmError::new(
-            code,
-            format!("Failed to decode {} from object: {}", self.label, cause),
-        )
     }
 }
 
@@ -660,27 +691,23 @@ pub fn parse_encryption_public_key(v: &JsValue) -> WasmResult<NativeEncryptionPu
 
 /// Parses both public keys of an account from an `AccountPublicKeys`, the hex of its SCALE
 /// encoding (the encryption key, then the account key), a `Uint8Array`, an `ArrayBuffer`, a
-/// `Codec`, or an object `{ accountPublicKey, encryptionPublicKey }` whose fields are parsed by
-/// [`parse_account_public_key`] and [`parse_encryption_public_key`] (the `toJs()` form). Both
-/// keys must be points on the curve.
-///
-/// Any other object is read as the object form, as in v0.1: a missing field, or a field that
-/// doesn't parse, is `DecodeFailed`.
+/// `Codec`, or a [`PlainObject`] `{ accountPublicKey, encryptionPublicKey }` whose fields are
+/// parsed by [`parse_account_public_key`] and [`parse_encryption_public_key`] (the `toJs()`
+/// form). Both keys must be points on the curve. Any other object is `InvalidInput`.
 pub fn parse_account_public_keys(v: &JsValue) -> WasmResult<NativeAccountPublicKeys> {
     let keys = parse_key(v, &ACCOUNT_PUBLIC_KEYS, Some(account_public_keys_object))?;
     check_account_public_keys(&keys)?;
     Ok(keys)
 }
 
-/// The `{ accountPublicKey, encryptionPublicKey }` form. Its errors are v0.1's (serde's), from
-/// [`ObjectFields`]: a present field read before a missing one, the encryption key first.
+/// The `{ accountPublicKey, encryptionPublicKey }` form.
 fn account_public_keys_object(v: &JsValue) -> WasmResult<NativeAccountPublicKeys> {
-    let form = ObjectFields::new(v, &ACCOUNT_PUBLIC_KEYS);
-    let encryption = form.parse_field("encryptionPublicKey", parse_encryption_public_key)?;
-    let account = form.parse_field("accountPublicKey", parse_account_public_key)?;
+    let class = &ACCOUNT_PUBLIC_KEYS;
+    let keys = PlainObject::parse(v, class.name, "{ accountPublicKey, encryptionPublicKey }")
+        .map_err(|_| class.invalid())?;
     Ok(NativeAccountPublicKeys {
-        enc: encryption.ok_or_else(|| form.missing("encryptionPublicKey"))?,
-        acct: account.ok_or_else(|| form.missing("accountPublicKey"))?,
+        acct: keys.required("accountPublicKey", parse_account_public_key)?,
+        enc: keys.required("encryptionPublicKey", parse_encryption_public_key)?,
     })
 }
 
@@ -693,11 +720,11 @@ fn account_public_keys_object(v: &JsValue) -> WasmResult<NativeAccountPublicKeys
 /// [`parse_account_public_key`]. Every key must be a point on the curve other than the identity.
 ///
 /// The bytes forms are decoded as the key classes decode theirs: exactly one value
-/// (`DecodeFailed`, or `TrailingBytes` for data after it). Any other object is read as the object
-/// form, whose errors are [`ObjectFields`]'s: a missing or duplicated (`encKeys` and `enc_keys`)
-/// field is `DecodeFailed`, and a key that doesn't parse keeps the code it has on its own. A
-/// number, boolean, array (including a number array of bytes), `null`, `undefined`, a revoked
-/// `Proxy` and an object whose getter or `toU8a()` throws are `InvalidInput`.
+/// (`DecodeFailed`, or `TrailingBytes` for data after it). The object form is a [`PlainObject`]:
+/// a missing list, or both `encKeys` and `enc_keys`, is `InvalidInput`, and a key that doesn't
+/// parse keeps the code it has on its own. A number, boolean, array (including a number array of
+/// bytes), `null`, `undefined`, a revoked `Proxy`, any other object and an object whose getter
+/// or `toU8a()` throws are `InvalidInput`.
 pub fn parse_asset_keys(v: &JsValue) -> WasmResult<NativeAssetKeys> {
     let class = &ASSET_KEYS;
     let keys = parse_key(v, class, Some(asset_keys_object))?;
@@ -705,115 +732,32 @@ pub fn parse_asset_keys(v: &JsValue) -> WasmResult<NativeAssetKeys> {
     Ok(keys)
 }
 
-/// The `{ encKeys | enc_keys, mediators }` form of `AssetKeys`. A missing field is named as the
-/// chain names it (`enc_keys`).
+/// The `{ encKeys | enc_keys, mediators }` form of `AssetKeys`; `enc_keys` is the chain's name.
 fn asset_keys_object(v: &JsValue) -> WasmResult<NativeAssetKeys> {
-    let form = ObjectFields::new(v, &ASSET_KEYS);
-    let enc_keys = match (form.field("encKeys")?, form.field("enc_keys")?) {
-        (Some(_), Some(_)) => {
-            return Err(form
-                .class
-                .object_error(ErrorCode::DecodeFailed, "duplicate field `enc_keys`"))
+    let class = &ASSET_KEYS;
+    let keys =
+        PlainObject::parse(v, class.name, "{ encKeys, mediators }").map_err(|_| class.invalid())?;
+    let present = |field| Ok::<_, WasmError>(keys.optional(field, |_| Ok(()))?.is_some());
+    let enc_keys = match (present("encKeys")?, present("enc_keys")?) {
+        (true, true) => {
+            return Err(WasmError::invalid_input(
+                "Invalid AssetKeys: give encKeys or enc_keys, not both",
+            ))
         }
-        (Some(keys), None) => Some(form.list("encKeys", &keys, parse_encryption_public_key)?),
-        (None, Some(keys)) => Some(form.list("enc_keys", &keys, parse_encryption_public_key)?),
-        (None, None) => None,
+        (false, true) => "enc_keys",
+        _ => "encKeys",
     };
-    let mediators = form
-        .field("mediators")?
-        .map(|keys| form.list("mediators", &keys, parse_account_public_key))
-        .transpose()?;
     Ok(NativeAssetKeys {
-        enc_keys: enc_keys.ok_or_else(|| form.missing("enc_keys"))?,
-        mediators: mediators.ok_or_else(|| form.missing("mediators"))?,
+        enc_keys: keys.list(
+            enc_keys,
+            "encryption public keys",
+            parse_encryption_public_key,
+        )?,
+        mediators: keys.list("mediators", "account public keys", parse_account_public_key)?,
     })
 }
 
-/// The object form of a key type (`{ accountPublicKey, encryptionPublicKey }`, `{ encKeys,
-/// mediators }`): its fields are read with `Reflect.get`, and its messages are v0.1's (serde's),
-/// `Failed to decode {label} from object: …`.
-///
-/// - A field whose getter (or `Proxy` trap) throws is `InvalidInput` `… {field}: could not be
-///   read`. (A `Proxy` whose every read throws, or a revoked one, is the class's `InvalidInput`
-///   before the object form is tried, when its `toU8a` is read.)
-/// - A field that is `undefined` is missing: `DecodeFailed` ``… missing field `{name}` ``.
-/// - A field that doesn't parse keeps its parser's code (a key that isn't hex is `InvalidInput`,
-///   one off the curve `DecodeFailed`, one with data after it `TrailingBytes`), as the same key
-///   passed on its own would: `… {field}: {its message}`, with the element's index for a list
-///   field (`mediators[1]`).
-/// - A list field that isn't an array is `InvalidInput` `… {field}: expected an array, not …`,
-///   and one that can't be read (a throwing `length` or element, a revoked `Proxy`) is
-///   `InvalidInput` `… {field}: could not be read`.
-struct ObjectFields<'a> {
-    object: &'a JsValue,
-    class: &'a KeyClass,
-}
-
-impl<'a> ObjectFields<'a> {
-    fn new(object: &'a JsValue, class: &'a KeyClass) -> Self {
-        ObjectFields { object, class }
-    }
-
-    /// The field `name`, or `None` if it is `undefined`.
-    fn field(&self, name: &str) -> WasmResult<Option<JsValue>> {
-        let value = read_property(self.object, name).ok_or_else(|| self.unreadable(name))?;
-        Ok((!value.is_undefined()).then_some(value))
-    }
-
-    /// The field `name` parsed by `parse`, or `None` if it is `undefined`.
-    fn parse_field<T>(
-        &self,
-        name: &str,
-        parse: impl FnOnce(&JsValue) -> WasmResult<T>,
-    ) -> WasmResult<Option<T>> {
-        self.field(name)?
-            .map(|value| parse(&value).map_err(|e| self.failed(name, e)))
-            .transpose()
-    }
-
-    /// The list field `name`, whose value is `value`, each element parsed by `parse`.
-    fn list<T, C: FromIterator<T>>(
-        &self,
-        name: &str,
-        value: &JsValue,
-        parse: impl Fn(&JsValue) -> WasmResult<T>,
-    ) -> WasmResult<C> {
-        let elements = read_array(value).ok_or_else(|| match is_array(value) {
-            Some(false) => self.class.object_error(
-                ErrorCode::InvalidInput,
-                format!("{}: expected an array, not {}", name, describe(value)),
-            ),
-            // An array whose `length` or an element threw, or a revoked `Proxy`.
-            _ => self.unreadable(name),
-        })?;
-        elements
-            .iter()
-            .enumerate()
-            .map(|(i, element)| {
-                parse(element).map_err(|e| self.failed(&format!("{}[{}]", name, i), e))
-            })
-            .collect()
-    }
-
-    fn failed(&self, field: &str, e: WasmError) -> WasmError {
-        self.class
-            .object_error(e.code, format!("{}: {}", field, e.message))
-    }
-
-    fn unreadable(&self, name: &str) -> WasmError {
-        self.class.object_error(
-            ErrorCode::InvalidInput,
-            format!("{}: could not be read", name),
-        )
-    }
-
-    fn missing(&self, name: &str) -> WasmError {
-        self.class
-            .object_error(ErrorCode::DecodeFailed, format!("missing field `{}`", name))
-    }
-}
-
-/// Reads a key type's object form, which any object that is no other form is read as.
+/// Reads a key type's object form, which an object that is no other form is read as.
 type ObjectForm<T> = fn(&JsValue) -> WasmResult<T>;
 
 /// Decodes a key type's value from any of its forms: a hex string, an instance of `class`, a
