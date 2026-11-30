@@ -1302,7 +1302,7 @@ pub(crate) fn checked_leg_amount(
 ) -> Result<polymesh_dart::Balance, JsValue> {
     let leg = leg_enc
         .inner
-        .decrypt(role, &keys.inner)
+        .decrypt_partial(role, &keys.inner)
         .map_err(|e| JsValue::from_str(&format!("Failed to decrypt settlement leg: {}", e)))?;
     if leg.asset_id != asset_id {
         return Err(JsValue::from_str("Settlement leg asset ID does not match"));

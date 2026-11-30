@@ -3474,7 +3474,7 @@ dependencies = [
 [[package]]
 name = "polymesh-dart"
 version = "1.1.0"
-source = "git+https://github.com/PolymeshAssociation/polymesh-dart?branch=patch27#9e4c74e644ffab1f94e91e1bec1f06191930a8f6"
+source = "git+https://github.com/PolymeshAssociation/polymesh-dart?branch=patch27#03d8365a12b09d3a481f8720293112bf7811a151"
 dependencies = [
  "ark-dlog-gadget",
  "ark-ec 0.5.0",
@@ -3512,7 +3512,7 @@ dependencies = [
 [[package]]
 name = "polymesh-dart-bp"
 version = "1.1.0"
-source = "git+https://github.com/PolymeshAssociation/polymesh-dart?branch=patch27#9e4c74e644ffab1f94e91e1bec1f06191930a8f6"
+source = "git+https://github.com/PolymeshAssociation/polymesh-dart?branch=patch27#03d8365a12b09d3a481f8720293112bf7811a151"
 dependencies = [
  "ark-dlog-gadget",
  "ark-ec 0.5.0",
@@ -3544,7 +3544,7 @@ dependencies = [
 [[package]]
 name = "polymesh-dart-common"
 version = "1.1.0"
-source = "git+https://github.com/PolymeshAssociation/polymesh-dart?branch=patch27#9e4c74e644ffab1f94e91e1bec1f06191930a8f6"
+source = "git+https://github.com/PolymeshAssociation/polymesh-dart?branch=patch27#03d8365a12b09d3a481f8720293112bf7811a151"
 
 [[package]]
 name = "polymesh-dart-wasm"

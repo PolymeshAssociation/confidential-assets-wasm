@@ -388,7 +388,7 @@ impl SettlementLegsEncrypted {
         let mut legs = Vec::with_capacity(self.inner.len());
         for (leg_index, leg_enc) in self.inner.iter().enumerate() {
             let leg = leg_enc
-                .try_decrypt(&account_keys.inner)
+                .try_decrypt_partial(&account_keys.inner)
                 .map_err(|e| {
                     JsValue::from_str(&format!("Failed to decrypt leg {}: {}", leg_index, e))
                 })?
@@ -704,7 +704,7 @@ impl SettlementLegEncrypted {
     ) -> Result<Option<SettlementLeg>, JsValue> {
         let decrypted = self
             .inner
-            .try_decrypt(&account_keys.inner)
+            .try_decrypt_partial(&account_keys.inner)
             .map_err(|e| JsValue::from_str(&format!("Failed to decrypt leg: {}", e)))?;
         Ok(decrypted.map(|(leg, role)| SettlementLeg::from_native(leg, role)))
     }
