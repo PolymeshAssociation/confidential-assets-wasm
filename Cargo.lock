@@ -3284,7 +3284,6 @@ dependencies = [
  "parity-scale-codec",
  "pbkdf2",
  "polymesh-api-client",
- "polymesh-api-codegen",
  "polymesh-api-codegen-macro",
  "polymesh-dart",
  "rand",

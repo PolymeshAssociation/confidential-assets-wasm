@@ -1727,7 +1727,8 @@ mod tests {
 
     /// The generated `settlement_leg_count` query decodes the node's value: a `Compact<u32>`,
     /// so a two-leg settlement stores one byte, `0x08`. polymesh-api-codegen before 3.9.1
-    /// generated a plain `u32`, which fails on it with `Not enough data to fill buffer`.
+    /// generated a plain `u32`, which fails on it with `Not enough data to fill buffer`. The
+    /// macro accepts any codegen `^3.8`, so this test is what keeps `Cargo.lock` on 3.9.1 or later.
     #[test]
     #[allow(unreachable_code)]
     fn settlement_leg_count_query_decodes_the_node_value() {
