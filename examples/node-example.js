@@ -342,8 +342,8 @@ async function main() {
         if (decrypted_leg_issuer !== null) {
             const leg = decrypted_leg_issuer;
             console.log(`   ✓ Decrypted leg:`);
-            console.log('     Sender Public Key:', leg.sender.toJson());
-            console.log('     Receiver Public Key:', leg.receiver.toJson());
+            console.log('     Sender Public Key:', leg.sender?.toJson());
+            console.log('     Receiver Public Key:', leg.receiver?.toJson());
             console.log('     Asset ID:', leg.assetId);
             console.log('     Amount:', leg.amount.toString());
         } else {
@@ -357,8 +357,8 @@ async function main() {
         if (decrypted_leg_investor !== null) {
             const leg = decrypted_leg_investor;
             console.log(`   ✓ Decrypted leg:`);
-            console.log('     Sender Public Key:', leg.sender.toJson());
-            console.log('     Receiver Public Key:', leg.receiver.toJson());
+            console.log('     Sender Public Key:', leg.sender?.toJson());
+            console.log('     Receiver Public Key:', leg.receiver?.toJson());
             console.log('     Asset ID:', leg.assetId);
             console.log('     Amount:', leg.amount.toString());
         } else {
@@ -372,8 +372,8 @@ async function main() {
         if (decrypted_leg_mediator) {
             const leg = decrypted_leg_mediator;
             console.log(`   ✓ Decrypted leg:`);
-            console.log('     Sender Public Key:', leg.sender.toJson());
-            console.log('     Receiver Public Key:', leg.receiver.toJson());
+            console.log('     Sender Public Key:', leg.sender?.toJson());
+            console.log('     Receiver Public Key:', leg.receiver?.toJson());
             console.log('     Asset ID:', leg.assetId);
             console.log('     Amount:', leg.amount.toString());
         } else {

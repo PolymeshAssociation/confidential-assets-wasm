@@ -373,8 +373,8 @@ async function main() {
             const leg = decrypted_legs_issuer.getLeg(i);
             if (leg) {
                 console.log(`   ✓ Decrypted leg ${i}:`);
-                console.log('     Sender Public Key:', leg.sender.toJson());
-                console.log('     Receiver Public Key:', leg.receiver.toJson());
+                console.log('     Sender Public Key:', leg.sender?.toJson());
+                console.log('     Receiver Public Key:', leg.receiver?.toJson());
                 console.log('     Asset ID:', leg.assetId);
                 console.log('     Amount:', leg.amount.toString());
             } else {
@@ -389,8 +389,8 @@ async function main() {
             const leg = decrypted_legs_investor.getLeg(i);
             if (leg) {
                 console.log(`   ✓ Decrypted leg ${i}:`);
-                console.log('     Sender Public Key:', leg.sender.toJson());
-                console.log('     Receiver Public Key:', leg.receiver.toJson());
+                console.log('     Sender Public Key:', leg.sender?.toJson());
+                console.log('     Receiver Public Key:', leg.receiver?.toJson());
                 console.log('     Asset ID:', leg.assetId);
                 console.log('     Amount:', leg.amount.toString());
             } else {
@@ -406,8 +406,8 @@ async function main() {
             const leg = decrypted_legs_investor2.getLeg(i);
             if (leg) {
                 console.log(`   ✓ Decrypted leg ${i}:`);
-                console.log('     Sender Public Key:', leg.sender.toJson());
-                console.log('     Receiver Public Key:', leg.receiver.toJson());
+                console.log('     Sender Public Key:', leg.sender?.toJson());
+                console.log('     Receiver Public Key:', leg.receiver?.toJson());
                 console.log('     Asset ID:', leg.assetId);
                 console.log('     Amount:', leg.amount.toString());
             } else {
@@ -423,8 +423,8 @@ async function main() {
             const leg = decrypted_legs_mediator.getLeg(i);
             if (leg) {
                 console.log(`   ✓ Decrypted leg ${i}:`);
-                console.log('     Sender Public Key:', leg.sender.toJson());
-                console.log('     Receiver Public Key:', leg.receiver.toJson());
+                console.log('     Sender Public Key:', leg.sender?.toJson());
+                console.log('     Receiver Public Key:', leg.receiver?.toJson());
                 console.log('     Asset ID:', leg.assetId);
                 console.log('     Amount:', leg.amount.toString());
             } else {

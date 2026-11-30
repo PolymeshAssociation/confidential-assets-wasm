@@ -1,7 +1,7 @@
 use codec::{DecodeAll, Encode};
 use polymesh_dart::{
     AssetId, Balance, InstantSettlementProof as NativeInstantSettlementProof,
-    InstantSettlementProofBuilder as NativeInstantSettlementProofBuilder, Leg as NativeLeg,
+    DecryptedLeg as NativeDecryptedLeg, InstantSettlementProofBuilder as NativeInstantSettlementProofBuilder,
     LegBuilder as NativeLegBuilder, LegConfig as NativeLegConfig,
     LegEncrypted as NativeLegEncrypted, LegId, LegRole as NativeLegRole,
     LegRoleKind as NativeLegRoleKind, SettlementBuilder as NativeSettlementBuilder,
@@ -444,7 +444,7 @@ impl SettlementLegsEncrypted {
                     max_amount,
                 )
                 .ok()
-                .map(|(leg, role)| SettlementLeg::from_native(leg, role));
+                .map(|(leg, role)| SettlementLeg::from_native(leg.into(), role));
             legs.push(leg);
         }
 
@@ -761,7 +761,7 @@ impl SettlementLegEncrypted {
             max_asset_id,
             max_amount,
         ) {
-            Ok((leg, role)) => Ok(Some(SettlementLeg::from_native(leg, role))),
+            Ok((leg, role)) => Ok(Some(SettlementLeg::from_native(leg.into(), role))),
             Err(
                 e @ (polymesh_dart::Error::AmountExceedsBound(_)
                 | polymesh_dart::Error::AssetIdExceedsBound(_)),
@@ -823,8 +823,10 @@ impl SettlementLegEncrypted {
 /// * `role` - The caller's role in the leg: `Sender`, `Receiver`, `Mediator` or `Auditor`
 /// * `roleIndex` - The caller's key index for a `Mediator` or `Auditor` role (number), otherwise
 ///   `undefined`
-/// * `sender` - The sender's encryption public keys (`EncryptionPublicKey`)
-/// * `receiver` - The receiver's encryption public keys (`EncryptionPublicKey`)
+/// * `sender` - The sender's encryption public key (`EncryptionPublicKey`), or `undefined` when the
+///   leg hides it from the receiver decrypting it
+/// * `receiver` - The receiver's encryption public key (`EncryptionPublicKey`), or `undefined` when
+///   the leg hides it from the sender decrypting it
 /// * `assetId` - The asset identifier (number)
 /// * `amount` - The transfer amount (number)
 ///
@@ -834,8 +836,8 @@ impl SettlementLegEncrypted {
 /// if (leg) {
 ///     console.log('Decrypted leg details:');
 ///     console.log('Role:', leg.role);
-///     console.log('Sender:', leg.sender.toJson());
-///     console.log('Receiver:', leg.receiver.toJson());
+///     console.log('Sender:', leg.sender?.toJson());
+///     console.log('Receiver:', leg.receiver?.toJson());
 ///     console.log('Asset ID:', leg.assetId);
 ///     console.log('Amount:', leg.amount);
 /// }
@@ -862,15 +864,15 @@ pub struct SettlementLeg {
     /// leg was decrypted with.
     #[wasm_bindgen(js_name = "roleIndex")]
     pub role_index: Option<u8>,
-    pub sender: EncryptionPublicKey,
-    pub receiver: EncryptionPublicKey,
+    pub sender: Option<EncryptionPublicKey>,
+    pub receiver: Option<EncryptionPublicKey>,
     #[wasm_bindgen(js_name = "assetId")]
     pub asset_id: AssetId,
     pub amount: Balance,
 }
 
 impl SettlementLeg {
-    pub fn from_native(leg: NativeLeg, role: NativeLegRole) -> SettlementLeg {
+    pub fn from_native(leg: NativeDecryptedLeg, role: NativeLegRole) -> SettlementLeg {
         SettlementLeg {
             role: match role.kind {
                 NativeLegRoleKind::Sender => "Sender".to_string(),
@@ -879,8 +881,8 @@ impl SettlementLeg {
                 NativeLegRoleKind::Auditor => "Auditor".to_string(),
             },
             role_index: role.index,
-            sender: EncryptionPublicKey::from_native(leg.sender),
-            receiver: EncryptionPublicKey::from_native(leg.receiver),
+            sender: leg.sender.map(EncryptionPublicKey::from_native),
+            receiver: leg.receiver.map(EncryptionPublicKey::from_native),
             asset_id: leg.asset_id,
             amount: leg.amount,
         }
