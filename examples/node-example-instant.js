@@ -56,10 +56,10 @@ async function instantSettle(client, ctx, from, to, amount) {
     const builder = new w.InstantSettlementProofBuilder(settlement);
     expectThrow(() => builder.addMediatorAffirmation(0, mediator), /not added yet/, 'mediator before leg rejected');
     builder.addLeg(sender, receiver);
-    expectThrow(() => builder.addLeg(sender, receiver), /only 1 legs/, 'extra leg rejected');
+    expectThrow(() => builder.addLeg(sender, receiver), /1 legs but 2/, 'extra leg rejected');
     expectThrow(() => builder.build(), /1 mediators but 0/, 'missing mediator rejected');
     const rejecting = ctx.mediatorKeys.mediatorAffirmationProof(sref, 0, leg, false, ctx.assetId, amount, submitter);
-    expectThrow(() => builder.addMediatorAffirmation(0, rejecting), /every mediator to accept/, 'rejecting mediator refused');
+    expectThrow(() => builder.addMediatorAffirmation(0, rejecting), /rejects leg 0/, 'rejecting mediator refused');
     builder.addMediatorAffirmation(0, mediator);
     expectThrow(() => builder.addMediatorAffirmation(0, mediator), /already has an affirmation/, 'duplicate mediator refused');
     const proof = w.InstantSettlementProof.fromHex(builder.build().toHex());

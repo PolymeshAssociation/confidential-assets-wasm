@@ -1,9 +1,9 @@
 use codec::{DecodeAll, Encode};
 use polymesh_dart::{
-    AssetId, Balance, InstantSettlementLegAffirmations as NativeInstantSettlementLegAffirmations,
-    InstantSettlementProof as NativeInstantSettlementProof, Leg as NativeLeg,
+    AssetId, Balance, InstantSettlementProof as NativeInstantSettlementProof,
+    InstantSettlementProofBuilder as NativeInstantSettlementProofBuilder, Leg as NativeLeg,
     LegBuilder as NativeLegBuilder, LegConfig as NativeLegConfig,
-    LegEncrypted as NativeLegEncrypted, LegId, LegRef, LegRole as NativeLegRole,
+    LegEncrypted as NativeLegEncrypted, LegId, LegRole as NativeLegRole,
     LegRoleKind as NativeLegRoleKind, SettlementBuilder as NativeSettlementBuilder,
     SettlementProof as NativeSettlementProof,
 };
@@ -721,6 +721,8 @@ impl SettlementLegEncrypted {
     /// * Throws an error if `max_amount` is not a valid balance.
     /// * Throws an error if the key is a mediator/auditor key of the leg but the amount is above
     ///   `max_amount`.
+    /// * Throws an error if `affirmation_key` matches a mediator of the leg but the asset ID is
+    ///   above `max_asset_id`.
     ///
     /// # Example
     /// ```javascript
@@ -751,9 +753,13 @@ impl SettlementLegEncrypted {
             max_amount,
         ) {
             Ok((leg, role)) => Ok(Some(SettlementLeg::from_native(leg, role))),
-            Err(e @ polymesh_dart::Error::AmountExceedsBound(_)) => Err(JsValue::from_str(
-                &format!("Failed to decrypt settlement leg: {}", e),
-            )),
+            Err(
+                e @ (polymesh_dart::Error::AmountExceedsBound(_)
+                | polymesh_dart::Error::AssetIdExceedsBound(_)),
+            ) => Err(JsValue::from_str(&format!(
+                "Failed to decrypt settlement leg: {}",
+                e
+            ))),
             Err(_) => Ok(None),
         }
     }
@@ -1036,12 +1042,7 @@ impl SettlementProof {
 /// ```
 #[wasm_bindgen]
 pub struct InstantSettlementProofBuilder {
-    settlement: NativeSettlementProof,
-    legs: Vec<(
-        polymesh_dart::InstantSenderAffirmationProof,
-        polymesh_dart::InstantReceiverAffirmationProof,
-        Vec<polymesh_dart::MediatorAffirmationProof>,
-    )>,
+    inner: NativeInstantSettlementProofBuilder,
 }
 
 #[wasm_bindgen]
@@ -1050,8 +1051,7 @@ impl InstantSettlementProofBuilder {
     #[wasm_bindgen(constructor)]
     pub fn new(settlement: &SettlementProof) -> InstantSettlementProofBuilder {
         InstantSettlementProofBuilder {
-            settlement: settlement.inner.clone(),
-            legs: Vec::new(),
+            inner: NativeInstantSettlementProofBuilder::new(settlement.inner.clone()),
         }
     }
 
@@ -1067,28 +1067,9 @@ impl InstantSettlementProofBuilder {
         sender: &InstantSenderAffirmationProof,
         receiver: &InstantReceiverAffirmationProof,
     ) -> Result<(), JsValue> {
-        let leg_id = self.legs.len();
-        if leg_id >= self.settlement.legs.len() {
-            return Err(JsValue::from_str(&format!(
-                "Settlement has only {} legs",
-                self.settlement.legs.len()
-            )));
-        }
-        let leg_ref = self.leg_ref(leg_id as LegId);
-        if sender.inner.leg_ref != leg_ref {
-            return Err(JsValue::from_str(&format!(
-                "Sender affirmation is not for leg {}",
-                leg_id
-            )));
-        }
-        if receiver.inner.leg_ref != leg_ref {
-            return Err(JsValue::from_str(&format!(
-                "Receiver affirmation is not for leg {}",
-                leg_id
-            )));
-        }
-        self.legs
-            .push((sender.inner.clone(), receiver.inner.clone(), Vec::new()));
+        self.inner
+            .add_leg(sender.inner.clone(), receiver.inner.clone())
+            .map_err(builder_error)?;
         Ok(())
     }
 
@@ -1104,32 +1085,9 @@ impl InstantSettlementProofBuilder {
         leg_id: LegId,
         proof: &MediatorAffirmationProof,
     ) -> Result<(), JsValue> {
-        let leg_ref = self.leg_ref(leg_id);
-        let (_, _, mediators) = self
-            .legs
-            .get_mut(leg_id as usize)
-            .ok_or_else(|| JsValue::from_str(&format!("Leg {} is not added yet", leg_id)))?;
-        if proof.inner.leg_ref != leg_ref {
-            return Err(JsValue::from_str(&format!(
-                "Mediator affirmation is not for leg {}",
-                leg_id
-            )));
-        }
-        if !proof.inner.accept {
-            return Err(JsValue::from_str(
-                "Instant settlement requires every mediator to accept",
-            ));
-        }
-        if mediators
-            .iter()
-            .any(|m| m.key_index == proof.inner.key_index)
-        {
-            return Err(JsValue::from_str(&format!(
-                "Leg {} already has an affirmation from mediator {}",
-                leg_id, proof.inner.key_index
-            )));
-        }
-        mediators.push(proof.inner.clone());
+        self.inner
+            .add_mediator_affirmation(leg_id, proof.inner.clone())
+            .map_err(builder_error)?;
         Ok(())
     }
 
@@ -1143,55 +1101,13 @@ impl InstantSettlementProofBuilder {
     /// * Throws an error if a leg has more mediators than the chain allows.
     #[wasm_bindgen(js_name = build)]
     pub fn build(&self) -> Result<InstantSettlementProof, JsValue> {
-        if self.legs.len() != self.settlement.legs.len() {
-            return Err(JsValue::from_str(&format!(
-                "Settlement has {} legs but {} are added",
-                self.settlement.legs.len(),
-                self.legs.len()
-            )));
-        }
-        let mut leg_affirmations = Vec::with_capacity(self.legs.len());
-        for (leg_id, ((sender, receiver, mediators), leg)) in
-            self.legs.iter().zip(&self.settlement.legs).enumerate()
-        {
-            let leg_enc = leg.leg_enc();
-            let asset_id_revealed = leg_enc.is_asset_id_revealed().map_err(|e| {
-                JsValue::from_str(&format!("Failed to decode leg {}: {}", leg_id, e))
-            })?;
-            if !asset_id_revealed {
-                let mediator_count = leg_enc.mediator_count().map_err(|e| {
-                    JsValue::from_str(&format!("Failed to decode leg {}: {}", leg_id, e))
-                })?;
-                if mediators.len() != mediator_count {
-                    return Err(JsValue::from_str(&format!(
-                        "Leg {} has {} mediators but {} affirmations are added",
-                        leg_id,
-                        mediator_count,
-                        mediators.len()
-                    )));
-                }
-            }
-            leg_affirmations.push(NativeInstantSettlementLegAffirmations {
-                sender: sender.clone(),
-                receiver: receiver.clone(),
-                mediators: mediators.clone().try_into().map_err(|_| {
-                    JsValue::from_str(&format!("Leg {} has too many mediators", leg_id))
-                })?,
-            });
-        }
-        Ok(InstantSettlementProof {
-            inner: NativeInstantSettlementProof {
-                settlement: self.settlement.clone(),
-                leg_affirmations: leg_affirmations
-                    .try_into()
-                    .map_err(|_| JsValue::from_str("Settlement has too many legs"))?,
-            },
-        })
+        let inner = self.inner.clone().build().map_err(builder_error)?;
+        Ok(InstantSettlementProof { inner })
     }
+}
 
-    fn leg_ref(&self, leg_id: LegId) -> LegRef {
-        LegRef::new(self.settlement.settlement_ref(), leg_id)
-    }
+fn builder_error(e: polymesh_dart::Error) -> JsValue {
+    JsValue::from_str(&format!("Failed to build instant settlement proof: {}", e))
 }
 
 /// A settlement bundled with every leg's affirmations, for the `executeInstantSettlement`
