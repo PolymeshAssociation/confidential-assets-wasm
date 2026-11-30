@@ -1205,16 +1205,49 @@ impl PolymeshSigner {
         Ok(AccountStateResult::from_included(&tx)?)
     }
 
+    /// Verifies an instant settlement proof as the chain's `executeInstantSettlement` will when
+    /// this signer submits it, before it is submitted: the leg references and the mediator
+    /// affirmations, the settlement proof against the asset tree, and each leg's mediator,
+    /// sender and receiver affirmations, with DART's `InstantSettlementProof::verify_with_context`.
+    /// A proof built for another `submitter` than this signer's account fails.
+    ///
+    /// The tree roots at the proofs' root blocks, and the keys of any asset a leg reveals, are
+    /// read from the chain. It doesn't check what the chain's state decides: whether the
+    /// settlement or a nullifier was already used, or an asset is frozen.
+    ///
+    /// # Arguments
+    /// * `proof` - An `InstantSettlementProof` from `InstantSettlementProofBuilder.build()`.
+    ///
+    /// # Errors
+    /// * Rejects with `ProofFailed` if the bundle doesn't verify for this signer, naming the
+    ///   first check it fails, including a root block the chain has no root for.
+    /// * Rejects with `Chain` if a query fails or a revealed asset doesn't exist, and
+    ///   `DecodeFailed` if the chain's root or asset keys don't decode.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const proof = builder.build();
+    /// await signer.verifyInstantSettlement(proof);
+    /// const result = await signer.executeInstantSettlement(proof);
+    /// ```
+    #[wasm_bindgen(js_name = verifyInstantSettlement)]
+    pub async fn verify_instant_settlement(
+        &self,
+        proof: &InstantSettlementProof,
+    ) -> Result<(), JsValue> {
+        Ok(super::verify_instant_settlement(&self.api, &proof.inner, self.account.0).await?)
+    }
+
     /// Creates and settles a settlement in one transaction
     /// (`confidentialAssets.executeInstantSettlement`).
     ///
     /// The proof bundles the settlement with every leg's instant sender and receiver
     /// affirmations and every mediator's acceptance, each built with this signer's
-    /// `accountIdBytes()` as its `submitter` (see `InstantSettlementProofBuilder`). The chain
-    /// verifies every proof against the signing account, so the bundle fails with
-    /// `InvalidProof` if a proof was built for another account. The legs' parties don't affirm
-    /// again, and no claim or counter update follows: each party's balance changes in this
-    /// transaction.
+    /// `accountId()` as its `submitter` (see `InstantSettlementProofBuilder`). The chain verifies
+    /// every proof against the signing account, so the bundle fails with `InvalidProof` if a
+    /// proof was built for another account: check it first with `verifyInstantSettlement`. The
+    /// legs' parties don't affirm again, and no claim or counter update follows: each party's
+    /// balance changes in this transaction.
     ///
     /// # Arguments
     /// * `proof` - An `InstantSettlementProof` from `InstantSettlementProofBuilder.build()`.
@@ -1236,7 +1269,9 @@ impl PolymeshSigner {
     ///
     /// # Example
     /// ```javascript
-    /// const result = await signer.executeInstantSettlement(builder.build());
+    /// const proof = builder.build();
+    /// await signer.verifyInstantSettlement(proof);
+    /// const result = await signer.executeInstantSettlement(proof);
     /// const sent = result.senderResult(0);
     /// senderState.commitPendingState(sent.leafIndex(), sent.commitment());
     /// const received = result.receiverResult(0);
@@ -1490,8 +1525,8 @@ mod tests {
 
     /// Keys `createAsset` can't submit are `InvalidInput`, before anything is submitted: too many
     /// mediators, too many auditors, or (`Invalid asset keys`) more encryption keys in all than
-    /// an asset takes. At DART v1.0.1 an asset takes two mediators, two auditors, and two
-    /// encryption keys in all.
+    /// an asset takes (`PolymeshLimits`: `MaxAssetMediators`, `MaxAssetAuditors` and
+    /// `MaxAssetEncryptionKeys`).
     #[test]
     fn asset_keys_over_the_limits_are_invalid_input() {
         use crate::test_support::fixed_keys;

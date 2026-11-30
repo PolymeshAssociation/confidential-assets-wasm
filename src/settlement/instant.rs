@@ -2,10 +2,10 @@
 //! `confidentialAssets.executeInstantSettlement` creates and settles in one transaction.
 
 use polymesh_dart::{
-    InstantReceiverAffirmationProof as NativeInstantReceiverAffirmationProof,
+    Error as DartError, InstantReceiverAffirmationProof as NativeInstantReceiverAffirmationProof,
     InstantSenderAffirmationProof as NativeInstantSenderAffirmationProof,
-    InstantSettlementLegAffirmations as NativeInstantSettlementLegAffirmations,
-    InstantSettlementProof as NativeInstantSettlementProof, LegRef,
+    InstantSettlementProof as NativeInstantSettlementProof,
+    InstantSettlementProofBuilder as NativeInstantSettlementProofBuilder, LegRef,
     MediatorAffirmationProof as NativeMediatorAffirmationProof,
     SettlementProof as NativeSettlementProof,
 };
@@ -29,9 +29,11 @@ use crate::{
 /// `instantReceiverAffirmationProof()`, and each mediator's accepting affirmation with
 /// `mediatorAffirmationProof()`, each given the same `submitter`. The chain verifies them all
 /// against the signing account, and refuses the bundle (`InvalidProof`) if one was built for
-/// another account or without a `submitter`. The builder can't check this: a proof doesn't
-/// record its submitter. The `submitter` is the account ID's 32 bytes, as a `Uint8Array` or a hex
-/// string: `PolymeshSigner.accountIdBytes()`, or Polkadot.js `decodeAddress(address)`.
+/// another account or without a `submitter`. The builder can't check this, as a proof doesn't
+/// record its submitter: the client build's `PolymeshSigner.verifyInstantSettlement()` checks
+/// the bundle for the signer before it submits it. The `submitter` is an `AccountIdLike`: the
+/// account's SS58 address, such as a Polkadot.js keyring pair's `address` or
+/// `PolymeshSigner.accountId()`, or its 32-byte account ID as a `Uint8Array` or hex.
 ///
 /// A proof submitted on its own, outside a bundle, is built without a `submitter` (leave it out,
 /// or pass `null` or `undefined`): the chain refuses one built with a `submitter` there too.
@@ -39,11 +41,11 @@ use crate::{
 /// Each proof is placed by its own `legRef()`, so they can be added in any order, as each party
 /// hands its proof over. The builder checks what it can see before anything is submitted: that
 /// every proof is for a leg of this settlement, that every leg has its sender and receiver
-/// affirmations, and that every mediator accepts.
+/// affirmations, and that every mediator accepts, once.
 ///
 /// # Example
 /// ```javascript
-/// const submitter = signer.accountIdBytes();
+/// const submitter = signer.accountId();
 /// const settlement = settlementBuilder.build(submitter);
 /// const legRef = { settlementRef: settlement.settlementRef(), legId: 0 };
 /// const leg = settlement.encryptedLegs().getLeg(0);
@@ -56,10 +58,10 @@ use crate::{
 /// builder.addMediatorAffirmation(
 ///   mediatorKeys.mediatorAffirmationProof(legRef, leg, true, { assetId }, submitter));
 ///
-/// const result = await signer.executeInstantSettlement(builder.build());
+/// const proof = builder.build();
+/// await signer.verifyInstantSettlement(proof);
+/// const result = await signer.executeInstantSettlement(proof);
 /// ```
-// DART has no builder for `InstantSettlementProof` (requested upstream); once it has one, `build`
-// delegates to it.
 #[wasm_bindgen]
 pub struct InstantSettlementProofBuilder {
     settlement: NativeSettlementProof,
@@ -128,12 +130,12 @@ impl InstantSettlementProofBuilder {
     }
 
     /// Adds a mediator's affirmation of a leg. The leg is the one the proof is for (its
-    /// `legRef()`). An instant settlement executes at once, so every mediator must accept.
+    /// `legRef()`). An instant settlement executes at once, so every mediator must accept:
+    /// `build()` refuses a rejection, and a second affirmation from the same mediator.
     ///
     /// # Errors
     /// * `InvalidInput` if the proof is for a leg of another settlement or one this settlement
-    ///   doesn't have, rejects the leg, or is from a mediator whose affirmation of the leg is
-    ///   already added.
+    ///   doesn't have.
     ///
     /// # Example
     /// ```javascript
@@ -142,30 +144,13 @@ impl InstantSettlementProofBuilder {
     /// ```
     #[wasm_bindgen(js_name = addMediatorAffirmation)]
     pub fn add_mediator_affirmation(&mut self, proof: &MediatorAffirmationProof) -> WasmResult<()> {
-        let proof = &proof.inner;
-        let (leg, entry) = self.leg_mut(&proof.leg_ref)?;
-        if !proof.accept {
-            return Err(WasmError::invalid_input(format!(
-                "The mediator affirmation rejects leg {}: an instant settlement needs every \
-                 mediator to accept",
-                leg
-            )));
-        }
-        if entry
-            .mediators
-            .iter()
-            .any(|m| m.key_index == proof.key_index)
-        {
-            return Err(WasmError::invalid_input(format!(
-                "Leg {} already has an affirmation from mediator {}",
-                leg, proof.key_index
-            )));
-        }
-        entry.mediators.push(proof.clone());
+        let (_, entry) = self.leg_mut(&proof.inner.leg_ref)?;
+        entry.mediators.push(proof.inner.clone());
         Ok(())
     }
 
-    /// Builds the `InstantSettlementProof`. The builder is not consumed.
+    /// Builds the `InstantSettlementProof` with DART's `InstantSettlementProofBuilder`. The
+    /// builder is not consumed.
     ///
     /// A leg with a hidden asset ID must have an affirmation from each of its mediators. A leg
     /// whose asset ID is revealed takes its mediators from the asset on chain, which the builder
@@ -173,9 +158,10 @@ impl InstantSettlementProofBuilder {
     /// one from each of them.
     ///
     /// # Errors
-    /// * `InvalidInput` if a leg's sender or receiver affirmation isn't added, a leg with a
-    ///   hidden asset ID lacks one of its mediators' affirmations, or the bundle has more legs or
-    ///   mediator affirmations than DART allows.
+    /// * `InvalidInput` if a leg's sender or receiver affirmation isn't added, a mediator
+    ///   affirmation rejects its leg or repeats a mediator's, a leg with a hidden asset ID lacks
+    ///   one of its mediators' affirmations, or the bundle has more legs or mediator
+    ///   affirmations than DART allows.
     /// * `DecodeFailed` if a leg of the settlement can't be decoded.
     ///
     /// # Example
@@ -185,8 +171,8 @@ impl InstantSettlementProofBuilder {
     /// ```
     #[wasm_bindgen(js_name = build)]
     pub fn build(&self) -> WasmResult<InstantSettlementProof> {
-        let mut leg_affirmations = Vec::with_capacity(self.legs.len());
-        for (leg, (entry, proof)) in self.legs.iter().zip(&self.settlement.legs).enumerate() {
+        let mut builder = NativeInstantSettlementProofBuilder::new(self.settlement.clone());
+        for (leg, entry) in self.legs.iter().enumerate() {
             let missing = |party: &str| {
                 WasmError::invalid_input(format!(
                     "Leg {}'s {} affirmation is not added",
@@ -195,40 +181,15 @@ impl InstantSettlementProofBuilder {
             };
             let sender = entry.sender.clone().ok_or_else(|| missing("sender"))?;
             let receiver = entry.receiver.clone().ok_or_else(|| missing("receiver"))?;
-            let leg_enc = proof.leg_enc();
-            let decode_failed = |e: polymesh_dart::Error| {
-                WasmError::decode_failed(format!("Failed to decode leg {}: {}", leg, e))
-            };
-            if !leg_enc.is_asset_id_revealed().map_err(decode_failed)? {
-                let expected = leg_enc.mediator_count().map_err(decode_failed)?;
-                if entry.mediators.len() != expected {
-                    return Err(WasmError::invalid_input(format!(
-                        "Leg {} has {} mediators, but {} mediator affirmations are added",
-                        leg,
-                        expected,
-                        entry.mediators.len()
-                    )));
-                }
+            builder.add_leg(sender, receiver).map_err(bundle_error)?;
+            for mediator in &entry.mediators {
+                builder
+                    .add_mediator_affirmation(mediator.leg_ref.leg_id, mediator.clone())
+                    .map_err(bundle_error)?;
             }
-            leg_affirmations.push(NativeInstantSettlementLegAffirmations {
-                sender,
-                receiver,
-                mediators: entry.mediators.clone().try_into().map_err(|_| {
-                    WasmError::invalid_input(format!(
-                        "Leg {} has more mediator affirmations than DART allows",
-                        leg
-                    ))
-                })?,
-            });
         }
-        let leg_affirmations = leg_affirmations.try_into().map_err(|_| {
-            WasmError::invalid_input("The settlement has more legs than DART allows")
-        })?;
         Ok(InstantSettlementProof {
-            inner: NativeInstantSettlementProof {
-                settlement: self.settlement.clone(),
-                leg_affirmations,
-            },
+            inner: builder.build().map_err(bundle_error)?,
         })
     }
 }
@@ -255,6 +216,39 @@ impl InstantSettlementProofBuilder {
             ))
         })?;
         Ok((leg, entry))
+    }
+}
+
+/// The error for a DART error from bundling an instant settlement. The builder places each proof
+/// by its leg reference, so DART's leg count and leg reference errors can't occur: they, and any
+/// error DART adds, are `Internal`.
+fn bundle_error(e: DartError) -> WasmError {
+    match e {
+        DartError::MediatorRejected { leg_id, mediator } => WasmError::invalid_input(format!(
+            "Mediator {} rejects leg {}: an instant settlement needs every mediator to accept",
+            mediator, leg_id
+        )),
+        DartError::DuplicateMediatorAffirmation { leg_id, mediator } => {
+            WasmError::invalid_input(format!(
+                "Leg {} has two affirmations from mediator {}",
+                leg_id, mediator
+            ))
+        }
+        DartError::MediatorCountMismatch {
+            leg_id,
+            expected,
+            actual,
+        } => WasmError::invalid_input(format!(
+            "Leg {} has {} mediators, but {} mediator affirmations are added",
+            leg_id, expected, actual
+        )),
+        DartError::BoundedContainerSizeLimitExceeded => WasmError::invalid_input(
+            "The bundle has more legs or mediator affirmations than DART allows",
+        ),
+        DartError::ArkworksSerializationError(_) | DartError::DecodeError => {
+            WasmError::decode_failed(format!("Failed to decode a leg of the settlement: {}", e))
+        }
+        _ => WasmError::internal(format!("Failed to bundle the instant settlement: {}", e)),
     }
 }
 
@@ -338,6 +332,13 @@ mod tests {
     /// The `submitter` argument of every proof: `SUBMITTER`, as bytes.
     fn submitter() -> Option<JsValue> {
         Some(js_sys::Uint8Array::from(&SUBMITTER[..]).into())
+    }
+
+    /// `SUBMITTER` as its SS58 address on Polymesh mainnet (network prefix 12).
+    fn ss58_submitter() -> Option<JsValue> {
+        Some(JsValue::from_str(
+            "2CZVqH6a9dne1qtAWp3acnwcoqGXzbWYv2oAegnkrr67ie4f",
+        ))
     }
 
     /// A one-leg settlement of `AMOUNT` from `sender` to `receiver`, built with the bindings'
@@ -457,11 +458,12 @@ mod tests {
             )
         }
 
-        /// The sender's instant affirmation of `settlement`'s leg `leg_id`, for `SUBMITTER`.
+        /// The sender's instant affirmation of `settlement`'s leg `leg_id`, for `submitter`.
         fn sender_proof(
             &self,
             settlement: &SettlementProof,
             leg_id: u8,
+            submitter: Option<JsValue>,
         ) -> InstantSenderAffirmationProof {
             let (mut state, keys, path) = self.party(&self.sender);
             let (leg_ref, leg_enc) = self.leg(settlement, leg_id);
@@ -472,7 +474,7 @@ mod tests {
                     leg_ref,
                     &leg_enc,
                     self.check(),
-                    submitter(),
+                    submitter,
                 )
                 .unwrap()
         }
@@ -530,13 +532,14 @@ mod tests {
         builder
             .add_mediator_affirmation(&bundle.mediator_proof(settlement, 0, true))
             .unwrap();
-        // A `submitter` given as hex is the same account ID as its bytes.
+        // A `submitter` given as hex, or as its SS58 address, is the same account ID as its
+        // bytes.
         let hex_submitter = Some(JsValue::from_str(&hex_encode(&SUBMITTER)));
         builder
             .add_receiver_affirmation(&bundle.receiver_proof(settlement, 0, hex_submitter))
             .unwrap();
         builder
-            .add_sender_affirmation(&bundle.sender_proof(settlement, 0))
+            .add_sender_affirmation(&bundle.sender_proof(settlement, 0, ss58_submitter()))
             .unwrap();
         let proof = builder.build().unwrap();
         assert_eq!(
@@ -572,14 +575,15 @@ mod tests {
     }
 
     /// The builder refuses what it can tell is wrong before anything is submitted, with
-    /// `InvalidInput`. Each case starts from a new builder.
+    /// `InvalidInput`: a proof for another leg when it is added, the rest when it builds. Each
+    /// case starts from a new builder.
     #[wasm_bindgen_test]
     fn builder_refuses_incomplete_or_foreign_affirmations() {
         let bundle = Bundle::new();
         let this = &bundle.settlement;
         let other = bundle.other_settlement();
         assert_ne!(other.inner.settlement_ref(), this.inner.settlement_ref());
-        let sender = bundle.sender_proof(this, 0);
+        let sender = bundle.sender_proof(this, 0, submitter());
         let receiver = bundle.receiver_proof(this, 0, submitter());
         let mediator = bundle.mediator_proof(this, 0, true);
 
@@ -620,7 +624,7 @@ mod tests {
             ("no mediator affirmation", build_without("mediator")),
             (
                 "another settlement's sender",
-                add_sender(bundle.sender_proof(&other, 0)),
+                add_sender(bundle.sender_proof(&other, 0, submitter())),
             ),
             (
                 "another settlement's receiver",
@@ -632,7 +636,7 @@ mod tests {
             ),
             (
                 "a sender of leg 1",
-                add_sender(bundle.sender_proof(this, 1)),
+                add_sender(bundle.sender_proof(this, 1, submitter())),
             ),
             (
                 "a receiver of leg 1",
@@ -644,7 +648,12 @@ mod tests {
             ),
             (
                 "a rejecting mediator",
-                add_mediator(bundle.mediator_proof(this, 0, false)),
+                Box::new(|builder| {
+                    builder.add_sender_affirmation(&sender)?;
+                    builder.add_receiver_affirmation(&receiver)?;
+                    builder.add_mediator_affirmation(&bundle.mediator_proof(this, 0, false))?;
+                    builder.build().map(drop)
+                }),
             ),
             (
                 "the sender twice",
@@ -665,10 +674,11 @@ mod tests {
             (
                 "the mediator twice",
                 Box::new(|builder| {
-                    builder
-                        .add_mediator_affirmation(&mediator)
-                        .expect("added once");
-                    builder.add_mediator_affirmation(&mediator)
+                    builder.add_sender_affirmation(&sender)?;
+                    builder.add_receiver_affirmation(&receiver)?;
+                    builder.add_mediator_affirmation(&mediator)?;
+                    builder.add_mediator_affirmation(&mediator)?;
+                    builder.build().map(drop)
                 }),
             ),
         ];

@@ -2,7 +2,9 @@
 //!
 //! A binding parameter typed [`BalanceLike`], [`BytesLike`], [`DidLike`] or [`TextOrBytes`] is a
 //! `JsValue` that `crate::convert` parses; the type only changes what the `.d.ts` says, so it
-//! stops saying `any`. `AccountPublicKeyLike`, `EncryptionPublicKeyLike`,
+//! stops saying `any`. `AccountIdLike` is only declared here: the `submitter` parameters are
+//! optional `JsValue`s given that type with `unchecked_optional_param_type`, and parsed with
+//! `crate::convert::parse_submitter`. `AccountPublicKeyLike`, `EncryptionPublicKeyLike`,
 //! `AccountPublicKeysLike` and `AssetKeysLike` are only declared here: the key parameters are
 //! `JsValue`s given those types with `unchecked_param_type`, and parsed with
 //! `crate::convert::parse_account_public_key` and its siblings (`AssetKeysLike` with
@@ -22,6 +24,8 @@ export type BalanceLike = bigint | number | string;
 export type BytesLike = Uint8Array | string;
 /** A 32-byte identity (DID), as `BytesLike`. */
 export type DidLike = BytesLike;
+/** A chain account: its 32-byte account ID as `BytesLike`, or its SS58 address, with any network prefix. A string with a `0x`/`0X` prefix, or of 64 characters, is hex; any other string is an SS58 address. */
+export type AccountIdLike = Uint8Array | string;
 /** Text or bytes: a `Uint8Array`, or a string, which is UTF-8 text. (`PolymeshSigner.createAsset`'s `data` reads a string starting with `0x`/`0X` as hex; see its docs.) */
 export type TextOrBytes = Uint8Array | string;
 /** A Polkadot.js `Codec`, or any object whose `toU8a()` returns the SCALE encoding. */

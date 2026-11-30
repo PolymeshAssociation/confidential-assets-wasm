@@ -84,27 +84,6 @@ fn nfkd(s: &str) -> Zeroizing<String> {
     Zeroizing::new(cow.into_owned())
 }
 
-/// Why an `AccountKeys` isn't internally consistent (`docs/KEY_FILE_FORMAT.md` section 3.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KeyConsistencyError {
-    /// A public key isn't a valid compressed Pallas point.
-    InvalidPublicKey,
-    /// A secret key is zero.
-    ZeroSecretKey,
-    /// A public key isn't its secret key times its generator.
-    Mismatch,
-}
-
-impl KeyConsistencyError {
-    pub(crate) fn message(self) -> &'static str {
-        match self {
-            Self::InvalidPublicKey => "a public key is not a valid Pallas point",
-            Self::ZeroSecretKey => "a secret key is zero",
-            Self::Mismatch => "the public keys don't match the secret keys",
-        }
-    }
-}
-
 /// `DecodeFailed` unless `key` is a point on the curve other than the identity: its bytes
 /// decode as a compressed point, but not every 32 bytes are one. `label` names the key in the
 /// message.
@@ -186,52 +165,18 @@ fn decode_account_public_keys(bytes: &[u8]) -> WasmResult<NativeAccountPublicKey
     Ok(keys)
 }
 
-/// Checks that `keys` is internally consistent (`docs/KEY_FILE_FORMAT.md` section 3.2): both
-/// public keys are valid points, both secret keys are non-zero, `acct.public = acct.secret ·
-/// sig_key_gen` and `enc.public = enc.secret · enc_key_gen`, with DART's generators.
-pub(crate) fn check_key_consistency(keys: &NativeAccountKeys) -> Result<(), KeyConsistencyError> {
-    use ark_ec::CurveGroup as _;
-    use ark_serialize::CanonicalDeserialize as _;
-    use polymesh_dart::{dart_gens, PallasScalar};
-
-    let enc_public = keys
-        .enc
-        .public
-        .get_affine()
-        .map_err(|_| KeyConsistencyError::InvalidPublicKey)?;
-    let acct_public = keys
-        .acct
-        .public
-        .get_affine()
-        .map_err(|_| KeyConsistencyError::InvalidPublicKey)?;
-
-    // The secret scalars, read back from the SCALE encoding (section 3.1): `enc.secret` at
-    // bytes 32..64 and `acct.secret` at 96..128.
-    let encoded = Zeroizing::new(keys.encode());
-    let scalar_at = |at: usize| {
-        encoded
-            .get(at..at + 32)
-            .and_then(|bytes| PallasScalar::deserialize_compressed(bytes).ok())
-            .map(Zeroizing::new)
-            .ok_or(KeyConsistencyError::Mismatch)
-    };
-    let enc_secret = scalar_at(32)?;
-    let acct_secret = scalar_at(96)?;
-    if *enc_secret == PallasScalar::from(0u8) || *acct_secret == PallasScalar::from(0u8) {
-        return Err(KeyConsistencyError::ZeroSecretKey);
-    }
-
-    let gens = dart_gens();
-    // By reference, so no unzeroized copy of a scalar is made.
-    #[allow(clippy::op_ref)] // The borrow is deliberate: see the comment above.
-    let enc_ok = (gens.enc_key_gen() * &*enc_secret).into_affine() == enc_public;
-    #[allow(clippy::op_ref)] // Deliberate borrow, as above.
-    let acct_ok = (gens.sig_key_gen() * &*acct_secret).into_affine() == acct_public;
-    if enc_ok && acct_ok {
-        Ok(())
-    } else {
-        Err(KeyConsistencyError::Mismatch)
-    }
+/// Whether an error of DART's `AccountKeys::check_consistency`, which checks an `AccountKeys`
+/// against `docs/KEY_FILE_FORMAT.md` section 3.2, is a public key that isn't its secret key times
+/// its generator. Any other failure (a zero secret key, a public key that isn't a valid point) is
+/// key bytes that are well-formed but aren't keys.
+pub(crate) fn is_key_mismatch(e: &polymesh_dart::Error) -> bool {
+    matches!(
+        e,
+        polymesh_dart::Error::InconsistentKeyPair {
+            reason: polymesh_dart::KeyPairInconsistency::Mismatch,
+            ..
+        }
+    )
 }
 
 /// `0x` + the lowercase hex of `bytes`, without leaving an unzeroized intermediate copy.
@@ -445,14 +390,13 @@ impl AccountKeys {
         let inner: NativeAccountKeys =
             decode_exact_with(&bytes, |cause| format!("Invalid secret key: {}", cause))?;
         // `inner` is zeroized on drop if this fails.
-        check_key_consistency(&inner).map_err(|e| {
-            let message = format!("Invalid secret key: {}", e.message());
-            match e {
-                KeyConsistencyError::Mismatch => WasmError::key_mismatch(message),
+        inner.check_consistency().map_err(|e| {
+            let message = format!("Invalid secret key: {}", e);
+            if is_key_mismatch(&e) {
+                WasmError::key_mismatch(message)
+            } else {
                 // Well-formed bytes that aren't valid keys, as in the key file reader.
-                KeyConsistencyError::InvalidPublicKey | KeyConsistencyError::ZeroSecretKey => {
-                    WasmError::decode_failed(message)
-                }
+                WasmError::decode_failed(message)
             }
         })?;
         Ok(AccountKeys { inner })
@@ -480,9 +424,7 @@ impl AccountKeys {
                 None,
                 None,
             )
-            .map_err(|e| {
-                WasmError::decrypt_failed(format!("Failed to decrypt settlement leg: {}", e))
-            })?;
+            .map_err(crate::core::decrypt::leg_decrypt_error)?;
         check_leg(&leg, check)?;
 
         // Only mediators can affirm or reject.
@@ -718,17 +660,17 @@ impl AccountKeys {
     /// * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
     ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
     ///   `null` or `undefined`), the leg's amount.
-    /// * `submitter` - The 32-byte account ID that signs the bundle's `executeInstantSettlement`
-    ///   (see `InstantSettlementProofBuilder`); leave it out for an affirmation submitted on its
-    ///   own.
+    /// * `submitter` - The account that signs the bundle's `executeInstantSettlement` (see
+    ///   `InstantSettlementProofBuilder`), an `AccountIdLike`: its 32-byte account ID or its SS58
+    ///   address. Leave it out for an affirmation submitted on its own.
     ///
     /// Submit the proof with `PolymeshSigner.mediatorAffirmation()`, or add an accepting one to an
     /// `InstantSettlementProofBuilder`.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, if one of their fields
-    ///   is invalid, if `accept` is not a boolean, or if `submitter` isn't 32 bytes. The arguments
-    ///   are checked in order, before the leg is decrypted.
+    ///   is invalid, if `accept` is not a boolean, or if `submitter` isn't an `AccountIdLike`. The
+    ///   arguments are checked in order, before the leg is decrypted.
     /// * Throws `DecryptFailed` if decryption fails.
     /// * Throws `AssetMismatch` or `AmountMismatch` if the asset ID or amount does not match.
     /// * Throws `NotMediator` if the account is not a mediator for the leg.
@@ -751,7 +693,7 @@ impl AccountKeys {
         #[wasm_bindgen(js_name = legEnc)] leg_enc: &SettlementLegEncrypted,
         #[wasm_bindgen(unchecked_param_type = "boolean")] accept: JsValue,
         #[wasm_bindgen(unchecked_param_type = "LegCheck")] check: JsValue,
-        #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] submitter: Option<
+        #[wasm_bindgen(unchecked_optional_param_type = "AccountIdLike | null")] submitter: Option<
             JsValue,
         >,
     ) -> Result<MediatorAffirmationProof, JsValue> {
@@ -761,22 +703,6 @@ impl AccountKeys {
         let ctx = proof_context(parse_submitter(submitter)?);
         let inner = self.mediator_affirmation(&leg_ref, &leg_enc.inner, accept, check, &ctx)?;
         Ok(MediatorAffirmationProof { inner })
-    }
-
-    /// Checks that both secret keys are non-zero and match their public keys.
-    ///
-    /// # Errors
-    /// * Throws a `KeyMismatch` error naming the inconsistent key pair.
-    ///
-    /// # Example
-    /// ```javascript
-    /// keys.checkConsistency();
-    /// ```
-    #[wasm_bindgen(js_name = checkConsistency)]
-    pub fn check_consistency(&self) -> Result<(), JsValue> {
-        self.inner
-            .check_consistency()
-            .map_err(|e| WasmError::key_mismatch(e.to_string()).into())
     }
 
     /// Clears the secret keys from memory by zeroing them out.

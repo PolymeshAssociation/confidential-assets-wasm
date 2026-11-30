@@ -81,7 +81,7 @@ ark-bls12-381 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra
 
 [dependencies]
 # DART Assets
-polymesh-dart = { version = "1.0.1", default-features = false, features = [
+polymesh-dart = { version = "1.1.0", default-features = false, features = [
   "std",
   "asm",
   "serde",
@@ -121,6 +121,9 @@ codec = { package = "parity-scale-codec", version = "3.2.2", default-features = 
 bounded-collections = { version = "0.3.2", default-features = false }
 
 hex = { version = "0.4.3", default-features = false, features = ["alloc"] }
+# SS58 addresses: base58, and the Blake2b-512 checksum.
+bs58 = { version = "0.5.1", default-features = false, features = ["alloc"] }
+blake2 = { version = "0.10.6", default-features = false }
 zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 # BIP-39 mnemonics. `std` brings NFKD normalisation.
 bip39 = { version = "2.2.2", default-features = false, features = ["std", "zeroize"] }
@@ -128,15 +131,16 @@ bip39 = { version = "2.2.2", default-features = false, features = ["std", "zeroi
 scrypt = { version = "0.11.0", default-features = false }
 crypto_secretbox = { version = "0.1.1", default-features = false, features = ["salsa20"] }
 base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
-# Recomputing public keys from secret keys (the AccountKeys consistency check).
+# Checking that a public key's bytes are a valid curve point (src/keys.rs).
 ark-ec = { version = "0.5", default-features = false }
-ark-pallas = { version = "0.5", default-features = false, features = ["curve"] }
-ark-serialize = { version = "0.5", default-features = false }
-# The encryption secret key's inverse, for the mediator/auditor leg decryption (src/core/decrypt.rs).
-ark-ff = { version = "0.5", default-features = false }
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"
+# Recomputing the key derivation from its specification (tests/wasm_keys_derivation.rs), and a
+# DART serialization error in a recovery test (src/recovery/mod.rs).
+ark-pallas = { version = "0.5", default-features = false, features = ["curve"] }
+ark-ff = { version = "0.5", default-features = false }
+ark-serialize = { version = "0.5", default-features = false }
 # Recomputing the derivation from the specification's construction (tests/wasm_keys_derivation.rs).
 hkdf = "0.12.4"
 sha2 = "0.10.9"
@@ -163,11 +167,8 @@ polymesh-api-client = { version = "3.15.1", default-features = false, features =
 ], optional = true }
 
 [features]
-default = ["decode_checks", "console_error_panic_hook"]
+default = ["console_error_panic_hook"]
 #default = ["polymesh-client"]
-
-# Enables extra verification of decoded structures.
-decode_checks = []
 
 # Generate the client's chain API from a running node's metadata (`POLYMESH_NODE_URL`, default
 # `ws://localhost:9944`) instead of the checked-in `metadata/polymesh-v8.2.1.scale`.

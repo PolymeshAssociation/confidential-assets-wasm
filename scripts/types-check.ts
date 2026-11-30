@@ -32,6 +32,7 @@ import {
     generateMnemonic,
     nullifierPrefix,
     type AccountPublicKeyLike,
+    type AccountIdLike,
     type AccountPublicKeysLike,
     type AssetKeysLike,
     type BalanceLike,
@@ -346,8 +347,10 @@ const instantSendKind: TransitionKind = instantSend.updateKind();
 const instantReceive: InstantReceiverAffirmationProof = derived.instantReceiverAffirmationProof(keys, accountPath, legRef, leg, legCheck);
 const instantReceiveLeg: LegRef = instantReceive.legRef();
 // An instant settlement: every proof built for the account that submits the bundle.
-const submitter: BytesLike = new Uint8Array(32);
+const submitter: AccountIdLike = new Uint8Array(32);
 const bundled: SettlementProof = settlementBuilder.build(submitter);
+// An SS58 address is a submitter too.
+settlementBuilder.build('5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY');
 settlementBuilder.build(null);
 const bundledRef: string = bundled.settlementRef();
 derived.instantSenderAffirmationProof(keys, accountPath, legRef, leg, legCheck, submitter);
@@ -361,7 +364,7 @@ const instantProof: InstantSettlementProof = instantBuilder.build();
 const instantRef: string = instantProof.settlementRef();
 const instantLegs: number = instantProof.legCount();
 InstantSettlementProof.fromHex(instantProof.toHex());
-// @ts-expect-error the submitter is bytes, not a number
+// @ts-expect-error the submitter is an account ID or an SS58 address, not a number
 settlementBuilder.build(5);
 // @ts-expect-error the check values are one LegCheck object, not a bare asset ID
 derived.senderAffirmationProof(keys, accountPath, legRef, leg, 1);

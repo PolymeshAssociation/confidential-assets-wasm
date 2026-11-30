@@ -12,6 +12,7 @@ use crate::convert::{
     settlement_ref_to_js, PlainObject,
 };
 use crate::core::codec::decode_exact_with;
+use crate::core::decrypt::decrypt_as_sender_or_receiver;
 use crate::recovery::Role;
 use crate::{
     AccountKeys, AccountPublicKey, AccountPublicKeys, AssetLeafPath, AssetState, AssetTreeRoot,
@@ -154,12 +155,12 @@ impl SettlementBuilder {
     /// creates and settles the settlement in one transaction.
     ///
     /// # Arguments
-    /// * `submitter` - The 32-byte account ID that signs the bundle's `executeInstantSettlement`
-    ///   (see `InstantSettlementProofBuilder`); leave it out for a settlement submitted on its
-    ///   own.
+    /// * `submitter` - The account that signs the bundle's `executeInstantSettlement` (see
+    ///   `InstantSettlementProofBuilder`), an `AccountIdLike`: its 32-byte account ID or its SS58
+    ///   address. Leave it out for a settlement submitted on its own.
     ///
     /// # Errors
-    /// * `InvalidInput` if `submitter` isn't 32 bytes.
+    /// * `InvalidInput` if `submitter` isn't an `AccountIdLike`.
     /// * `ProofFailed` if proof generation fails (e.g., missing asset paths).
     ///
     /// # Example
@@ -168,12 +169,12 @@ impl SettlementBuilder {
     /// const result = await signer.createSettlement(proof);
     ///
     /// // For an instant settlement that `signer` submits:
-    /// const bundled = builder.build(signer.accountIdBytes());
+    /// const bundled = builder.build(signer.accountId());
     /// ```
     #[wasm_bindgen(js_name = build)]
     pub fn build(
         &self,
-        #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] submitter: Option<
+        #[wasm_bindgen(unchecked_optional_param_type = "AccountIdLike | null")] submitter: Option<
             JsValue,
         >,
     ) -> Result<SettlementProof, JsValue> {
@@ -367,7 +368,23 @@ pub struct SettlementLegsEncrypted {
     pub(crate) inner: Vec<NativeLegEncrypted>,
 }
 
-wasm_codec!(SettlementLegsEncrypted, inner: Vec<NativeLegEncrypted>, "encrypted legs");
+wasm_codec!(
+    SettlementLegsEncrypted,
+    inner: Vec<NativeLegEncrypted>,
+    decode = decode_legs_encrypted
+);
+
+/// Decodes the SCALE encoding of a list of encrypted legs, for `fromBytes` and `fromHex`, and
+/// validates each leg's payload as [`decode_leg_encrypted`] does.
+fn decode_legs_encrypted(bytes: &[u8]) -> WasmResult<Vec<NativeLegEncrypted>> {
+    let legs: Vec<NativeLegEncrypted> = decode_exact_with(bytes, |cause| {
+        format!("Failed to decode encrypted legs: {}", cause)
+    })?;
+    for (index, leg) in legs.iter().enumerate() {
+        check_leg_payload(leg).map_err(|e| leg_error(index, e))?;
+    }
+    Ok(legs)
+}
 
 #[wasm_bindgen]
 impl SettlementLegsEncrypted {
@@ -418,8 +435,9 @@ impl SettlementLegsEncrypted {
     /// * `keys` - The account keys to use for decryption.
     ///
     /// # Errors
-    /// * `DecryptFailed` (`Failed to decrypt leg {index}: …`) for the first leg that is malformed
-    ///   or doesn't decrypt for these keys' role.
+    /// The errors of `SettlementLegEncrypted.tryDecrypt`. An error on any leg throws for the whole
+    /// call, with that leg's code and the message prefixed `Leg {index}: `. To keep the other legs
+    /// when one fails, decrypt them one by one with `getLeg(index).tryDecrypt(keys)`.
     ///
     /// # Example
     /// ```javascript
@@ -434,14 +452,10 @@ impl SettlementLegsEncrypted {
     #[wasm_bindgen(js_name = tryDecrypt)]
     pub fn try_decrypt(&self, keys: &AccountKeys) -> Result<SettlementLegs, JsValue> {
         let mut legs = Vec::with_capacity(self.inner.len());
-        for (leg_index, leg_enc) in self.inner.iter().enumerate() {
-            let leg = leg_enc
-                .try_decrypt_partial(&keys.inner)
-                .map_err(|e| {
-                    WasmError::decrypt_failed(format!("Failed to decrypt leg {}: {}", leg_index, e))
-                })?
-                .map(|(leg, role)| SettlementLeg::from_native(leg, role));
-            legs.push(leg);
+        for (index, leg_enc) in self.inner.iter().enumerate() {
+            let leg = decrypt_as_sender_or_receiver(leg_enc, &keys.inner)
+                .map_err(|e| leg_error(index, e))?;
+            legs.push(leg.map(|(leg, role)| SettlementLeg::from_native(leg, role)));
         }
         Ok(SettlementLegs { legs })
     }
@@ -496,7 +510,7 @@ impl SettlementLegsEncrypted {
         for (index, leg_enc) in self.inner.iter().enumerate() {
             let leg = options
                 .decrypt(leg_enc, keys)
-                .map_err(|e| WasmError::new(e.code, format!("Leg {}: {}", index, e.message)))?;
+                .map_err(|e| leg_error(index, e))?;
             legs.push(leg);
         }
 
@@ -516,8 +530,8 @@ impl SettlementLegsEncrypted {
 ///     const leg = decryptedLegs.getLeg(i);
 ///     if (leg) {
 ///         console.log(`Leg ${i}:`);
-///         console.log('  Sender:', leg.sender.toHex());
-///         console.log('  Receiver:', leg.receiver.toHex());
+///         console.log('  Sender:', leg.sender?.toHex() ?? '(hidden)');
+///         console.log('  Receiver:', leg.receiver?.toHex() ?? '(hidden)');
 ///         console.log('  Amount:', leg.amount);
 ///     } else {
 ///         console.log(`Leg ${i}: Could not decrypt (not involved)`);
@@ -601,10 +615,9 @@ wasm_codec!(
 );
 
 /// Decodes the SCALE encoding of an encrypted leg (compact length prefix + payload), as
-/// `toBytes()`/`toHex()` produce it and as the chain stores it, for `fromBytes` and `fromHex`.
-/// With the `decode_checks` feature the payload is validated too, so an invalid leg fails here
-/// rather than silently returning `undefined` from a later `tryDecrypt()`. Hex of the bare payload
-/// (polkadot-js `Bytes.toHex()`, an indexer) goes through `fromBareHex()` instead.
+/// `toBytes()`/`toHex()` produce it and as the chain stores it, for `fromBytes` and `fromHex`,
+/// and validates the payload ([`check_leg_payload`]). Hex of the bare payload (polkadot-js
+/// `Bytes.toHex()`, an indexer) goes through `fromBareHex()` instead.
 fn decode_leg_encrypted(bytes: &[u8]) -> WasmResult<NativeLegEncrypted> {
     let inner: NativeLegEncrypted = decode_exact_with(bytes, |_| {
         "Expected SCALE-encoded hex (compact length prefix + payload), as produced by \
@@ -612,13 +625,16 @@ fn decode_leg_encrypted(bytes: &[u8]) -> WasmResult<NativeLegEncrypted> {
          or an indexer), use fromBareHex() instead."
             .to_string()
     })?;
-    #[cfg(feature = "decode_checks")]
-    {
-        inner
-            .decode()
-            .map_err(|e| WasmError::decode_failed(format!("Invalid encrypted leg: {}", e)))?;
-    }
+    check_leg_payload(&inner)?;
     Ok(inner)
+}
+
+/// `DecodeFailed` unless `leg`'s payload decodes as a DART leg encryption, so a malformed leg is
+/// refused when it is read, before it reaches a decrypt or a proof.
+fn check_leg_payload(leg: &NativeLegEncrypted) -> WasmResult<()> {
+    leg.decode()
+        .map(drop)
+        .map_err(|e| WasmError::decode_failed(format!("Invalid encrypted leg: {}", e)))
 }
 
 impl SettlementLegEncrypted {
@@ -639,8 +655,7 @@ impl SettlementLegEncrypted {
     /// SubQuery). If your hex came from this class's `toHex()` (or is the full
     /// SCALE encoding with its length prefix), use `fromHex()` instead.
     ///
-    /// The payload is validated, so an invalid leg fails here rather than
-    /// silently returning `undefined` from a later `tryDecrypt()`.
+    /// The payload is validated: an invalid leg fails here with `DecodeFailed`.
     ///
     /// # Arguments
     /// * `hex` - A bare payload hex string (with or without "0x" prefix).
@@ -672,17 +687,20 @@ impl SettlementLegEncrypted {
     /// * `keys` - The account keys to use for decryption.
     ///
     /// # Returns
-    /// The decrypted leg, or `undefined` if the keys are neither its sender nor its receiver.
+    /// The decrypted leg, or `undefined` if the keys are neither its sender nor its receiver. A
+    /// leg can hide the counterparty from the sender or the receiver (DART's `PartyVisibility`);
+    /// the hidden side's `sender` or `receiver` is then `undefined`.
     ///
     /// # Errors
-    /// * `DecryptFailed` if the leg is malformed or doesn't decrypt for the keys' role.
+    /// * `DecodeFailed` if the leg is malformed.
+    /// * `DecryptFailed` if the keys are the leg's sender or receiver but the leg doesn't decrypt.
     ///
     /// # Example
     /// ```javascript
     /// const decrypted = encryptedLeg.tryDecrypt(accountKeys);
     /// if (decrypted) {
-    ///     console.log('Sender:', decrypted.sender);
-    ///     console.log('Receiver:', decrypted.receiver);
+    ///     console.log('Sender:', decrypted.sender?.toHex() ?? '(hidden)');
+    ///     console.log('Receiver:', decrypted.receiver?.toHex() ?? '(hidden)');
     ///     console.log('Amount:', decrypted.amount);
     /// } else {
     ///     console.log('Not involved in this leg');
@@ -690,10 +708,7 @@ impl SettlementLegEncrypted {
     /// ```
     #[wasm_bindgen(js_name = tryDecrypt)]
     pub fn try_decrypt(&self, keys: &AccountKeys) -> Result<Option<SettlementLeg>, JsValue> {
-        let decrypted = self
-            .inner
-            .try_decrypt_partial(&keys.inner)
-            .map_err(|e| WasmError::decrypt_failed(format!("Failed to decrypt leg: {}", e)))?;
+        let decrypted = decrypt_as_sender_or_receiver(&self.inner, &keys.inner)?;
         Ok(decrypted.map(|(leg, role)| SettlementLeg::from_native(leg, role)))
     }
 
@@ -710,12 +725,14 @@ impl SettlementLegEncrypted {
     ///     `AccountPublicKeyLike` (any form `new AccountPublicKey()` accepts). With it a leg the
     ///     account mediates reports the `Mediator` role and the mediator's index; without it a
     ///     decrypted leg reports `Auditor`.
-    ///   - `maxAssetId` - The largest asset ID to accept: a `number`, an integer from 0 to
-    ///     2^32 - 1. It is a validity bound, not a speed-up: it checks the leg's asset ID, but
-    ///     it does not shorten decryption of a leg `keys` can't decrypt, which is searched over
-    ///     every asset ID to tell `AssetMismatch` from not a party.
+    ///   - `maxAssetId` - The largest asset ID to search for: a `number`, an integer from 0 to
+    ///     2^32 - 1, such as the largest asset ID on chain. It bounds the search for a hidden
+    ///     asset ID (a leg whose asset ID is public needs none). A bound below the leg's asset
+    ///     ID hides the leg, except from a mediator that passes its `affirmationKey`: the search
+    ///     can't tell it from a leg of another key, so it returns `undefined`.
     ///   - `maxAmount` - The largest amount to accept, as a `BalanceLike`. It bounds the amount
-    ///     search, whose time grows with the bound: pass the asset's total supply.
+    ///     search, whose time grows with the bound (up to the largest amount a leg can hold):
+    ///     pass the asset's total supply.
     ///
     /// # Returns
     /// The decrypted leg, or `undefined` if `keys` can't decrypt it (not a party).
@@ -727,7 +744,8 @@ impl SettlementLegEncrypted {
     ///   balance, or `affirmationKey` is not an account public key form, such as an
     ///   `AccountPublicKeys` or an `EncryptionPublicKey`. The message names the option.
     /// * `DecodeFailed` if `affirmationKey` is not a valid key, or the leg is malformed.
-    /// * `AssetMismatch` if `keys` decrypts the leg but its asset ID is over `maxAssetId`.
+    /// * `AssetMismatch` if the leg's asset ID is over `maxAssetId`, for a mediator that passes
+    ///   its `affirmationKey`.
     /// * `AmountMismatch` if `keys` decrypts the leg but its amount is over `maxAmount`. One
     ///   exception: on a leg whose asset ID is public (built with a revealed asset ID; this
     ///   library never builds one), only the amount shows whether `keys` decrypts the leg, so a
@@ -880,8 +898,8 @@ impl SettlementLegEncrypted {
 /// if (leg) {
 ///     console.log('Decrypted leg details:');
 ///     console.log('Role:', leg.role);
-///     console.log('Sender:', leg.sender?.toHex());
-///     console.log('Receiver:', leg.receiver?.toHex());
+///     console.log('Sender:', leg.sender?.toHex() ?? '(hidden)');
+///     console.log('Receiver:', leg.receiver?.toHex() ?? '(hidden)');
 ///     console.log('Asset ID:', leg.assetId);
 ///     console.log('Amount:', leg.amount);
 /// }
@@ -910,8 +928,12 @@ pub struct SettlementLeg {
     /// leg was decrypted with.
     #[wasm_bindgen(readonly, js_name = "roleIndex")]
     pub role_index: Option<u8>,
+    /// The sender's encryption public key, or `undefined` when the leg hides it from the
+    /// receiver decrypting it.
     #[wasm_bindgen(readonly)]
     pub sender: Option<EncryptionPublicKey>,
+    /// The receiver's encryption public key, or `undefined` when the leg hides it from the
+    /// sender decrypting it.
     #[wasm_bindgen(readonly)]
     pub receiver: Option<EncryptionPublicKey>,
     #[wasm_bindgen(readonly, js_name = "assetId")]
@@ -1101,6 +1123,11 @@ impl DecryptOptions {
     }
 }
 
+/// `e`, raised for the leg at `index`, with its message prefixed `Leg {index}: `.
+fn leg_error(index: usize, e: WasmError) -> WasmError {
+    WasmError::new(e.code, format!("Leg {}: {}", index, e.message))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1273,6 +1300,92 @@ mod tests {
         let as_receiver = leg.try_decrypt(&receiver).unwrap().unwrap();
         assert_eq!(as_receiver.role(), "Receiver");
         assert_eq!(as_receiver.role_index, None);
+    }
+
+    /// A leg can hide the counterparty from its sender or receiver. Each still decrypts it, with
+    /// the hidden key `undefined`, alone and through `SettlementLegsEncrypted.tryDecrypt`.
+    #[wasm_bindgen_test]
+    fn parties_decrypt_legs_that_hide_the_counterparty() {
+        use polymesh_dart::PartyVisibility::*;
+        let sender = new_keys();
+        let receiver = new_keys();
+        let asset = asset_with_mediator(&new_keys());
+        let key = |keys: &AccountKeys| Some(keys.inner.public_keys().enc);
+        let leg_key = |key: &Option<EncryptionPublicKey>| key.map(|k| k.inner);
+        let cases = [(FullVisibility, true, true), (NoVisibility, false, false)];
+        for (visibility, sender_sees_receiver, receiver_sees_sender) in cases {
+            let builder = LegBuilder::new(
+                &sender.public_keys(),
+                &receiver.public_keys(),
+                &asset,
+                JsValue::from_f64(100.0).unchecked_into(),
+            )
+            .unwrap();
+            let mut native = builder.to_native();
+            native.config.visibility = visibility;
+            let inner = native
+                .encrypt::<_, polymesh_dart::PolymeshLimits>(&mut rand::rngs::OsRng)
+                .unwrap()
+                .leg_enc()
+                .unwrap();
+            let leg = SettlementLegEncrypted { inner };
+
+            let as_sender = leg.try_decrypt(&sender).unwrap().unwrap();
+            assert_eq!(leg_key(&as_sender.sender), key(&sender));
+            let expected = if sender_sees_receiver {
+                key(&receiver)
+            } else {
+                None
+            };
+            assert_eq!(leg_key(&as_sender.receiver), expected, "{:?}", visibility);
+            assert_eq!(as_sender.amount, 100);
+
+            let as_receiver = leg.try_decrypt(&receiver).unwrap().unwrap();
+            assert_eq!(leg_key(&as_receiver.receiver), key(&receiver));
+            let expected = if receiver_sees_sender {
+                key(&sender)
+            } else {
+                None
+            };
+            assert_eq!(leg_key(&as_receiver.sender), expected, "{:?}", visibility);
+
+            let legs = SettlementLegsEncrypted {
+                inner: vec![leg.inner.clone()],
+            };
+            let decrypted = legs.try_decrypt(&receiver).unwrap();
+            let first = decrypted.get_leg(JsValue::from(0)).unwrap().unwrap();
+            assert_eq!(leg_fields(&first), leg_fields(&as_receiver));
+            assert!(leg.try_decrypt(&new_keys()).unwrap().is_none());
+        }
+    }
+
+    /// A malformed leg throws `DecodeFailed`: from `tryDecrypt`, alone and through
+    /// `SettlementLegsEncrypted.tryDecrypt` with the leg's index in the message, and when a list
+    /// of legs holding it is read.
+    #[wasm_bindgen_test]
+    fn investor_decrypt_of_a_malformed_leg_throws() {
+        let bytes = codec::Encode::encode(&vec![0xffu8; 40]);
+        let malformed: NativeLegEncrypted = codec::Decode::decode(&mut &bytes[..]).unwrap();
+        let keys = new_keys();
+        let leg = SettlementLegEncrypted {
+            inner: malformed.clone(),
+        };
+        assert_eq!(
+            dart_error(leg.try_decrypt(&keys).unwrap_err()).0,
+            "DecodeFailed"
+        );
+        let legs = SettlementLegsEncrypted {
+            inner: vec![malformed],
+        };
+        let (code, message) = dart_error(legs.try_decrypt(&keys).err().unwrap());
+        assert_eq!(code, "DecodeFailed");
+        assert!(message.starts_with("Leg 0: "), "{}", message);
+        // Reading the legs refuses it before any decrypt, with the leg's index.
+        let err = SettlementLegsEncrypted::from_bytes(&legs.inner.encode())
+            .err()
+            .unwrap();
+        assert_eq!(err.code, crate::ErrorCode::DecodeFailed);
+        assert!(err.message.starts_with("Leg 0: "), "{}", err.message);
     }
 
     /// The fields of a decrypted `SettlementLeg` are readonly getters: assigning one, whatever the
@@ -1654,8 +1767,8 @@ mod tests {
         (
             leg.role(),
             leg.role_index,
-            leg.sender.as_ref().map(|k| k.to_bytes()),
-            leg.receiver.as_ref().map(|k| k.to_bytes()),
+            leg.sender.map(|k| k.to_bytes()),
+            leg.receiver.map(|k| k.to_bytes()),
             leg.asset_id,
             leg.amount,
         )
@@ -1874,7 +1987,10 @@ mod tests {
         let errors = [
             (options(&[("maxAmount", bigint(150))]), "AmountMismatch", 2),
             (
-                options(&[("maxAssetId", JsValue::from_f64(6.0))]),
+                options(&[
+                    ("affirmationKey", account_key.clone()),
+                    ("maxAssetId", JsValue::from_f64(6.0)),
+                ]),
                 "AssetMismatch",
                 0,
             ),
@@ -1917,17 +2033,28 @@ mod tests {
                 "AmountMismatch",
             ),
             (
-                options(&[("maxAssetId", JsValue::from_f64(6.0))]),
+                options(&[
+                    ("affirmationKey", account_key.clone()),
+                    ("maxAssetId", JsValue::from_f64(6.0)),
+                ]),
                 "AssetMismatch",
             ),
             (
                 options(&[
+                    ("affirmationKey", account_key.clone()),
                     ("maxAssetId", JsValue::from_f64(0.0)),
                     ("maxAmount", bigint(1000)),
                 ]),
                 "AssetMismatch",
             ),
         ];
+        // Without its affirmation key the mediator is an auditor, whose search can't tell an asset
+        // ID over maxAssetId from another key's leg: `undefined`.
+        let as_auditor = options(&[("maxAssetId", JsValue::from_f64(6.0))]);
+        assert!(leg
+            .try_decrypt_as_mediator_or_auditor(&enc, as_auditor)
+            .unwrap()
+            .is_none());
         for (options, expected) in cases {
             // A party to the leg whose bound the leg exceeds: an error, not `undefined`.
             let (code, message) = dart_error(

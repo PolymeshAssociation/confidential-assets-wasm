@@ -1017,8 +1017,9 @@ fn bool_params_reject_non_booleans() {
 }
 
 /// Every `submitter` parameter (`SettlementBuilder.build`, the two instant affirmation proofs and
-/// `mediatorAffirmationProof`) takes a 32-byte account ID, as a `Uint8Array` or a hex string, or
-/// `null` or `undefined` for none. Anything else is `InvalidInput` naming `submitter`.
+/// `mediatorAffirmationProof`) takes an `AccountIdLike`: a 32-byte account ID, as a `Uint8Array`
+/// or a hex string, or an SS58 address of one, with any network prefix; or `null` or `undefined`
+/// for none. Anything else is `InvalidInput` naming `submitter`.
 #[wasm_bindgen_test]
 fn submitter_params_reject_non_account_ids() {
     let seed =
@@ -1119,6 +1120,9 @@ fn submitter_params_reject_non_account_ids() {
             "'0x1234'",
             "'0x' + '00'.repeat(33)",
             "'0x' + 'zz'.repeat(32)",
+            // 31 bytes of bare hex: not hex at that length, so read as SS58, which it isn't. The
+            // SS58 decoder's own cases are tested in `core::account_id`.
+            "'07'.repeat(31)",
             "new Uint8Array(31)",
             "new Uint8Array(33)",
             "Array(32).fill(7)",
@@ -1144,6 +1148,9 @@ fn submitter_params_reject_non_account_ids() {
         for ok in [
             "new Uint8Array(32).fill(7)",
             "'0x' + '07'.repeat(32)",
+            "'07'.repeat(32)",
+            // `//Alice`'s account ID on Polymesh (prefix 12).
+            "'2HFAAoz9ZGHnLL84ytDhVBXggYv4avQCiS5ajtKLudRhUFrh'",
             "null",
             "undefined",
         ] {

@@ -25,6 +25,7 @@ use crate::convert::{
     parse_string, parse_submitter, parse_u64,
 };
 use crate::core::codec::hex_encode;
+use crate::core::decrypt::decrypt_as_sender_or_receiver;
 use crate::core::state_format::{decode_state, encode_state};
 use crate::recovery::commitment_from_hex;
 use crate::{
@@ -119,19 +120,15 @@ impl AccountAssetState {
     }
 
     /// Calls `build` with this state, which builds a proof named `proof`, and maps its failure to
-    /// `ProofFailed` `Failed to generate {proof}: …`. A failed build leaves the pending state as
-    /// it was before the call.
+    /// `ProofFailed` `Failed to generate {proof}: …`. DART's proof constructors restore the
+    /// pending state they set if they fail, so a failed build leaves it as it was.
     fn build_proof<P>(
         &mut self,
         proof: &str,
         build: impl FnOnce(&mut NativeAccountAssetState) -> Result<P, polymesh_dart::Error>,
     ) -> WasmResult<P> {
-        // DART sets the pending state before it generates the proof.
-        let pending = self.inner.pending_state.clone();
-        build(&mut self.inner).map_err(|e| {
-            self.inner.pending_state = pending;
-            WasmError::proof_failed(format!("Failed to generate {}: {}", proof, e))
-        })
+        build(&mut self.inner)
+            .map_err(|e| WasmError::proof_failed(format!("Failed to generate {}: {}", proof, e)))
     }
 
     /// The shared core of the leg proof builders: decrypts `leg_enc` with `keys` in `kind`'s role,
@@ -424,18 +421,26 @@ const INSTANT_RECEIVER_AFFIRMATION: LegProofKind = LegProofKind {
     proof: "instant receiver affirmation proof",
 };
 
-/// Decrypts `leg_enc` with `keys` in `kind`'s role, then checks it against `check` with `kind`'s
-/// messages: `DecryptFailed` if `keys` can't decrypt the leg in that role, then as [`check_leg`]
-/// fails. A leg that hides the counterparty from this role decrypts.
+/// Decrypts `leg_enc` with `keys`, then checks it against `check` with `kind`'s messages:
+/// `DecodeFailed` if the leg doesn't decode, `DecryptFailed` if `keys` aren't the leg's party in
+/// `kind`'s role or the leg doesn't decrypt, then as [`check_leg`] fails. A leg that hides the
+/// counterparty from this role decrypts.
 fn prepare_leg(
     keys: &NativeAccountKeys,
     leg_enc: &NativeLegEncrypted,
     check: LegCheck,
     kind: &LegProofKind,
 ) -> WasmResult<NativeDecryptedLeg> {
-    let leg = leg_enc.decrypt_partial((kind.role)(), keys).map_err(|e| {
-        WasmError::decrypt_failed(format!("Failed to decrypt settlement leg: {}", e))
-    })?;
+    let expected = (kind.role)().kind;
+    let leg = match decrypt_as_sender_or_receiver(leg_enc, keys)? {
+        Some((leg, role)) if role.kind == expected => leg,
+        _ => {
+            return Err(WasmError::decrypt_failed(format!(
+                "The keys are not the leg's {:?}",
+                expected
+            )))
+        }
+    };
     check_leg_with(leg.asset_id, leg.amount, check, kind.mismatch)?;
     Ok(leg)
 }
@@ -1396,13 +1401,14 @@ impl AccountAssetState {
     /// * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
     ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
     ///   `null` or `undefined`), the leg's amount.
-    /// * `submitter` - The 32-byte account ID that signs the bundle's `executeInstantSettlement`
-    ///   (see `InstantSettlementProofBuilder`); leave it out for a proof submitted on its own.
+    /// * `submitter` - The account that signs the bundle's `executeInstantSettlement` (see
+    ///   `InstantSettlementProofBuilder`), an `AccountIdLike`: its 32-byte account ID or its SS58
+    ///   address. Leave it out for a proof submitted on its own.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
-    ///   is invalid, or if `submitter` isn't 32 bytes. The arguments are checked before the leg is
-    ///   decrypted.
+    ///   is invalid, or if `submitter` isn't an `AccountIdLike`. The arguments are checked before
+    ///   the leg is decrypted.
     /// * Throws `DecryptFailed` if the keys can't decrypt the leg as its sender.
     /// * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
     /// * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
@@ -1453,7 +1459,7 @@ impl AccountAssetState {
         #[wasm_bindgen(js_name = legRef, unchecked_param_type = "LegRefLike")] leg_ref: JsValue,
         #[wasm_bindgen(js_name = legEnc)] leg_enc: &SettlementLegEncrypted,
         #[wasm_bindgen(unchecked_param_type = "LegCheck")] check: JsValue,
-        #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] submitter: Option<
+        #[wasm_bindgen(unchecked_optional_param_type = "AccountIdLike | null")] submitter: Option<
             JsValue,
         >,
     ) -> Result<InstantSenderAffirmationProof, JsValue> {
@@ -1529,13 +1535,14 @@ impl AccountAssetState {
     /// * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
     ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
     ///   `null` or `undefined`), the leg's amount.
-    /// * `submitter` - The 32-byte account ID that signs the bundle's `executeInstantSettlement`
-    ///   (see `InstantSettlementProofBuilder`); leave it out for a proof submitted on its own.
+    /// * `submitter` - The account that signs the bundle's `executeInstantSettlement` (see
+    ///   `InstantSettlementProofBuilder`), an `AccountIdLike`: its 32-byte account ID or its SS58
+    ///   address. Leave it out for a proof submitted on its own.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
-    ///   is invalid, or if `submitter` isn't 32 bytes. The arguments are checked before the leg is
-    ///   decrypted.
+    ///   is invalid, or if `submitter` isn't an `AccountIdLike`. The arguments are checked before
+    ///   the leg is decrypted.
     /// * Throws `DecryptFailed` if the keys can't decrypt the leg as its receiver.
     /// * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
     /// * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
@@ -1585,7 +1592,7 @@ impl AccountAssetState {
         #[wasm_bindgen(js_name = legRef, unchecked_param_type = "LegRefLike")] leg_ref: JsValue,
         #[wasm_bindgen(js_name = legEnc)] leg_enc: &SettlementLegEncrypted,
         #[wasm_bindgen(unchecked_param_type = "LegCheck")] check: JsValue,
-        #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] submitter: Option<
+        #[wasm_bindgen(unchecked_optional_param_type = "AccountIdLike | null")] submitter: Option<
             JsValue,
         >,
     ) -> Result<InstantReceiverAffirmationProof, JsValue> {
@@ -1905,6 +1912,53 @@ mod tests {
         assert_eq!(state.leaf_index(), Some(leaf_index));
     }
 
+    /// A leg that hides each party from the other still decrypts for both, so each builds its
+    /// affirmation, and both proofs verify.
+    #[test]
+    fn parties_affirm_a_leg_that_hides_the_counterparty() {
+        let (mut ledger, asset, mut issuer, investor) = setup("issuer", "investor");
+        let minting = mint(&ledger, &mut issuer, 1000);
+        issuer.commit(&mut ledger, &minting);
+        let proof = polymesh_dart::SettlementBuilder::<()>::new(b"test")
+            .leg(polymesh_dart::LegBuilder {
+                sender: issuer.keys.public_keys(),
+                receiver: investor.keys.public_keys(),
+                asset: asset.clone(),
+                amount: 400,
+                config: polymesh_dart::LegConfig {
+                    visibility: polymesh_dart::PartyVisibility::NoVisibility,
+                    ..Default::default()
+                },
+                public_enc_keys: vec![],
+            })
+            .encrypt_and_prove(&mut OsRng, ledger.asset_tree())
+            .expect("settlement proof");
+        let leg_ref = LegRef::new(proof.settlement_ref(), 0);
+        let leg_enc = proof.legs[0].leg_enc().clone();
+        let check = LegCheck {
+            asset_id: asset.asset_id,
+            amount: Some(400),
+        };
+
+        let mut sender = AccountAssetState::new(issuer.state.clone());
+        let path = ledger.account_path(issuer.leaf_index);
+        let send = sender
+            .sender_affirmation(&issuer.keys, &path, &leg_ref, &leg_enc, check)
+            .expect("sender affirmation proof");
+        ledger
+            .verify_sender_affirmation(&send, &leg_enc)
+            .expect("sender affirmation verifies");
+
+        let mut receiver = AccountAssetState::new(investor.state.clone());
+        let path = ledger.account_path(investor.leaf_index);
+        let receive = receiver
+            .receiver_affirmation(&investor.keys, &path, &leg_ref, &leg_enc, check)
+            .expect("receiver affirmation proof");
+        ledger
+            .verify_receiver_affirmation(&receive, &leg_enc)
+            .expect("receiver affirmation verifies");
+    }
+
     /// An instant affirmation moves the balance at once, with no claim or counter update after
     /// it: the sender's balance goes down and the receiver's up, and neither counter changes.
     #[test]
@@ -2001,13 +2055,7 @@ mod tests {
         // The issuer is not the receiver: decryption fails before any other check.
         let err = prepare_leg(&issuer.keys, &leg_enc, wrong, &RECEIVER_AFFIRMATION)
             .expect_err("not the receiver");
-        assert_eq!(err.code, ErrorCode::DecryptFailed);
-        assert!(
-            err.message
-                .starts_with("Failed to decrypt settlement leg: "),
-            "{}",
-            err.message
-        );
+        assert_eq!(err.code, ErrorCode::DecryptFailed, "{}", err.message);
 
         let err = prepare_leg(&investor.keys, &leg_enc, wrong, &RECEIVER_AFFIRMATION)
             .expect_err("another asset");

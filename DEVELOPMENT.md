@@ -80,7 +80,7 @@ This includes `PolymeshClient`, `PolymeshSigner`, and related APIs. `FEATURES=de
 The feature flag in `Cargo.toml`:
 ```toml
 [features]
-default = ["decode_checks", "console_error_panic_hook"]  # no PolymeshClient by default
+default = ["console_error_panic_hook"]  # no PolymeshClient by default
 polymesh-client = ["serde", "polymesh-api-client", "polymesh-api-codegen-macro", ...]
 dev-helpers = ["polymesh-client"]  # onboardSigner, onboardConfidentialRoles
 ```
@@ -344,7 +344,7 @@ The client examples are the main type check of the `PolymeshClient` and `Polymes
 
 When `Cargo.toml` moves to a new `polymesh-dart` tag:
 
-- Re-check `src/core/decrypt.rs` against DART's own mediator and auditor decryption: it reimplements part of it (the mediator lookup with `affirmationKey`, the `maxAssetId` / `maxAmount` bounds), so a change in DART's leg encryption isn't caught by the compiler.
+- Re-check the code that maps DART's errors to error codes against DART's `Error` and `KeyPairInconsistency`: both are `#[non_exhaustive]`, so a new variant falls into a wildcard arm without a compiler error. The mappings are `leg_decrypt_error` and `decrypt_as_mediator_or_auditor` (`src/core/decrypt.rs`), `bundle_error` (`src/settlement/instant.rs`) and `is_key_mismatch` (`src/keys.rs`).
 - Regenerate the fixtures ([Test fixtures](#test-fixtures)) and the test vectors in `tests/vectors/` only for a deliberate format change, and record it in MIGRATION.md.
 - Check the chain's runtime: the client's API is generated from `metadata/polymesh-v8.2.1.scale` (see [`metadata/README.md`](metadata/README.md)).
 

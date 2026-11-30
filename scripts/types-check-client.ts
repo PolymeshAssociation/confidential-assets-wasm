@@ -81,6 +81,7 @@ async function asyncReturns() {
     // @ts-expect-error the block hash is a string
     const registeredNumber: number = await signer.registerAccount(registrationProof);
     const affirmed: string = await signer.mediatorAffirmation(mediatorProof);
+    const verified: void = await signer.verifyInstantSettlement(instantProof);
     const settled: InstantSettlementResult = await signer.executeInstantSettlement(instantProof);
     // @ts-expect-error the block hash is a string
     const affirmedNumber: number = await signer.mediatorAffirmation(mediatorProof);

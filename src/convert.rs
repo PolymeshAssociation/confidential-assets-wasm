@@ -17,6 +17,7 @@ use wasm_bindgen::convert::TryFromJsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
 
+use crate::core::account_id::account_id_from_ss58;
 use crate::core::codec::{decode_exact_with, hex_decode, hex_decode_with, hex_encode};
 use crate::core::parse::{
     balance_error, balance_from_f64, balance_from_str, one_of_error, one_of_from_f64, u64_error,
@@ -285,20 +286,46 @@ pub fn parse_one_of(v: &JsValue, name: &str, allowed: &[u32]) -> WasmResult<u32>
 
 /// Parses exactly `N` bytes, as [`parse_bytes`] does.
 pub fn parse_array<const N: usize>(v: &JsValue) -> WasmResult<[u8; N]> {
-    let wrong_length = || {
+    let bytes = match v.as_string() {
+        Some(s) => array_hex_bytes(&s)?,
+        None => uint8_array_bytes(v).ok_or_else(not_bytes)?,
+    };
+    exact_array(bytes)
+}
+
+/// The bytes of the hex string `s` given for a fixed-length byte array.
+fn array_hex_bytes(s: &str) -> WasmResult<Vec<u8>> {
+    hex_decode_with(s, |cause| {
+        format!("Failed to decode byte array from hex string: {}", cause)
+    })
+}
+
+/// `bytes` as an array of exactly `N` bytes; another length is `InvalidInput`.
+fn exact_array<const N: usize>(bytes: Vec<u8>) -> WasmResult<[u8; N]> {
+    bytes.try_into().map_err(|_| {
         WasmError::invalid_input(format!(
             "Byte array must be {} bytes ({} hex characters)",
             N,
             N * 2
         ))
-    };
+    })
+}
+
+/// An `AccountIdLike`: a chain account's 32-byte ID, as a `Uint8Array`, a hex string (read as
+/// [`parse_array`] reads one), or the account's SS58 address of any network prefix
+/// ([`account_id_from_ss58`]). A string with a `0x`/`0X` prefix, or of 64 characters, is hex; any
+/// other string is an SS58 address, which for a 32-byte account ID is 47 to 49 characters long.
+fn parse_account_id(v: &JsValue) -> WasmResult<[u8; 32]> {
     let bytes = match v.as_string() {
-        Some(s) => hex_decode_with(&s, |cause| {
-            format!("Failed to decode byte array from hex string: {}", cause)
+        Some(s) if s.len() == 64 || s.starts_with("0x") || s.starts_with("0X") => {
+            array_hex_bytes(&s)?
+        }
+        Some(s) => return account_id_from_ss58(&s),
+        None => uint8_array_bytes(v).ok_or_else(|| {
+            WasmError::invalid_input("Expected a Uint8Array, a hex string or an SS58 address")
         })?,
-        None => uint8_array_bytes(v).ok_or_else(not_bytes)?,
     };
-    bytes.try_into().map_err(|_| wrong_length())
+    exact_array(bytes)
 }
 
 /// Parses a 32-byte identity (DID).
@@ -311,13 +338,13 @@ pub fn parse_settlement_ref(v: &JsValue) -> WasmResult<SettlementRef> {
     Ok(SettlementRef(parse_array(v)?))
 }
 
-/// An optional `submitter` argument: the 32-byte account ID that signs the
-/// `executeInstantSettlement` transaction a proof is bundled into, read as [`parse_array`] reads
-/// one. `null`, `undefined` or absent is `None`, a proof submitted on its own. A bad value is
-/// `InvalidInput` naming `submitter`.
+/// An optional `submitter` argument: the account that signs the `executeInstantSettlement`
+/// transaction a proof is bundled into, read as [`parse_account_id`] reads one. `null`,
+/// `undefined` or absent is `None`, a proof submitted on its own. A bad value is `InvalidInput`
+/// naming `submitter`.
 pub fn parse_submitter(v: Option<JsValue>) -> WasmResult<Option<[u8; 32]>> {
     optional(v, |v| {
-        parse_array::<32>(v).map_err(|e| name_field("submitter", e))
+        parse_account_id(v).map_err(|e| name_field("submitter", e))
     })
 }
 

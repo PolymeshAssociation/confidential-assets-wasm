@@ -166,10 +166,7 @@ fn mismatched_secret_key_is_key_mismatch() {
             .unwrap(),
     );
     assert_eq!(code(err.clone()), "KeyMismatch");
-    assert_eq!(
-        String::from(err.message()),
-        "Invalid secret key: the public keys don't match the secret keys"
-    );
+    assert!(String::from(err.message()).starts_with("Invalid secret key: "));
 
     let err = thrown(
         AccountKeys::from_secret_key_hex("0xzz".to_string())
@@ -354,7 +351,7 @@ fn key_constructors_split_bad_hex_from_bad_keys() {
     bytes[32..64].fill(0);
     let (c, m) = rejection(AccountKeys::from_secret_key_hex(hex0x(&bytes)));
     assert_eq!(c, "DecodeFailed");
-    assert_eq!(m, "Invalid secret key: a secret key is zero");
+    assert!(m.starts_with("Invalid secret key: "), "{}", m);
     // Too short for `AccountKeys`.
     let (c, _) = rejection(AccountKeys::from_secret_key_hex(hex0x(&bytes[..64])));
     assert_eq!(c, "DecodeFailed");

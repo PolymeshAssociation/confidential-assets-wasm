@@ -612,10 +612,11 @@ fn edited_secret_hex(hex: &str, edit: impl FnOnce(&mut Vec<u8>)) -> String {
     format!("0x{}", ::hex::encode(bytes))
 }
 
-fn import_err(hex: String) -> String {
+/// The code of the error importing `hex` throws.
+fn import_err(hex: String) -> ErrorCode {
     AccountKeys::from_secret_key_hex(hex)
         .expect_err("must be rejected")
-        .message
+        .code
 }
 
 /// Section 3.2: an imported secret key must be consistent, whatever its source.
@@ -625,9 +626,11 @@ fn inconsistent_secret_key_hex_rejected() {
         .derive_account_keys(JsValue::from(0.0))
         .unwrap()
         .to_secret_key_hex();
-    const MISMATCH: &str = "Invalid secret key: the public keys don't match the secret keys";
-    const BAD_POINT: &str = "Invalid secret key: a public key is not a valid Pallas point";
-    const ZERO: &str = "Invalid secret key: a secret key is zero";
+    // A public key that isn't its secret key's is `KeyMismatch`; bytes that aren't keys at all (a
+    // public key that isn't a point, a zero secret) are `DecodeFailed`.
+    const MISMATCH: ErrorCode = ErrorCode::KeyMismatch;
+    const BAD_POINT: ErrorCode = ErrorCode::DecodeFailed;
+    const ZERO: ErrorCode = ErrorCode::DecodeFailed;
 
     // A flipped bit in the low byte of a secret: still a valid scalar, but another key.
     for at in [32, 96] {

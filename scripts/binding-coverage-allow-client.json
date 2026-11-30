@@ -31,7 +31,6 @@
   "PolymeshClient.newSigner": "needs a live node: a PolymeshClient exists only after connect() reaches one, though newSigner's own input check (InvalidInput for a non-string seed, via parse_string) needs no I/O",
   "PolymeshClient.onboardConfidentialRoles": "needs a live dev node (dev-helpers): Alice signs, on a PolymeshClient that exists only after connect() reaches one; its roles parser is covered in src/client/signer.rs",
   "PolymeshClient.onboardSigner": "needs a live dev node (dev-helpers): Alice signs, on a PolymeshClient that exists only after connect() reaches one",
-  "PolymeshClient.verifyInstantSettlement": "needs a live node: a PolymeshClient exists only after connect() reaches one",
   "PolymeshSigner.accountId": "needs a live node: a PolymeshSigner comes only from a connected PolymeshClient",
   "PolymeshSigner.accountIdBytes": "needs a live node: a PolymeshSigner comes only from a connected PolymeshClient",
   "PolymeshSigner.addConfidentialRoleClaims": "needs a live node: a PolymeshSigner comes only from a connected PolymeshClient; its identity parser is covered in tests/wasm_convert.rs and its roles parser in src/client/signer.rs",
@@ -51,5 +50,6 @@
   "PolymeshSigner.registerAccountAsset": "needs a live node: a PolymeshSigner comes only from a connected PolymeshClient, and this submits or queries on chain",
   "PolymeshSigner.senderAffirmation": "needs a live node: a PolymeshSigner comes only from a connected PolymeshClient, and this submits or queries on chain",
   "PolymeshSigner.senderCounterUpdate": "needs a live node: a PolymeshSigner comes only from a connected PolymeshClient, and this submits or queries on chain",
-  "PolymeshSigner.senderRevert": "needs a live node: a PolymeshSigner comes only from a connected PolymeshClient, and this submits or queries on chain"
+  "PolymeshSigner.senderRevert": "needs a live node: a PolymeshSigner comes only from a connected PolymeshClient, and this submits or queries on chain",
+  "PolymeshSigner.verifyInstantSettlement": "needs a live node: a PolymeshSigner comes only from a connected PolymeshClient, and this reads the chain's tree roots; run live by examples/node-example-instant-settlement.js, which checks that a bundle verifies for the signer it was built for and fails with ProofFailed for another"
 }

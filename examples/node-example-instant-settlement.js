@@ -6,12 +6,14 @@
 // leg's instant sender and receiver affirmations and every mediator's acceptance. Each proof is
 // built for the account that signs that transaction, its `submitter`.
 //
+// The submitter checks each bundle with `verifyInstantSettlement` before it submits it.
+//
 // 1. The issuer settles 250 to the investor, and submits the bundle itself.
 // 2. The investor settles 100 back, spending the leaves the first result committed. The issuer
 //    submits this bundle too, so every proof is built for the issuer's account.
-// 3. A bundle built for the investor's account but submitted by the issuer: the chain refuses it
-//    (`TransactionRefused`, `ConfidentialAssets.InvalidProof`), and both parties discard their
-//    pending updates.
+// 3. A bundle built for the investor's account, checked by the issuer before it submits it: the
+//    check fails (`ProofFailed`), as the chain would refuse it (`InvalidProof`), nothing is
+//    submitted, and both parties discard their pending updates.
 
 // The client connects over WebSocket, with the `ws` package (a devDependency).
 Object.assign(global, { WebSocket: require('ws') });
@@ -135,7 +137,7 @@ async function main() {
         const settlementBuilder = new SettlementBuilder(`Instant ${from.name} to ${to.name}`, assetPath.rootBlock(), assetPath.root());
         settlementBuilder.addAssetPath(assetId, assetPath.path());
         settlementBuilder.addLeg(new LegBuilder(from.keys.publicKeys(), to.keys.publicKeys(), assetState, amount));
-        const submitter = builtFor.accountIdBytes();
+        const submitter = builtFor.accountId();
         const settlement = settlementBuilder.build(submitter);
 
         // The settlement isn't on chain yet: its reference and legs come from the proof.
@@ -153,6 +155,8 @@ async function main() {
 
         let result;
         try {
+            // The bundle verifies only for the signer its proofs were built for.
+            await submitWith.verifyInstantSettlement(proof);
             result = await submitWith.executeInstantSettlement(proof);
         } catch (e) {
             // Any code but `Chain` means nothing changed on chain (README "Pending state").
@@ -188,9 +192,9 @@ async function main() {
     console.log('2. Investor to issuer, 100 - issuer balance', issuerState.balance(), 'investor balance', investorState.balance());
     if (issuerState.balance() !== 850n || investorState.balance() !== 150n) throw new Error('Unexpected balances');
 
-    // 3. Proofs built for the investor's account, submitted by the issuer: the chain verifies
-    // them against the issuer's account, so it refuses the bundle, and both parties discard
-    // their pending updates.
+    // 3. Proofs built for the investor's account, checked by the issuer: they don't verify for
+    // the issuer's account, so nothing is submitted, and both parties discard their pending
+    // updates.
     /** @type {any} */
     let refusal;
     try {
@@ -198,11 +202,11 @@ async function main() {
     } catch (e) {
         refusal = e;
     }
-    if (refusal?.code !== 'TransactionRefused' || refusal.dispatchError !== 'ConfidentialAssets.InvalidProof') {
-        throw new Error(`Expected an InvalidProof refusal, got ${refusal}`);
+    if (refusal?.code !== 'ProofFailed') {
+        throw new Error(`Expected a ProofFailed check, got ${refusal}`);
     }
     if (issuerState.hasPendingState() || investorState.hasPendingState()) throw new Error('The refused updates were not discarded');
-    console.log('3. Bundle built for another submitter -', refusal.dispatchError, '- pending updates discarded');
+    console.log('3. Bundle built for another submitter - refused before submitting:', refusal.code, '- pending updates discarded');
 
     console.log('=== Example Complete ===');
     process.exit(0);

@@ -11,6 +11,8 @@ export type BalanceLike = bigint | number | string;
 export type BytesLike = Uint8Array | string;
 /** A 32-byte identity (DID), as `BytesLike`. */
 export type DidLike = BytesLike;
+/** A chain account: its 32-byte account ID as `BytesLike`, or its SS58 address, with any network prefix. A string with a `0x`/`0X` prefix, or of 64 characters, is hex; any other string is an SS58 address. */
+export type AccountIdLike = Uint8Array | string;
 /** Text or bytes: a `Uint8Array`, or a string, which is UTF-8 text. (`PolymeshSigner.createAsset`'s `data` reads a string starting with `0x`/`0X` as hex; see its docs.) */
 export type TextOrBytes = Uint8Array | string;
 /** A Polkadot.js `Codec`, or any object whose `toU8a()` returns the SCALE encoding. */
@@ -598,13 +600,14 @@ export class AccountAssetState {
      * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
-     * * `submitter` - The 32-byte account ID that signs the bundle's `executeInstantSettlement`
-     *   (see `InstantSettlementProofBuilder`); leave it out for a proof submitted on its own.
+     * * `submitter` - The account that signs the bundle's `executeInstantSettlement` (see
+     *   `InstantSettlementProofBuilder`), an `AccountIdLike`: its 32-byte account ID or its SS58
+     *   address. Leave it out for a proof submitted on its own.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
-     *   is invalid, or if `submitter` isn't 32 bytes. The arguments are checked before the leg is
-     *   decrypted.
+     *   is invalid, or if `submitter` isn't an `AccountIdLike`. The arguments are checked before
+     *   the leg is decrypted.
      * * Throws `DecryptFailed` if the keys can't decrypt the leg as its receiver.
      * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
      * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
@@ -647,7 +650,7 @@ export class AccountAssetState {
      * receiverAccountState.commitPendingState(results.leafIndex(), results.commitment());
      * ```
      */
-    instantReceiverAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck, submitter?: BytesLike | null): InstantReceiverAffirmationProof;
+    instantReceiverAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck, submitter?: AccountIdLike | null): InstantReceiverAffirmationProof;
     /**
      * Generates a zero-knowledge proof for the sender to affirm a settlement leg and send its
      * amount at once.
@@ -706,13 +709,14 @@ export class AccountAssetState {
      * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
-     * * `submitter` - The 32-byte account ID that signs the bundle's `executeInstantSettlement`
-     *   (see `InstantSettlementProofBuilder`); leave it out for a proof submitted on its own.
+     * * `submitter` - The account that signs the bundle's `executeInstantSettlement` (see
+     *   `InstantSettlementProofBuilder`), an `AccountIdLike`: its 32-byte account ID or its SS58
+     *   address. Leave it out for a proof submitted on its own.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
-     *   is invalid, or if `submitter` isn't 32 bytes. The arguments are checked before the leg is
-     *   decrypted.
+     *   is invalid, or if `submitter` isn't an `AccountIdLike`. The arguments are checked before
+     *   the leg is decrypted.
      * * Throws `DecryptFailed` if the keys can't decrypt the leg as its sender.
      * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
      * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
@@ -756,7 +760,7 @@ export class AccountAssetState {
      * senderAccountState.commitPendingState(results.leafIndex(), results.commitment());
      * ```
      */
-    instantSenderAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck, submitter?: BytesLike | null): InstantSenderAffirmationProof;
+    instantSenderAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck, submitter?: AccountIdLike | null): InstantSenderAffirmationProof;
     /**
      * Gets the leaf index of this account in the account curve tree.
      *
@@ -1363,18 +1367,6 @@ export class AccountKeys {
      */
     accountRegistrationProof(did: DidLike): AccountRegistrationProof;
     /**
-     * Checks that both secret keys are non-zero and match their public keys.
-     *
-     * # Errors
-     * * Throws a `KeyMismatch` error naming the inconsistent key pair.
-     *
-     * # Example
-     * ```javascript
-     * keys.checkConsistency();
-     * ```
-     */
-    checkConsistency(): void;
-    /**
      * Clears the secret keys from memory by zeroing them out.
      *
      * The `AccountKeys` instance can't be used after calling this method.
@@ -1450,17 +1442,17 @@ export class AccountKeys {
      * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
-     * * `submitter` - The 32-byte account ID that signs the bundle's `executeInstantSettlement`
-     *   (see `InstantSettlementProofBuilder`); leave it out for an affirmation submitted on its
-     *   own.
+     * * `submitter` - The account that signs the bundle's `executeInstantSettlement` (see
+     *   `InstantSettlementProofBuilder`), an `AccountIdLike`: its 32-byte account ID or its SS58
+     *   address. Leave it out for an affirmation submitted on its own.
      *
      * Submit the proof with `PolymeshSigner.mediatorAffirmation()`, or add an accepting one to an
      * `InstantSettlementProofBuilder`.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, if one of their fields
-     *   is invalid, if `accept` is not a boolean, or if `submitter` isn't 32 bytes. The arguments
-     *   are checked in order, before the leg is decrypted.
+     *   is invalid, if `accept` is not a boolean, or if `submitter` isn't an `AccountIdLike`. The
+     *   arguments are checked in order, before the leg is decrypted.
      * * Throws `DecryptFailed` if decryption fails.
      * * Throws `AssetMismatch` or `AmountMismatch` if the asset ID or amount does not match.
      * * Throws `NotMediator` if the account is not a mediator for the leg.
@@ -1476,7 +1468,7 @@ export class AccountKeys {
      * );
      * ```
      */
-    mediatorAffirmationProof(legRef: LegRefLike, legEnc: SettlementLegEncrypted, accept: boolean, check: LegCheck, submitter?: BytesLike | null): MediatorAffirmationProof;
+    mediatorAffirmationProof(legRef: LegRefLike, legEnc: SettlementLegEncrypted, accept: boolean, check: LegCheck, submitter?: AccountIdLike | null): MediatorAffirmationProof;
     /**
      * Extracts the public keys from these account keys.
      *
@@ -3330,9 +3322,11 @@ export class InstantSettlementProof {
  * `instantReceiverAffirmationProof()`, and each mediator's accepting affirmation with
  * `mediatorAffirmationProof()`, each given the same `submitter`. The chain verifies them all
  * against the signing account, and refuses the bundle (`InvalidProof`) if one was built for
- * another account or without a `submitter`. The builder can't check this: a proof doesn't
- * record its submitter. The `submitter` is the account ID's 32 bytes, as a `Uint8Array` or a hex
- * string: `PolymeshSigner.accountIdBytes()`, or Polkadot.js `decodeAddress(address)`.
+ * another account or without a `submitter`. The builder can't check this, as a proof doesn't
+ * record its submitter: the client build's `PolymeshSigner.verifyInstantSettlement()` checks
+ * the bundle for the signer before it submits it. The `submitter` is an `AccountIdLike`: the
+ * account's SS58 address, such as a Polkadot.js keyring pair's `address` or
+ * `PolymeshSigner.accountId()`, or its 32-byte account ID as a `Uint8Array` or hex.
  *
  * A proof submitted on its own, outside a bundle, is built without a `submitter` (leave it out,
  * or pass `null` or `undefined`): the chain refuses one built with a `submitter` there too.
@@ -3340,11 +3334,11 @@ export class InstantSettlementProof {
  * Each proof is placed by its own `legRef()`, so they can be added in any order, as each party
  * hands its proof over. The builder checks what it can see before anything is submitted: that
  * every proof is for a leg of this settlement, that every leg has its sender and receiver
- * affirmations, and that every mediator accepts.
+ * affirmations, and that every mediator accepts, once.
  *
  * # Example
  * ```javascript
- * const submitter = signer.accountIdBytes();
+ * const submitter = signer.accountId();
  * const settlement = settlementBuilder.build(submitter);
  * const legRef = { settlementRef: settlement.settlementRef(), legId: 0 };
  * const leg = settlement.encryptedLegs().getLeg(0);
@@ -3357,7 +3351,9 @@ export class InstantSettlementProof {
  * builder.addMediatorAffirmation(
  *   mediatorKeys.mediatorAffirmationProof(legRef, leg, true, { assetId }, submitter));
  *
- * const result = await signer.executeInstantSettlement(builder.build());
+ * const proof = builder.build();
+ * await signer.verifyInstantSettlement(proof);
+ * const result = await signer.executeInstantSettlement(proof);
  * ```
  */
 export class InstantSettlementProofBuilder {
@@ -3365,12 +3361,12 @@ export class InstantSettlementProofBuilder {
     [Symbol.dispose](): void;
     /**
      * Adds a mediator's affirmation of a leg. The leg is the one the proof is for (its
-     * `legRef()`). An instant settlement executes at once, so every mediator must accept.
+     * `legRef()`). An instant settlement executes at once, so every mediator must accept:
+     * `build()` refuses a rejection, and a second affirmation from the same mediator.
      *
      * # Errors
      * * `InvalidInput` if the proof is for a leg of another settlement or one this settlement
-     *   doesn't have, rejects the leg, or is from a mediator whose affirmation of the leg is
-     *   already added.
+     *   doesn't have.
      *
      * # Example
      * ```javascript
@@ -3408,7 +3404,8 @@ export class InstantSettlementProofBuilder {
      */
     addSenderAffirmation(proof: InstantSenderAffirmationProof): void;
     /**
-     * Builds the `InstantSettlementProof`. The builder is not consumed.
+     * Builds the `InstantSettlementProof` with DART's `InstantSettlementProofBuilder`. The
+     * builder is not consumed.
      *
      * A leg with a hidden asset ID must have an affirmation from each of its mediators. A leg
      * whose asset ID is revealed takes its mediators from the asset on chain, which the builder
@@ -3416,9 +3413,10 @@ export class InstantSettlementProofBuilder {
      * one from each of them.
      *
      * # Errors
-     * * `InvalidInput` if a leg's sender or receiver affirmation isn't added, a leg with a
-     *   hidden asset ID lacks one of its mediators' affirmations, or the bundle has more legs or
-     *   mediator affirmations than DART allows.
+     * * `InvalidInput` if a leg's sender or receiver affirmation isn't added, a mediator
+     *   affirmation rejects its leg or repeats a mediator's, a leg with a hidden asset ID lacks
+     *   one of its mediators' affirmations, or the bundle has more legs or mediator
+     *   affirmations than DART allows.
      * * `DecodeFailed` if a leg of the settlement can't be decoded.
      *
      * # Example
@@ -4323,12 +4321,12 @@ export class SettlementBuilder {
      * creates and settles the settlement in one transaction.
      *
      * # Arguments
-     * * `submitter` - The 32-byte account ID that signs the bundle's `executeInstantSettlement`
-     *   (see `InstantSettlementProofBuilder`); leave it out for a settlement submitted on its
-     *   own.
+     * * `submitter` - The account that signs the bundle's `executeInstantSettlement` (see
+     *   `InstantSettlementProofBuilder`), an `AccountIdLike`: its 32-byte account ID or its SS58
+     *   address. Leave it out for a settlement submitted on its own.
      *
      * # Errors
-     * * `InvalidInput` if `submitter` isn't 32 bytes.
+     * * `InvalidInput` if `submitter` isn't an `AccountIdLike`.
      * * `ProofFailed` if proof generation fails (e.g., missing asset paths).
      *
      * # Example
@@ -4337,10 +4335,10 @@ export class SettlementBuilder {
      * const result = await signer.createSettlement(proof);
      *
      * // For an instant settlement that `signer` submits:
-     * const bundled = builder.build(signer.accountIdBytes());
+     * const bundled = builder.build(signer.accountId());
      * ```
      */
-    build(submitter?: BytesLike | null): SettlementProof;
+    build(submitter?: AccountIdLike | null): SettlementProof;
     /**
      * Creates a new settlement builder.
      *
@@ -4389,8 +4387,8 @@ export class SettlementBuilder {
  * if (leg) {
  *     console.log('Decrypted leg details:');
  *     console.log('Role:', leg.role);
- *     console.log('Sender:', leg.sender?.toHex());
- *     console.log('Receiver:', leg.receiver?.toHex());
+ *     console.log('Sender:', leg.sender?.toHex() ?? '(hidden)');
+ *     console.log('Receiver:', leg.receiver?.toHex() ?? '(hidden)');
  *     console.log('Asset ID:', leg.assetId);
  *     console.log('Amount:', leg.amount);
  * }
@@ -4410,6 +4408,10 @@ export class SettlementLeg {
     [Symbol.dispose](): void;
     readonly amount: bigint;
     readonly assetId: number;
+    /**
+     * The receiver's encryption public key, or `undefined` when the leg hides it from the
+     * sender decrypting it.
+     */
     readonly receiver: EncryptionPublicKey | undefined;
     /**
      * The caller's key index for this leg when `role` is `Mediator` or `Auditor`, otherwise
@@ -4423,6 +4425,10 @@ export class SettlementLeg {
      * leg was decrypted with.
      */
     readonly roleIndex: number | undefined;
+    /**
+     * The sender's encryption public key, or `undefined` when the leg hides it from the
+     * receiver decrypting it.
+     */
     readonly sender: EncryptionPublicKey | undefined;
     /**
      * The caller's role in the leg: `Sender`, `Receiver`, `Mediator` or `Auditor`.
@@ -4463,8 +4469,7 @@ export class SettlementLegEncrypted {
      * SubQuery). If your hex came from this class's `toHex()` (or is the full
      * SCALE encoding with its length prefix), use `fromHex()` instead.
      *
-     * The payload is validated, so an invalid leg fails here rather than
-     * silently returning `undefined` from a later `tryDecrypt()`.
+     * The payload is validated: an invalid leg fails here with `DecodeFailed`.
      *
      * # Arguments
      * * `hex` - A bare payload hex string (with or without "0x" prefix).
@@ -4590,17 +4595,20 @@ export class SettlementLegEncrypted {
      * * `keys` - The account keys to use for decryption.
      *
      * # Returns
-     * The decrypted leg, or `undefined` if the keys are neither its sender nor its receiver.
+     * The decrypted leg, or `undefined` if the keys are neither its sender nor its receiver. A
+     * leg can hide the counterparty from the sender or the receiver (DART's `PartyVisibility`);
+     * the hidden side's `sender` or `receiver` is then `undefined`.
      *
      * # Errors
-     * * `DecryptFailed` if the leg is malformed or doesn't decrypt for the keys' role.
+     * * `DecodeFailed` if the leg is malformed.
+     * * `DecryptFailed` if the keys are the leg's sender or receiver but the leg doesn't decrypt.
      *
      * # Example
      * ```javascript
      * const decrypted = encryptedLeg.tryDecrypt(accountKeys);
      * if (decrypted) {
-     *     console.log('Sender:', decrypted.sender);
-     *     console.log('Receiver:', decrypted.receiver);
+     *     console.log('Sender:', decrypted.sender?.toHex() ?? '(hidden)');
+     *     console.log('Receiver:', decrypted.receiver?.toHex() ?? '(hidden)');
      *     console.log('Amount:', decrypted.amount);
      * } else {
      *     console.log('Not involved in this leg');
@@ -4622,12 +4630,14 @@ export class SettlementLegEncrypted {
      *     `AccountPublicKeyLike` (any form `new AccountPublicKey()` accepts). With it a leg the
      *     account mediates reports the `Mediator` role and the mediator's index; without it a
      *     decrypted leg reports `Auditor`.
-     *   - `maxAssetId` - The largest asset ID to accept: a `number`, an integer from 0 to
-     *     2^32 - 1. It is a validity bound, not a speed-up: it checks the leg's asset ID, but
-     *     it does not shorten decryption of a leg `keys` can't decrypt, which is searched over
-     *     every asset ID to tell `AssetMismatch` from not a party.
+     *   - `maxAssetId` - The largest asset ID to search for: a `number`, an integer from 0 to
+     *     2^32 - 1, such as the largest asset ID on chain. It bounds the search for a hidden
+     *     asset ID (a leg whose asset ID is public needs none). A bound below the leg's asset
+     *     ID hides the leg, except from a mediator that passes its `affirmationKey`: the search
+     *     can't tell it from a leg of another key, so it returns `undefined`.
      *   - `maxAmount` - The largest amount to accept, as a `BalanceLike`. It bounds the amount
-     *     search, whose time grows with the bound: pass the asset's total supply.
+     *     search, whose time grows with the bound (up to the largest amount a leg can hold):
+     *     pass the asset's total supply.
      *
      * # Returns
      * The decrypted leg, or `undefined` if `keys` can't decrypt it (not a party).
@@ -4639,7 +4649,8 @@ export class SettlementLegEncrypted {
      *   balance, or `affirmationKey` is not an account public key form, such as an
      *   `AccountPublicKeys` or an `EncryptionPublicKey`. The message names the option.
      * * `DecodeFailed` if `affirmationKey` is not a valid key, or the leg is malformed.
-     * * `AssetMismatch` if `keys` decrypts the leg but its asset ID is over `maxAssetId`.
+     * * `AssetMismatch` if the leg's asset ID is over `maxAssetId`, for a mediator that passes
+     *   its `affirmationKey`.
      * * `AmountMismatch` if `keys` decrypts the leg but its amount is over `maxAmount`. One
      *   exception: on a leg whose asset ID is public (built with a revealed asset ID; this
      *   library never builds one), only the amount shows whether `keys` decrypts the leg, so a
@@ -4675,8 +4686,8 @@ export class SettlementLegEncrypted {
  *     const leg = decryptedLegs.getLeg(i);
  *     if (leg) {
  *         console.log(`Leg ${i}:`);
- *         console.log('  Sender:', leg.sender.toHex());
- *         console.log('  Receiver:', leg.receiver.toHex());
+ *         console.log('  Sender:', leg.sender?.toHex() ?? '(hidden)');
+ *         console.log('  Receiver:', leg.receiver?.toHex() ?? '(hidden)');
  *         console.log('  Amount:', leg.amount);
  *     } else {
  *         console.log(`Leg ${i}: Could not decrypt (not involved)`);
@@ -4809,8 +4820,9 @@ export class SettlementLegsEncrypted {
      * * `keys` - The account keys to use for decryption.
      *
      * # Errors
-     * * `DecryptFailed` (`Failed to decrypt leg {index}: …`) for the first leg that is malformed
-     *   or doesn't decrypt for these keys' role.
+     * The errors of `SettlementLegEncrypted.tryDecrypt`. An error on any leg throws for the whole
+     * call, with that leg's code and the message prefixed `Leg {index}: `. To keep the other legs
+     * when one fails, decrypt them one by one with `getLeg(index).tryDecrypt(keys)`.
      *
      * # Example
      * ```javascript

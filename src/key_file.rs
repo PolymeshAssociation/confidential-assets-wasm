@@ -21,7 +21,7 @@ use serde_json::{Map, Value};
 use wasm_bindgen::prelude::*;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::keys::{check_key_consistency, KeyConsistencyError};
+use crate::keys::is_key_mismatch;
 use crate::AccountKeys;
 
 const FILE_TYPE: &str = "dart-key-file";
@@ -575,9 +575,10 @@ pub(crate) fn decrypt(
     // (`keys` is zeroized on drop if the check fails.)
     let mut keys =
         NativeAccountKeys::decode_all(&mut &plaintext[..]).map_err(|_| KeyFileError::Corrupted)?;
-    check_key_consistency(&keys).map_err(|e| match e {
-        KeyConsistencyError::Mismatch => KeyFileError::InconsistentKeys,
-        KeyConsistencyError::InvalidPublicKey | KeyConsistencyError::ZeroSecretKey => {
+    keys.check_consistency().map_err(|e| {
+        if is_key_mismatch(&e) {
+            KeyFileError::InconsistentKeys
+        } else {
             KeyFileError::Corrupted
         }
     })?;

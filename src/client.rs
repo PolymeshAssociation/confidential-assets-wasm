@@ -5,27 +5,28 @@ use js_sys::Uint8Array;
 use crate::polymesh_api::{Api, ChainApi};
 use codec::Encode;
 use polymesh_api_client::DefaultSigner;
-use std::collections::BTreeMap;
-
-use polymesh_dart::curve_tree::{
-    CompressedCurveTreeRoot, CurveTreeConfig, CurveTreeParameters, ValidateCurveTreeRoot,
-};
+use polymesh_dart::curve_tree::ValidateCurveTreeRoot as _;
 use polymesh_dart::{
-    AssetKeysLookup as NativeAssetKeysLookup, AssetState as NativeAssetState, BlockNumber,
-    LeafIndex,
+    AssetId, AssetKeysLookup as NativeAssetKeysLookup, AssetState as NativeAssetState,
+    BatchCompressedCurveTreeRoots, BlockNumber,
+    InstantSettlementProof as NativeInstantSettlementProof, LeafIndex,
 };
 use wasm_bindgen::prelude::*;
 
+use self::curve_tree::{AccountTreeRoot, AssetTreeRoot};
 use crate::convert::{
-    did_to_js, parse_bool, parse_optional_u32, parse_settlement_ref, parse_string, parse_submitter,
-    parse_u32, parse_u64,
+    did_to_js, parse_bool, parse_optional_u32, parse_settlement_ref, parse_string, parse_u32,
+    parse_u64,
 };
 use crate::core::codec::{decode_exact, decode_exact_with};
 use crate::curve_tree::{AccountLeafPathAndRoot, AssetLeafPathAndRoot, FeeAccountLeafPathAndRoot};
 use crate::keys::check_asset_keys;
 use crate::keys::AccountPublicKey;
-use crate::settlement::proof_context;
-use crate::{AssetState, BytesLike, InstantSettlementProof, SettlementLegsEncrypted, WasmResult};
+use crate::polymesh_api::types::{
+    pallet_confidential_assets::curve_tree::TimestampedTreeRoot,
+    polymesh_dart::curve_tree::CompressedCurveTreeRoot as ChainTreeRoot,
+};
+use crate::{proof_context, AssetState, BytesLike, SettlementLegsEncrypted, WasmResult};
 
 mod curve_tree;
 mod results;
@@ -429,90 +430,8 @@ impl PolymeshClient {
     ) -> Result<AssetState, JsValue> {
         let asset_id = parse_u32(&asset_id, "assetId")?;
         Ok(AssetState {
-            inner: self.asset_state(asset_id).await?,
+            inner: asset_state(&self.api, asset_id).await?,
         })
-    }
-
-    /// Verifies the settlement proof and every leg affirmation of an instant settlement proof with
-    /// the submitter's context. Checks the leg references and mediator affirmations, verifies the
-    /// settlement proof against the asset tree and the sender and receiver affirmations against the
-    /// account tree. The tree roots of the proofs' root blocks and the keys of revealed assets are
-    /// read from the chain. Does not check settlement or nullifier reuse.
-    ///
-    /// # Arguments
-    /// * `proof` - The instant settlement proof.
-    /// * `submitter` - The account that will submit the proof, as 32 bytes (hex string or
-    ///   `Uint8Array`, e.g. `signer.accountIdBytes()`). `null` or `undefined` verifies with an empty
-    ///   context.
-    ///
-    /// # Errors
-    /// * Throws a `Chain` error if a root or an asset cannot be read from the chain.
-    /// * Throws a `ProofFailed` error naming the first check the proof fails.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = builder.build();
-    /// await client.verifyInstantSettlement(proof, issuer.accountIdBytes());
-    /// await issuer.executeInstantSettlement(proof);
-    /// ```
-    #[wasm_bindgen(js_name = verifyInstantSettlement)]
-    pub async fn verify_instant_settlement(
-        &self,
-        proof: &InstantSettlementProof,
-        #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] submitter: Option<
-            JsValue,
-        >,
-    ) -> Result<(), JsValue> {
-        let ctx = proof_context(parse_submitter(submitter)?);
-        let proof = &proof.inner;
-        let query = self.api.query();
-
-        let mut asset_lookup = NativeAssetKeysLookup::new();
-        for asset_id in proof.settlement.revealed_asset_ids() {
-            asset_lookup.add(self.asset_state(asset_id).await?);
-        }
-
-        let mut asset_roots = FetchedRoots::default();
-        let block = proof.settlement.root_block;
-        let root = query
-            .confidential_assets()
-            .asset_curve_tree_roots(block)
-            .await
-            .map_err(|e| WasmError::chain(format!("Failed to query asset tree root: {}", e)))?;
-        if let Some(root) = root {
-            asset_roots.roots.insert(block, from_chain(&root.root)?);
-        }
-
-        let mut account_roots = FetchedRoots::default();
-        for leg in &proof.leg_affirmations {
-            for block in [leg.sender.root_block, leg.receiver.root_block] {
-                if account_roots.roots.contains_key(&block) {
-                    continue;
-                }
-                let root = query
-                    .confidential_assets()
-                    .account_curve_tree_roots(block)
-                    .await
-                    .map_err(|e| {
-                        WasmError::chain(format!("Failed to query account tree root: {}", e))
-                    })?;
-                if let Some(root) = root {
-                    account_roots.roots.insert(block, from_chain(&root.root)?);
-                }
-            }
-        }
-
-        proof
-            .verify_with_context(
-                &ctx,
-                asset_roots,
-                account_roots,
-                &asset_lookup,
-                &mut rand::rngs::OsRng,
-            )
-            .map_err(|e| {
-                WasmError::proof_failed(format!("Invalid instant settlement proof: {}", e)).into()
-            })
     }
 
     /// Get settlement encrypted legs.
@@ -784,14 +703,7 @@ impl PolymeshClient {
         block_number: JsValue,
     ) -> Result<Uint8Array, JsValue> {
         let block_number = parse_u32(&block_number, "blockNumber")?;
-        let root = self
-            .api
-            .query()
-            .confidential_assets()
-            .account_curve_tree_roots(block_number)
-            .await
-            .map_err(|e| WasmError::chain(format!("Failed to query account tree root: {}", e)))?;
-        if let Some(root) = root {
+        if let Some(root) = account_tree_root_at(&self.api, block_number).await? {
             Ok(tree_root_bytes(&root).as_slice().into())
         } else {
             Err(WasmError::chain(format!(
@@ -1044,14 +956,7 @@ impl PolymeshClient {
         block_number: JsValue,
     ) -> Result<Uint8Array, JsValue> {
         let block_number = parse_u32(&block_number, "blockNumber")?;
-        let root = self
-            .api
-            .query()
-            .confidential_assets()
-            .asset_curve_tree_roots(block_number)
-            .await
-            .map_err(|e| WasmError::chain(format!("Failed to query asset tree root: {}", e)))?;
-        if let Some(root) = root {
+        if let Some(root) = asset_tree_root_at(&self.api, block_number).await? {
             Ok(tree_root_bytes(&root).as_slice().into())
         } else {
             Err(WasmError::chain(format!(
@@ -1092,21 +997,141 @@ impl PolymeshClient {
             .map(Some)
     }
 
-    /// The hash of the best block, to read several storage values at one block. `what` names the
-    /// value read, for the error message: `Failed to get the best block for {what}: ...`, or
-    /// `No best block found for {what}`, both `Chain`.
+    /// The hash of the best block, to read several storage values at one block, as
+    /// [`best_block_hash`] gives it.
     async fn best_block_hash(&self, what: &str) -> WasmResult<polymesh_api_client::BlockHash> {
-        Ok(self
-            .api
-            .client()
-            .get_block_header(None)
-            .await
-            .map_err(|e| {
-                WasmError::chain(format!("Failed to get the best block for {}: {}", what, e))
-            })?
-            .ok_or_else(|| WasmError::chain(format!("No best block found for {}", what)))?
-            .hash())
+        best_block_hash(&self.api, what).await
     }
+}
+
+/// The state of the asset `asset_id`: its keys and frozen flag, read at one block, the best
+/// block, as `getAssetState` gives it.
+pub(crate) async fn asset_state(api: &Api, asset_id: AssetId) -> WasmResult<NativeAssetState> {
+    // Read the keys and the frozen flag at one block, so the state can't mix two blocks
+    // (an `update_asset_keys` or `set_asset_frozen` between the reads).
+    let block_hash = best_block_hash(api, &format!("Asset ID {}", asset_id)).await?;
+    // Get DART asset mediator and auditor keys from the blockchain
+    let keys = api
+        .query_at(block_hash)
+        .confidential_assets()
+        .keys(asset_id)
+        .await
+        .map_err(|e| {
+            WasmError::chain(format!(
+                "Failed to query DART asset keys for Asset ID {}: {}",
+                asset_id, e
+            ))
+        })?
+        .ok_or_else(|| {
+            WasmError::chain(format!("No DART asset found for Asset ID {}", asset_id))
+        })?;
+    let frozen = api
+        .query_at(block_hash)
+        .confidential_assets()
+        .asset_frozen(asset_id)
+        .await
+        .map_err(|e| {
+            WasmError::chain(format!(
+                "Failed to query frozen status for Asset ID {}: {}",
+                asset_id, e
+            ))
+        })?
+        .is_some();
+    let keys = from_chain(&keys)?;
+    check_asset_keys(&keys, &format!("asset keys of Asset ID {}", asset_id))?;
+    Ok(NativeAssetState {
+        asset_id,
+        frozen,
+        keys,
+    })
+}
+
+/// The hash of the best block, to read several storage values at one block. `what` names the
+/// value read, for the error message: `Failed to get the best block for {what}: ...`, or `No best
+/// block found for {what}`, both `Chain`.
+async fn best_block_hash(api: &Api, what: &str) -> WasmResult<polymesh_api_client::BlockHash> {
+    Ok(api
+        .client()
+        .get_block_header(None)
+        .await
+        .map_err(|e| WasmError::chain(format!("Failed to get the best block for {}: {}", what, e)))?
+        .ok_or_else(|| WasmError::chain(format!("No best block found for {}", what)))?
+        .hash())
+}
+
+/// The account tree root the chain stored at `block`, if any: `confidentialAssets
+/// .accountCurveTreeRoots(block)`. `Chain` if the query fails.
+async fn account_tree_root_at(
+    api: &Api,
+    block: BlockNumber,
+) -> WasmResult<Option<TimestampedTreeRoot<ChainTreeRoot>>> {
+    api.query()
+        .confidential_assets()
+        .account_curve_tree_roots(block)
+        .await
+        .map_err(|e| WasmError::chain(format!("Failed to query account tree root: {}", e)))
+}
+
+/// The asset tree root the chain stored at `block`, if any: `confidentialAssets
+/// .assetCurveTreeRoots(block)`. `Chain` if the query fails.
+async fn asset_tree_root_at(
+    api: &Api,
+    block: BlockNumber,
+) -> WasmResult<Option<TimestampedTreeRoot<ChainTreeRoot>>> {
+    api.query()
+        .confidential_assets()
+        .asset_curve_tree_roots(block)
+        .await
+        .map_err(|e| WasmError::chain(format!("Failed to query asset tree root: {}", e)))
+}
+
+/// Verifies `proof` as the chain's `executeInstantSettlement` does when `submitter` signs it, with
+/// DART's `InstantSettlementProof::verify_with_context`, against the tree roots at the proofs'
+/// root blocks and the keys of the assets its legs reveal, read from the chain. A root block the
+/// chain has no root for fails the verification. `ProofFailed` if it doesn't verify.
+pub(crate) async fn verify_instant_settlement(
+    api: &Api,
+    proof: &NativeInstantSettlementProof,
+    submitter: [u8; 32],
+) -> WasmResult<()> {
+    // The asset keys and frozen flags are read at the best block, not at the proof's root block:
+    // the chain's executeInstantSettlement builds its lookup from current storage when the
+    // transaction runs (`get_asset_keys_lookup`, pallets/confidential-assets/src/lib.rs at
+    // Polymesh v8.2.1), and only for the revealed asset IDs, so this matches what the chain
+    // checks. A key or frozen change since the root block fails here as it would on chain.
+    let mut assets = NativeAssetKeysLookup::new();
+    for asset_id in proof.settlement.revealed_asset_ids() {
+        assets.add(asset_state(api, asset_id).await?);
+    }
+    let mut asset_roots = BatchCompressedCurveTreeRoots::new();
+    let block = proof.settlement.root_block;
+    if let Some(root) = asset_tree_root_at(api, block).await? {
+        let root: AssetTreeRoot = from_chain(&root.root)?;
+        asset_roots.push_root(block, &root)?;
+    }
+    let mut account_roots = BatchCompressedCurveTreeRoots::new();
+    for leg in &proof.leg_affirmations {
+        for block in [leg.sender.root_block, leg.receiver.root_block] {
+            if account_roots.get_block_root(block).is_some() {
+                continue;
+            }
+            if let Some(root) = account_tree_root_at(api, block).await? {
+                let root: AccountTreeRoot = from_chain(&root.root)?;
+                account_roots.push_root(block, &root)?;
+            }
+        }
+    }
+    proof
+        .verify_with_context(
+            &proof_context(Some(submitter)),
+            asset_roots,
+            account_roots,
+            &assets,
+            &mut rand::rngs::OsRng,
+        )
+        .map_err(|e| {
+            WasmError::proof_failed(format!("The instant settlement doesn't verify: {}", e))
+        })
 }
 
 /// Development-chain helpers, built only with the `dev-helpers` feature: Alice, the dev chain's
@@ -1522,79 +1547,6 @@ impl AssetCurveTree {
             block_number
         );
         Ok(block_number.map_or(JsValue::NULL, JsValue::from))
-    }
-}
-
-impl PolymeshClient {
-    /// The state of the asset `asset_id`: its keys and frozen flag, read at one block, the best
-    /// block, as `getAssetState` gives it.
-    async fn asset_state(&self, asset_id: polymesh_dart::AssetId) -> WasmResult<NativeAssetState> {
-        // Read the keys and the frozen flag at one block, so the state can't mix two blocks
-        // (an `update_asset_keys` or `set_asset_frozen` between the reads).
-        let block_hash = self
-            .best_block_hash(&format!("Asset ID {}", asset_id))
-            .await?;
-        // Get DART asset mediator and auditor keys from the blockchain
-        let keys = self
-            .api
-            .query_at(block_hash)
-            .confidential_assets()
-            .keys(asset_id)
-            .await
-            .map_err(|e| {
-                WasmError::chain(format!(
-                    "Failed to query DART asset keys for Asset ID {}: {}",
-                    asset_id, e
-                ))
-            })?
-            .ok_or_else(|| {
-                WasmError::chain(format!("No DART asset found for Asset ID {}", asset_id))
-            })?;
-        let frozen = self
-            .api
-            .query_at(block_hash)
-            .confidential_assets()
-            .asset_frozen(asset_id)
-            .await
-            .map_err(|e| {
-                WasmError::chain(format!(
-                    "Failed to query frozen status for Asset ID {}: {}",
-                    asset_id, e
-                ))
-            })?
-            .is_some();
-        let keys = from_chain(&keys)?;
-        check_asset_keys(&keys, &format!("asset keys of Asset ID {}", asset_id))?;
-        Ok(NativeAssetState {
-            asset_id,
-            frozen,
-            keys,
-        })
-    }
-}
-
-/// Curve tree roots read from the chain, by block number.
-struct FetchedRoots<const L: usize, const M: usize, C: CurveTreeConfig> {
-    roots: BTreeMap<BlockNumber, CompressedCurveTreeRoot<L, M, C>>,
-}
-
-impl<const L: usize, const M: usize, C: CurveTreeConfig> Default for FetchedRoots<L, M, C> {
-    fn default() -> Self {
-        Self {
-            roots: BTreeMap::new(),
-        }
-    }
-}
-
-impl<const L: usize, const M: usize, C: CurveTreeConfig> ValidateCurveTreeRoot<L, M, C>
-    for FetchedRoots<L, M, C>
-{
-    fn get_block_root(&self, block: BlockNumber) -> Option<CompressedCurveTreeRoot<L, M, C>> {
-        self.roots.get(&block).cloned()
-    }
-
-    fn params(&self) -> &CurveTreeParameters<C> {
-        C::parameters()
     }
 }
 

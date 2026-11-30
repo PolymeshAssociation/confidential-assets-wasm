@@ -315,45 +315,20 @@ impl TestLedger {
     }
 
     /// Verifies an instant settlement proof as the chain's `executeInstantSettlement` does, with
-    /// the submission context `ctx`: the leg references, then the settlement, then each leg's
-    /// mediator, sender and receiver affirmations. It supports hidden-asset legs only. The
-    /// settlement and leg status bookkeeping is left out.
-    ///
-    /// DART has no verifier for a whole `InstantSettlementProof`, only for its parts, so this
-    /// repeats the pallet's order of checks. Once DART verifies the whole proof (requested
-    /// upstream, next to `check_leg_references`), this calls that, and the pallet and these tests
-    /// share one verifier.
+    /// the submission context `ctx`, with DART's whole-bundle verifier. The settlement and leg
+    /// status bookkeeping is left out.
     pub fn verify_instant_settlement(
         &self,
         proof: &NativeInstantSettlementProof,
         ctx: &[u8],
     ) -> Result<(), Error> {
-        let rng = &mut rand::rngs::OsRng;
-        if !proof.check_leg_references(self.asset_tree.get_key_lookup()) {
-            // The chain's `BatchedSettlementInvalidLegRefs`, which DART has no error for.
-            return Err(Error::InvalidProofType);
-        }
-        let settlement = &proof.settlement;
-        settlement.verify_with_context(
+        proof.verify_with_context(
             ctx,
             &self.asset_tree.tree,
+            &self.account_tree,
             self.asset_tree.get_key_lookup(),
-            rng,
-        )?;
-        for (affirmations, leg) in proof.leg_affirmations.iter().zip(&settlement.legs) {
-            let leg_enc = leg.leg_enc();
-            for mediator in &affirmations.mediators {
-                mediator
-                    .verify_with_context(ctx, &leg_enc.mediator_encryption(mediator.key_index)?)?;
-            }
-            affirmations
-                .sender
-                .verify_with_context(ctx, leg_enc, &self.account_tree, rng)?;
-            affirmations
-                .receiver
-                .verify_with_context(ctx, leg_enc, &self.account_tree, rng)?;
-        }
-        Ok(())
+            &mut rand::rngs::OsRng,
+        )
     }
 }
 
