@@ -17,13 +17,14 @@ use polymesh_dart::{
 use wasm_bindgen::prelude::*;
 
 use crate::convert::{
-    did_to_js, parse_bool, parse_optional_u32, parse_settlement_ref, parse_string, parse_u32,
-    parse_u64, submitter_context,
+    did_to_js, parse_bool, parse_optional_u32, parse_settlement_ref, parse_string, parse_submitter,
+    parse_u32, parse_u64,
 };
 use crate::core::codec::{decode_exact, decode_exact_with};
 use crate::curve_tree::{AccountLeafPathAndRoot, AssetLeafPathAndRoot, FeeAccountLeafPathAndRoot};
 use crate::keys::check_asset_keys;
 use crate::keys::AccountPublicKey;
+use crate::settlement::proof_context;
 use crate::{AssetState, BytesLike, InstantSettlementProof, SettlementLegsEncrypted, WasmResult};
 
 mod curve_tree;
@@ -458,9 +459,11 @@ impl PolymeshClient {
     pub async fn verify_instant_settlement(
         &self,
         proof: &InstantSettlementProof,
-        submitter: Option<BytesLike>,
+        #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] submitter: Option<
+            JsValue,
+        >,
     ) -> Result<(), JsValue> {
-        let ctx = submitter_context(submitter.as_deref())?;
+        let ctx = proof_context(parse_submitter(submitter)?);
         let proof = &proof.inner;
         let query = self.api.query();
 

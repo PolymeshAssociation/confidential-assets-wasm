@@ -1016,6 +1016,149 @@ fn bool_params_reject_non_booleans() {
     }
 }
 
+/// Every `submitter` parameter (`SettlementBuilder.build`, the two instant affirmation proofs and
+/// `mediatorAffirmationProof`) takes a 32-byte account ID, as a `Uint8Array` or a hex string, or
+/// `null` or `undefined` for none. Anything else is `InvalidInput` naming `submitter`.
+#[wasm_bindgen_test]
+fn submitter_params_reject_non_account_ids() {
+    let seed =
+        MasterSeed::from_mnemonic(String::from(fixture!("issuer_mnemonic.txt")), None).unwrap();
+    let account = |n: u32| seed.derive_account_keys(JsValue::from(n)).unwrap();
+    let state =
+        |hex: &str| AccountAssetState::from_bytes(&hex::decode(&hex[2..]).unwrap()).unwrap();
+    // The leg arguments of a fixture's leg 0: its `LegRef`, its leg, and a check of asset 0.
+    let leg = |settlement_ref: &str, leg: &str| {
+        (
+            js(&format!(
+                "({{ settlementRef: '{}', legId: 0 }})",
+                settlement_ref
+            )),
+            SettlementLegEncrypted::from_hex(leg).unwrap(),
+            js("({ assetId: 0 })"),
+        )
+    };
+    let asset_path =
+        AssetLeafPathAndRoot::from_hex(fixture!("codec/AssetLeafPathAndRoot.hex")).unwrap();
+
+    // Each call builds with `submitter`; the other arguments are valid for the fixture's party.
+    type Call<'a> = Box<dyn Fn(JsValue) -> Result<(), JsValue> + 'a>;
+    let calls: Vec<(&str, Call)> = vec![
+        (
+            "SettlementBuilder.build",
+            Box::new(|submitter| {
+                SettlementBuilder::new(
+                    JsValue::from_str("memo").unchecked_into(),
+                    JsValue::from(asset_path.root_block()),
+                    &asset_path.root().unwrap(),
+                )
+                .unwrap()
+                .build(Some(submitter))
+                .map(drop)
+            }),
+        ),
+        (
+            "instantSenderAffirmationProof",
+            Box::new(|submitter| {
+                let (leg_ref, leg, check) = leg(
+                    fixture!("sender/settlement_ref.hex"),
+                    fixture!("sender/leg.hex"),
+                );
+                state(fixture!("sender/state.hex"))
+                    .instant_sender_affirmation_proof(
+                        &account(0),
+                        &AccountLeafPathAndRoot::from_hex(fixture!("sender/path.hex")).unwrap(),
+                        leg_ref,
+                        &leg,
+                        check,
+                        Some(submitter),
+                    )
+                    .map(drop)
+            }),
+        ),
+        (
+            "instantReceiverAffirmationProof",
+            Box::new(|submitter| {
+                let (leg_ref, leg, check) = leg(
+                    fixture!("receiver/settlement_ref.hex"),
+                    fixture!("receiver/leg.hex"),
+                );
+                state(fixture!("receiver/state.hex"))
+                    .instant_receiver_affirmation_proof(
+                        &account(1),
+                        &AccountLeafPathAndRoot::from_hex(fixture!("receiver/path.hex")).unwrap(),
+                        leg_ref,
+                        &leg,
+                        check,
+                        Some(submitter),
+                    )
+                    .map(drop)
+            }),
+        ),
+        (
+            "mediatorAffirmationProof",
+            Box::new(|submitter| {
+                let (leg_ref, leg, check) = leg(
+                    fixture!("sender_affirmed/settlement_ref.hex"),
+                    fixture!("sender_affirmed/leg.hex"),
+                );
+                account(2)
+                    .mediator_affirmation_proof(
+                        leg_ref,
+                        &leg,
+                        JsValue::TRUE,
+                        check,
+                        Some(submitter),
+                    )
+                    .map(drop)
+            }),
+        ),
+    ];
+
+    for (name, call) in &calls {
+        for bad in [
+            "'0x1234'",
+            "'0x' + '00'.repeat(33)",
+            "'0x' + 'zz'.repeat(32)",
+            "new Uint8Array(31)",
+            "new Uint8Array(33)",
+            "Array(32).fill(7)",
+            "5",
+            "5n",
+            "true",
+            "({})",
+        ] {
+            let (code, message) = dart_error(
+                call(js(bad))
+                    .err()
+                    .unwrap_or_else(|| panic!("{}: submitter {} must be rejected", name, bad)),
+            );
+            assert_eq!(code, "InvalidInput", "{} {}: {}", name, bad, message);
+            assert!(
+                message.starts_with("Invalid submitter: "),
+                "{} {}: {}",
+                name,
+                bad,
+                message
+            );
+        }
+        for ok in [
+            "new Uint8Array(32).fill(7)",
+            "'0x' + '07'.repeat(32)",
+            "null",
+            "undefined",
+        ] {
+            if let Err(e) = call(js(ok)) {
+                panic!(
+                    "{}: submitter {} is accepted: {:?}",
+                    name,
+                    ok,
+                    dart_error(e)
+                );
+            }
+        }
+    }
+}
+
 /// The `AssetState` keys object is read through `Reflect`, so nothing it throws escapes as a plain
 /// `Error`, and the instance stays usable. A `Proxy` whose every read throws, or a revoked one, is
 /// the `InvalidInput` of a value that isn't `AssetKeysLike`. Any other error names the field (or

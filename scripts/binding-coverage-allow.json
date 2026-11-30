@@ -1,13 +1,3 @@
 [
-  "AccountKeys.checkConsistency",
-  "InstantSettlementProof.fromBytes",
-  "InstantSettlementProof.fromHex",
-  "InstantSettlementProof.legCount",
-  "InstantSettlementProof.settlementRef",
-  "InstantSettlementProof.toBytes",
-  "InstantSettlementProof.toHex",
-  "InstantSettlementProofBuilder.addLeg",
-  "InstantSettlementProofBuilder.addMediatorAffirmation",
-  "InstantSettlementProofBuilder.build",
-  "SettlementProof.settlementRef"
+  "AccountKeys.checkConsistency"
 ]

@@ -223,6 +223,10 @@ proof_accessors!(ReceiverRevertAffirmationProof, inner, leg);
 /// its pending state if the chain refuses the transaction (README "Pending state"). See
 /// `AccountAssetState.instantSenderAffirmationProof()`.
 ///
+/// Built with a `submitter`, it is instead one leg's sender affirmation in an
+/// `InstantSettlementProof` (`InstantSettlementProofBuilder.addSenderAffirmation()`), which
+/// creates and settles the settlement in one transaction, with none of the conditions above.
+///
 /// Submit it with `PolymeshSigner.instantSenderAffirmation()`, or as the
 /// `confidentialAssets.instantSenderAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
 ///
@@ -266,6 +270,10 @@ proof_accessors!(InstantSenderAffirmationProof, inner, leg);
 /// The library can't see the settlement, so a refused affirmation still builds a proof: discard
 /// its pending state if the chain refuses the transaction (README "Pending state"). See
 /// `AccountAssetState.instantReceiverAffirmationProof()`.
+///
+/// Built with a `submitter`, it is instead one leg's receiver affirmation in an
+/// `InstantSettlementProof` (`InstantSettlementProofBuilder.addReceiverAffirmation()`), which
+/// creates and settles the settlement in one transaction, with none of the conditions above.
 ///
 /// Submit it with `PolymeshSigner.instantReceiverAffirmation()`, or as the
 /// `confidentialAssets.instantReceiverAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).

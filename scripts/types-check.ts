@@ -20,6 +20,8 @@ import {
     FeeAccountLeafPathAndRoot,
     InstantReceiverAffirmationProof,
     InstantSenderAffirmationProof,
+    InstantSettlementProof,
+    InstantSettlementProofBuilder,
     LegBuilder,
     MasterSeed,
     ReceiverRevertAffirmationProof,
@@ -343,6 +345,24 @@ const instantSend: InstantSenderAffirmationProof = derived.instantSenderAffirmat
 const instantSendKind: TransitionKind = instantSend.updateKind();
 const instantReceive: InstantReceiverAffirmationProof = derived.instantReceiverAffirmationProof(keys, accountPath, legRef, leg, legCheck);
 const instantReceiveLeg: LegRef = instantReceive.legRef();
+// An instant settlement: every proof built for the account that submits the bundle.
+const submitter: BytesLike = new Uint8Array(32);
+const bundled: SettlementProof = settlementBuilder.build(submitter);
+settlementBuilder.build(null);
+const bundledRef: string = bundled.settlementRef();
+derived.instantSenderAffirmationProof(keys, accountPath, legRef, leg, legCheck, submitter);
+derived.instantReceiverAffirmationProof(keys, accountPath, legRef, leg, legCheck, '0x' + '05'.repeat(32));
+keys.mediatorAffirmationProof(legRef, leg, true, legCheck, undefined);
+const instantBuilder = new InstantSettlementProofBuilder(bundled);
+instantBuilder.addSenderAffirmation(instantSend);
+instantBuilder.addReceiverAffirmation(instantReceive);
+instantBuilder.addMediatorAffirmation(mediatorProof);
+const instantProof: InstantSettlementProof = instantBuilder.build();
+const instantRef: string = instantProof.settlementRef();
+const instantLegs: number = instantProof.legCount();
+InstantSettlementProof.fromHex(instantProof.toHex());
+// @ts-expect-error the submitter is bytes, not a number
+settlementBuilder.build(5);
 // @ts-expect-error the check values are one LegCheck object, not a bare asset ID
 derived.senderAffirmationProof(keys, accountPath, legRef, leg, 1);
 // @ts-expect-error the check is required: it carries the asset ID

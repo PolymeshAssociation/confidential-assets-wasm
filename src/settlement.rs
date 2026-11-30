@@ -1,27 +1,26 @@
 use crate::{WasmError, WasmResult};
 use codec::Encode;
 use polymesh_dart::{
-    AssetId, Balance, DecryptedLeg as NativeDecryptedLeg,
-    InstantSettlementProof as NativeInstantSettlementProof,
-    InstantSettlementProofBuilder as NativeInstantSettlementProofBuilder,
-    LegBuilder as NativeLegBuilder, LegConfig as NativeLegConfig,
-    LegEncrypted as NativeLegEncrypted, LegRole as NativeLegRole,
+    AssetId, Balance, DecryptedLeg as NativeDecryptedLeg, LegBuilder as NativeLegBuilder,
+    LegConfig as NativeLegConfig, LegEncrypted as NativeLegEncrypted, LegRole as NativeLegRole,
     SettlementBuilder as NativeSettlementBuilder, SettlementProof as NativeSettlementProof,
 };
 use wasm_bindgen::prelude::*;
 
 use crate::convert::{
-    name_field, parse_account_public_key, parse_balance, parse_memo, parse_u32, parse_u8,
-    settlement_ref_to_js, submitter_context, PlainObject,
+    name_field, parse_account_public_key, parse_balance, parse_memo, parse_submitter, parse_u32,
+    settlement_ref_to_js, PlainObject,
 };
 use crate::core::codec::decode_exact_with;
 use crate::recovery::Role;
 use crate::{
     AccountKeys, AccountPublicKey, AccountPublicKeys, AssetLeafPath, AssetState, AssetTreeRoot,
-    BalanceLike, BytesLike, EncryptionKeyPair, EncryptionPublicKey, TextOrBytes,
+    BalanceLike, EncryptionKeyPair, EncryptionPublicKey, TextOrBytes,
 };
 
+mod instant;
 mod leg;
+pub use instant::*;
 pub use leg::*;
 
 /// Builds a confidential settlement transaction with multiple legs.
@@ -150,25 +149,35 @@ impl SettlementBuilder {
     /// asset path) add what is missing and call `build` again. Each call encrypts the legs with
     /// fresh randomness, so two successful calls give two different proofs.
     ///
-    /// Submit the proof with `PolymeshSigner.createSettlement()`, or, built with a `submitter`,
-    /// bundle it with `InstantSettlementProofBuilder`.
+    /// Submit the proof with `PolymeshSigner.createSettlement()`, or bundle it with every leg's
+    /// affirmations into an `InstantSettlementProof` (`InstantSettlementProofBuilder`), which
+    /// creates and settles the settlement in one transaction.
     ///
     /// # Arguments
-    /// * `submitter` - Optional account ID of the signer that submits the proof inside an
-    ///   `InstantSettlementProof`, as 32 bytes (hex string or `Uint8Array`, e.g.
-    ///   `PolymeshSigner.accountIdBytes()`). Omit it for a standalone transaction.
+    /// * `submitter` - The 32-byte account ID that signs the bundle's `executeInstantSettlement`
+    ///   (see `InstantSettlementProofBuilder`); leave it out for a settlement submitted on its
+    ///   own.
     ///
     /// # Errors
+    /// * `InvalidInput` if `submitter` isn't 32 bytes.
     /// * `ProofFailed` if proof generation fails (e.g., missing asset paths).
     ///
     /// # Example
     /// ```javascript
     /// const proof = builder.build();
     /// const result = await signer.createSettlement(proof);
+    ///
+    /// // For an instant settlement that `signer` submits:
+    /// const bundled = builder.build(signer.accountIdBytes());
     /// ```
     #[wasm_bindgen(js_name = build)]
-    pub fn build(&self, submitter: Option<BytesLike>) -> Result<SettlementProof, JsValue> {
-        let ctx = submitter_context(submitter.as_deref())?;
+    pub fn build(
+        &self,
+        #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] submitter: Option<
+            JsValue,
+        >,
+    ) -> Result<SettlementProof, JsValue> {
+        let ctx = proof_context(parse_submitter(submitter)?);
         let mut rng = rand::rngs::OsRng;
         let proof = self
             .inner
@@ -788,10 +797,14 @@ impl SettlementLegEncrypted {
     ) -> Result<Option<u8>, JsValue> {
         let affirmation_key = parse_account_public_key(&affirmation_key)
             .map_err(|e| name_field("affirmationKey", e))?;
+        // `affirmationKey` is a valid point and `keys` a valid key pair, so the leg's encoding is
+        // the only thing that can fail to decode.
         let mediator = self
             .inner
             .find_mediator(&keys.inner, &affirmation_key)
-            .map_err(|e| WasmError::decode_failed(format!("Failed to find mediator: {}", e)))?;
+            .map_err(|e| {
+                WasmError::decode_failed(format!("Failed to decode encrypted leg: {}", e))
+            })?;
         mediator
             .map(|(index, _)| {
                 u8::try_from(index).map_err(|_| {
@@ -994,6 +1007,21 @@ impl SettlementProof {
         self.inner.legs.len()
     }
 
+    /// Gets the settlement reference: `0x` + the lowercase hex of its 32 bytes. It is fixed by
+    /// the proof, so it is known before the settlement is on chain: the parties of an instant
+    /// settlement build their affirmations for `{ settlementRef, legId }` from it.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const settlement = builder.build(submitter);
+    /// const settlementRef = settlement.settlementRef();
+    /// const leg = settlement.encryptedLegs().getLeg(0);
+    /// ```
+    #[wasm_bindgen(js_name = settlementRef, unchecked_return_type = "string")]
+    pub fn settlement_ref(&self) -> JsValue {
+        settlement_ref_to_js(&self.inner.settlement_ref())
+    }
+
     /// Extracts the encrypted legs from the settlement proof.
     ///
     /// The encrypted legs contain the transfer details that can only be decrypted
@@ -1014,137 +1042,6 @@ impl SettlementProof {
             .collect();
 
         SettlementLegsEncrypted { inner: legs }
-    }
-
-    /// Gets the settlement reference, as a "0x"-prefixed hex string.
-    ///
-    /// Instant affirmations are generated before the settlement is on-chain, so they take the
-    /// reference from here.
-    #[wasm_bindgen(js_name = settlementRef)]
-    pub fn settlement_ref(&self) -> JsValue {
-        settlement_ref_to_js(&self.inner.settlement_ref())
-    }
-}
-
-/// Bundles a `SettlementProof` with every leg's sender, receiver and mediator affirmations into
-/// an `InstantSettlementProof`, which creates and settles the settlement in one transaction.
-///
-/// Legs are added in order, each with its own leg ID, and every mediator of a leg must accept.
-/// The chain verifies every proof in the bundle against the submitting signer's account, so the
-/// settlement and every affirmation are generated with the same `submitter`.
-///
-/// # Example
-/// ```javascript
-/// const submitter = issuer.accountIdBytes();
-/// const settlement = settlementBuilder.build(submitter);
-/// const settlementRef = settlement.settlementRef();
-/// const legs = settlement.getEncryptedLegs();
-/// const legRef = { settlementRef, legId: 0 };
-/// const check = { assetId, amount };
-/// const sender = senderState.instantSenderAffirmationProof(
-///   senderKeys, senderPath, legRef, legs.getLeg(0), check, submitter);
-/// const receiver = receiverState.instantReceiverAffirmationProof(
-///   receiverKeys, receiverPath, legRef, legs.getLeg(0), check, submitter);
-///
-/// const builder = new InstantSettlementProofBuilder(settlement);
-/// builder.addLeg(sender, receiver);
-/// builder.addMediatorAffirmation(0, mediatorKeys.mediatorAffirmationProof(
-///   legRef, legs.getLeg(0), true, check, submitter));
-/// const proof = builder.build();
-/// await issuer.executeInstantSettlement(proof);
-/// ```
-#[wasm_bindgen]
-pub struct InstantSettlementProofBuilder {
-    inner: NativeInstantSettlementProofBuilder,
-}
-
-#[wasm_bindgen]
-impl InstantSettlementProofBuilder {
-    /// Starts a bundle for `settlement`.
-    #[wasm_bindgen(constructor)]
-    pub fn new(settlement: &SettlementProof) -> InstantSettlementProofBuilder {
-        InstantSettlementProofBuilder {
-            inner: NativeInstantSettlementProofBuilder::new(settlement.inner.clone()),
-        }
-    }
-
-    /// Adds the sender and receiver affirmations of the next leg, whose leg ID is the number of
-    /// legs added so far.
-    ///
-    /// # Errors
-    /// * Throws an `InvalidInput` error if every leg of the settlement is already added, or if
-    ///   either proof is for a different leg.
-    #[wasm_bindgen(js_name = addLeg)]
-    pub fn add_leg(
-        &mut self,
-        sender: &InstantSenderAffirmationProof,
-        receiver: &InstantReceiverAffirmationProof,
-    ) -> Result<(), JsValue> {
-        self.inner
-            .add_leg(sender.inner.clone(), receiver.inner.clone())
-            .map_err(builder_error)?;
-        Ok(())
-    }
-
-    /// Adds a mediator's affirmation to leg `leg_id`.
-    ///
-    /// # Errors
-    /// * Throws an `InvalidInput` error if `leg_id` is not an integer from 0 to 255, if leg
-    ///   `leg_id` is not added yet, if the proof is for a
-    ///   different leg or rejects the leg, or if the leg already has an affirmation from the same
-    ///   mediator.
-    #[wasm_bindgen(js_name = addMediatorAffirmation)]
-    pub fn add_mediator_affirmation(
-        &mut self,
-        #[wasm_bindgen(js_name = legId, unchecked_param_type = "number")] leg_id: JsValue,
-        proof: &MediatorAffirmationProof,
-    ) -> Result<(), JsValue> {
-        let leg_id = parse_u8(&leg_id, "legId")?;
-        self.inner
-            .add_mediator_affirmation(leg_id, proof.inner.clone())
-            .map_err(builder_error)?;
-        Ok(())
-    }
-
-    /// Builds the `InstantSettlementProof`.
-    ///
-    /// # Errors
-    /// * Throws an `InvalidInput` error if a leg of the settlement has no affirmations, if a leg
-    ///   with a hidden asset ID lacks an affirmation from one of its mediators (a leg with a
-    ///   revealed asset ID takes its mediators from the asset, so the chain checks that count), or
-    ///   if a leg has more mediators than the chain allows.
-    #[wasm_bindgen(js_name = build)]
-    pub fn build(&self) -> Result<InstantSettlementProof, JsValue> {
-        let inner = self.inner.clone().build().map_err(builder_error)?;
-        Ok(InstantSettlementProof { inner })
-    }
-}
-
-fn builder_error(e: polymesh_dart::Error) -> JsValue {
-    WasmError::invalid_input(format!("Failed to build instant settlement proof: {}", e)).into()
-}
-
-/// A settlement bundled with every leg's affirmations, for the `executeInstantSettlement`
-/// transaction. Built with `InstantSettlementProofBuilder`.
-#[wasm_bindgen]
-pub struct InstantSettlementProof {
-    pub(crate) inner: NativeInstantSettlementProof,
-}
-
-wasm_codec!(InstantSettlementProof, inner: NativeInstantSettlementProof, "instant settlement proof");
-
-#[wasm_bindgen]
-impl InstantSettlementProof {
-    /// Gets the settlement reference, as a "0x"-prefixed hex string.
-    #[wasm_bindgen(js_name = settlementRef)]
-    pub fn settlement_ref(&self) -> JsValue {
-        settlement_ref_to_js(&self.inner.settlement_ref())
-    }
-
-    /// Gets the number of legs.
-    #[wasm_bindgen(js_name = legCount)]
-    pub fn leg_count(&self) -> usize {
-        self.inner.leg_count()
     }
 }
 
@@ -1207,6 +1104,7 @@ impl DecryptOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{dart_error, object};
     use crate::MasterSeed;
     use rand::RngCore as _;
     use wasm_bindgen::JsCast;
@@ -1461,14 +1359,8 @@ mod tests {
         let err = leg
             .mediator_index(&first.encryption_key_pair(), first.public_keys().into())
             .unwrap_err();
-        assert_eq!(
-            js_sys::Reflect::get(&err, &"code".into()).unwrap(),
-            "InvalidInput"
-        );
-        let message = js_sys::Reflect::get(&err, &"message".into())
-            .unwrap()
-            .as_string()
-            .unwrap();
+        let (code, message) = dart_error(err);
+        assert_eq!(code, "InvalidInput");
         assert!(message.starts_with("Invalid affirmationKey: "), "{message}");
     }
 
@@ -1517,8 +1409,7 @@ mod tests {
             inner: codec::Decode::decode(&mut &bytes[..]).unwrap(),
         };
         let err = malformed.identify_role(&sender).unwrap_err();
-        let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
-        assert_eq!(code.as_string().as_deref(), Some("DecodeFailed"));
+        assert_eq!(dart_error(err).0, "DecodeFailed");
     }
 
     /// `identifyRole` answers for a leg holding the largest amount a leg may hold, where
@@ -1582,12 +1473,7 @@ mod tests {
         let leg = encrypted_leg(&mediator, 100);
         let enc = mediator.encryption_key_pair();
         let public_keys = mediator.public_keys();
-        let code = |err: JsValue| {
-            js_sys::Reflect::get(&err, &"code".into())
-                .unwrap()
-                .as_string()
-                .unwrap()
-        };
+        let code = |err: JsValue| dart_error(err).0;
         for wrong in [
             JsValue::from(public_keys),
             JsValue::from(public_keys.encryption_public_key()),
@@ -1629,17 +1515,12 @@ mod tests {
         let mediator = new_keys();
         let leg = encrypted_leg(&mediator, 100);
         let enc = mediator.encryption_key_pair();
-        let error = |err: JsValue| {
-            let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
-            let err: js_sys::Error = err.dyn_into().unwrap();
-            (code.as_string().unwrap(), String::from(err.message()))
-        };
         let revoked = js_sys::Function::new_no_args(
             "const r = Proxy.revocable({}, {}); r.revoke(); return r.proxy;",
         )
         .call0(&JsValue::NULL)
         .unwrap();
-        let (code, message) = error(
+        let (code, message) = dart_error(
             leg.try_decrypt_as_mediator_or_auditor(
                 &enc,
                 options(&[("affirmationKey", revoked.clone())]),
@@ -1656,10 +1537,10 @@ mod tests {
             .try_decrypt_as_mediator_or_auditor(&enc, options(&[("affirmationKey", revoked)]))
             .err()
             .unwrap();
-        assert_eq!(error(err).0, "InvalidInput");
+        assert_eq!(dart_error(err).0, "InvalidInput");
 
         let zero = JsValue::from(js_sys::Uint8Array::new_with_length(32));
-        let (code, message) = error(
+        let (code, message) = dart_error(
             leg.try_decrypt_as_mediator_or_auditor(&enc, options(&[("affirmationKey", zero)]))
                 .err()
                 .unwrap(),
@@ -1746,18 +1627,7 @@ mod tests {
 
     /// A JS object with `fields`, as the decrypt options.
     fn options(fields: &[(&str, JsValue)]) -> Option<JsValue> {
-        let object = js_sys::Object::new();
-        for (name, value) in fields {
-            js_sys::Reflect::set(&object, &JsValue::from_str(name), value).unwrap();
-        }
-        Some(object.into())
-    }
-
-    /// The `code` and `message` of a thrown `DartWasmError`.
-    fn thrown(err: JsValue) -> (String, String) {
-        let code = js_sys::Reflect::get(&err, &"code".into()).unwrap();
-        let err: js_sys::Error = err.dyn_into().unwrap();
-        (code.as_string().unwrap(), String::from(err.message()))
+        Some(object(fields))
     }
 
     fn js_eval(source: &str) -> JsValue {
@@ -1868,14 +1738,14 @@ mod tests {
 
         // Each field is parsed strictly; nothing is coerced.
         let invalid = |options: Option<JsValue>, prefix: &str| {
-            let (code, message) = thrown(
+            let (code, message) = dart_error(
                 leg.try_decrypt_as_mediator_or_auditor(&enc, options.clone())
                     .err()
                     .unwrap(),
             );
             assert_eq!(code, "InvalidInput", "{message}");
             assert!(message.starts_with(prefix), "{message}");
-            let (code, message) = thrown(
+            let (code, message) = dart_error(
                 legs.try_decrypt_as_mediator_or_auditor(&enc, options)
                     .err()
                     .unwrap(),
@@ -2010,13 +1880,13 @@ mod tests {
             ),
         ];
         for (options, expected, index) in errors {
-            let (leg_code, leg_message) = thrown(
+            let (leg_code, leg_message) = dart_error(
                 encrypted[index]
                     .try_decrypt_as_mediator_or_auditor(&enc, options.clone())
                     .err()
                     .unwrap(),
             );
-            let (code, message) = thrown(
+            let (code, message) = dart_error(
                 legs.try_decrypt_as_mediator_or_auditor(&enc, options)
                     .err()
                     .unwrap(),
@@ -2060,13 +1930,13 @@ mod tests {
         ];
         for (options, expected) in cases {
             // A party to the leg whose bound the leg exceeds: an error, not `undefined`.
-            let (code, message) = thrown(
+            let (code, message) = dart_error(
                 leg.try_decrypt_as_mediator_or_auditor(&enc, options.clone())
                     .err()
                     .unwrap(),
             );
             assert_eq!(code, expected, "{message}");
-            let (code, message) = thrown(
+            let (code, message) = dart_error(
                 legs.try_decrypt_as_mediator_or_auditor(&enc, options.clone())
                     .err()
                     .unwrap(),
@@ -2149,7 +2019,7 @@ mod tests {
 
         // No path for the leg's asset: the build fails, twice, and the builder is kept.
         for _ in 0..2 {
-            let (code, message) = thrown(builder.build(None).err().unwrap());
+            let (code, message) = dart_error(builder.build(None).err().unwrap());
             assert_eq!(code, "ProofFailed", "{message}");
         }
         builder

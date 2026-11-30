@@ -15,6 +15,8 @@ import type {
     AssetLeafPathAndRoot,
     CreateAssetResult,
     CreateSettlementResult,
+    InstantSettlementProof,
+    InstantSettlementResult,
     MediatorAffirmationProof,
     PolymeshClient,
     PolymeshSigner,
@@ -31,11 +33,23 @@ declare const accountResult: AccountStateResult;
 declare const assetResult: CreateAssetResult;
 declare const settlementResult: CreateSettlementResult;
 declare const assetTree: AssetCurveTree;
+declare const instantProof: InstantSettlementProof;
+declare const instantResult: InstantSettlementResult;
 
 // The signer's SS58 address.
 const accountId: string = signer.accountId();
 // @ts-expect-error the account ID is a string
 const accountIdNumber: number = signer.accountId();
+// Its 32 bytes: the `submitter` of an instant settlement's proofs.
+const submitter: Uint8Array = signer.accountIdBytes();
+
+// An instant settlement's result: each leg's sender's and receiver's new account state.
+const instantBlock: string = instantResult.blockHash();
+const instantRef: string = instantResult.settlementRef();
+const sent: AccountStateResult = instantResult.senderResult(0);
+const received: AccountStateResult = instantResult.receiverResult(0);
+// @ts-expect-error the leg ID is a number
+instantResult.senderResult('0');
 
 // Block hashes: `0x` hex.
 const accountBlock: string = accountResult.blockHash();
@@ -67,6 +81,7 @@ async function asyncReturns() {
     // @ts-expect-error the block hash is a string
     const registeredNumber: number = await signer.registerAccount(registrationProof);
     const affirmed: string = await signer.mediatorAffirmation(mediatorProof);
+    const settled: InstantSettlementResult = await signer.executeInstantSettlement(instantProof);
     // @ts-expect-error the block hash is a string
     const affirmedNumber: number = await signer.mediatorAffirmation(mediatorProof);
 

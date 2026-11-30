@@ -254,11 +254,17 @@ impl PolymeshSigner {
         JsValue::from_str(&self.account.to_string())
     }
 
-    /// Get the signer's 32-byte account ID, the `submitter` for proofs bundled into a transaction
-    /// this signer submits.
+    /// Get the signer's account ID as its 32 bytes: the `submitter` to build the proofs of an
+    /// `InstantSettlementProof` with when this signer submits it.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const submitter = signer.accountIdBytes();
+    /// const settlement = settlementBuilder.build(submitter);
+    /// ```
     #[wasm_bindgen(js_name = accountIdBytes)]
     pub fn account_id_bytes(&self) -> Vec<u8> {
-        AsRef::<[u8; 32]>::as_ref(&self.account).to_vec()
+        self.account.0.to_vec()
     }
 
     /// Set whether to finalize transactions.
@@ -652,39 +658,6 @@ impl PolymeshSigner {
             .create_settlement(to_chain(&proof.inner)?);
         let tx = self.submit("create settlement", call).await?;
         Ok(CreateSettlementResult::from_included(&tx)?)
-    }
-
-    /// Creates and settles a settlement in one transaction.
-    ///
-    /// # Arguments
-    /// * `proof` - An `InstantSettlementProof` from `InstantSettlementProofBuilder.build()`.
-    ///
-    /// # Returns
-    /// An `InstantSettlementResult` with the block hash, the settlement reference and the new
-    /// account leaf index of every leg's sender and receiver.
-    ///
-    /// # Errors
-    /// * Throws an error if the settlement or an affirmation proof is invalid, or the settlement
-    ///   doesn't finalize.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const results = await issuer.executeInstantSettlement(builder.build());
-    /// senderState.commitPendingState(results.senderLeafIndex(0));
-    /// receiverState.commitPendingState(results.receiverLeafIndex(0));
-    /// ```
-    #[wasm_bindgen(js_name = executeInstantSettlement)]
-    pub async fn execute_instant_settlement(
-        &self,
-        proof: &InstantSettlementProof,
-    ) -> Result<InstantSettlementResult, JsValue> {
-        let call = self
-            .api
-            .call()
-            .confidential_assets()
-            .execute_instant_settlement(to_chain(&proof.inner)?);
-        let tx = self.submit("execute instant settlement", call).await?;
-        Ok(InstantSettlementResult::from_included(&tx)?)
     }
 
     /// Sender affirmation of a settlement leg.
@@ -1232,6 +1205,57 @@ impl PolymeshSigner {
         Ok(AccountStateResult::from_included(&tx)?)
     }
 
+    /// Creates and settles a settlement in one transaction
+    /// (`confidentialAssets.executeInstantSettlement`).
+    ///
+    /// The proof bundles the settlement with every leg's instant sender and receiver
+    /// affirmations and every mediator's acceptance, each built with this signer's
+    /// `accountIdBytes()` as its `submitter` (see `InstantSettlementProofBuilder`). The chain
+    /// verifies every proof against the signing account, so the bundle fails with
+    /// `InvalidProof` if a proof was built for another account. The legs' parties don't affirm
+    /// again, and no claim or counter update follows: each party's balance changes in this
+    /// transaction.
+    ///
+    /// # Arguments
+    /// * `proof` - An `InstantSettlementProof` from `InstantSettlementProofBuilder.build()`.
+    ///
+    /// # Returns
+    /// An `InstantSettlementResult`: the block hash, the settlement reference, and each leg's
+    /// sender's and receiver's new account state, to commit their pending states with.
+    ///
+    /// # Errors
+    /// * Rejects with `TransactionRefused` if the chain refuses it, with `dispatchError` the
+    ///   `ConfidentialAssets.<Error>` name: `InvalidProof` (a proof doesn't verify, or was built
+    ///   for another submitter), `BatchedSettlementInvalidLegRefs` (a leg of a revealed asset
+    ///   lacks a mediator's affirmation), `SettlementAlreadyExists`, `NullifierAlreadyUsed` (a
+    ///   party's state was already spent: resync it), `CurveTreeRootNotFound` (a path's root
+    ///   expired: rebuild with fresh paths) and the others the pallet documents. Every party
+    ///   then discards its pending state.
+    /// * Rejects with `Chain` if the submission fails or the outcome is unknown, or if the
+    ///   transaction lacks a party's `AccountStateUpdated` event (the message names its block).
+    ///
+    /// # Example
+    /// ```javascript
+    /// const result = await signer.executeInstantSettlement(builder.build());
+    /// const sent = result.senderResult(0);
+    /// senderState.commitPendingState(sent.leafIndex(), sent.commitment());
+    /// const received = result.receiverResult(0);
+    /// receiverState.commitPendingState(received.leafIndex(), received.commitment());
+    /// ```
+    #[wasm_bindgen(js_name = executeInstantSettlement)]
+    pub async fn execute_instant_settlement(
+        &self,
+        proof: &InstantSettlementProof,
+    ) -> Result<InstantSettlementResult, JsValue> {
+        let call = self
+            .api
+            .call()
+            .confidential_assets()
+            .execute_instant_settlement(to_chain(&proof.inner)?);
+        let tx = self.submit("instant settlement", call).await?;
+        Ok(InstantSettlementResult::from_included(&tx, &proof.inner)?)
+    }
+
     /// Mediator affirmation of a settlement leg.
     ///
     /// This transaction allows a mediator to affirm their role in a settlement leg.
@@ -1351,7 +1375,8 @@ mod tests {
     #[test]
     fn revert_and_instant_proofs_convert_to_call_arguments() {
         use crate::polymesh_api::types::polymesh_dart::bp::affirmation_proofs as chain;
-        use crate::test_support::{mint, settle, setup};
+        use crate::polymesh_api::types::polymesh_dart::bp::leg as chain_leg;
+        use crate::test_support::{mint, settlement_proof, setup};
         use crate::AccountAssetState as WasmAccountAssetState;
         use crate::LegCheck;
         use polymesh_dart::ReceiverAffirmationProof as NativeReceiverAffirmationProof;
@@ -1365,7 +1390,9 @@ mod tests {
         let (mut ledger, asset, mut sender, mut receiver) = setup("sender", "receiver");
         let minting = mint(&ledger, &mut sender, 100);
         sender.commit(&mut ledger, &minting);
-        let (leg_ref, leg_enc) = settle(&ledger, &sender, &receiver, &asset, 40);
+        let settlement = settlement_proof(&ledger, &sender, &receiver, &asset, 40);
+        let leg_ref = polymesh_dart::LegRef::new(settlement.settlement_ref(), 0);
+        let leg_enc = settlement.legs[0].leg_enc().clone();
 
         let mut state = WasmAccountAssetState::new(sender.state.clone());
         let path = ledger.account_path(sender.leaf_index);
@@ -1400,6 +1427,20 @@ mod tests {
             )
             .expect("instant receiver affirmation proof");
         lossless::<_, chain::InstantReceiverAffirmationProof>(&instant_receive);
+
+        // The asset has no mediators, so the bundle needs none. The chain type's parameters are
+        // the curve tree configurations, which aren't encoded.
+        let bundle = polymesh_dart::InstantSettlementProof::<()> {
+            settlement,
+            leg_affirmations: vec![polymesh_dart::InstantSettlementLegAffirmations {
+                sender: instant_send,
+                receiver: instant_receive,
+                mediators: Default::default(),
+            }]
+            .try_into()
+            .expect("one leg"),
+        };
+        lossless::<_, chain_leg::instant::InstantSettlementProof<(), ()>>(&bundle);
 
         // A receiver revert needs an affirmation to revert.
         let path = ledger.account_path(receiver.leaf_index);

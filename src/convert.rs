@@ -199,18 +199,6 @@ pub fn parse_optional_string(v: Option<JsValue>, name: &str) -> WasmResult<Optio
     optional(v, |v| parse_string(v, name))
 }
 
-/// The proof context for a bundle that `submitter` submits, or the empty context when it is
-/// `None`, `null` or `undefined`. `submitter` is a 32-byte account ID, parsed as [`parse_array`]
-/// does: `InvalidInput` otherwise.
-pub fn submitter_context(submitter: Option<&JsValue>) -> WasmResult<Vec<u8>> {
-    match submitter.filter(|v| !v.is_null_or_undefined()) {
-        Some(submitter) => Ok(polymesh_dart::non_relayer_batch_proof_context(
-            &parse_array::<32>(submitter)?,
-        )),
-        None => Ok(Vec::new()),
-    }
-}
-
 /// A `u32` argument named `name` (its JavaScript name, such as `assetId`): a `number` that is an
 /// integer from 0 to 2^32 - 1. Nothing is coerced: `"1"`, `1n`, `true`, `null`, `-1` and `1.5`
 /// are `InvalidInput` `Invalid {name}: expected an integer from 0 to 2^32 - 1, not …`.
@@ -321,6 +309,16 @@ pub fn parse_did(v: &JsValue) -> WasmResult<IdentityId> {
 /// Parses a 32-byte settlement reference.
 pub fn parse_settlement_ref(v: &JsValue) -> WasmResult<SettlementRef> {
     Ok(SettlementRef(parse_array(v)?))
+}
+
+/// An optional `submitter` argument: the 32-byte account ID that signs the
+/// `executeInstantSettlement` transaction a proof is bundled into, read as [`parse_array`] reads
+/// one. `null`, `undefined` or absent is `None`, a proof submitted on its own. A bad value is
+/// `InvalidInput` naming `submitter`.
+pub fn parse_submitter(v: Option<JsValue>) -> WasmResult<Option<[u8; 32]>> {
+    optional(v, |v| {
+        parse_array::<32>(v).map_err(|e| name_field("submitter", e))
+    })
 }
 
 /// A leg proof builder's `legRef` argument, a `LegRefLike` `{ settlementRef, legId }`: a

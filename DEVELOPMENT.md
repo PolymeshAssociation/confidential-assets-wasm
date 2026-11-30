@@ -30,7 +30,7 @@ confidential-assets-wasm/
 │   ├── account.rs         # AccountAssetState and the proofs that update it
 │   ├── asset.rs           # AssetState
 │   ├── settlement.rs      # SettlementBuilder, LegBuilder, encrypted and decrypted legs
-│   ├── settlement/leg.rs  # Leg checks shared by the leg proofs
+│   ├── settlement/        # leg.rs (leg checks), instant.rs (instant settlement)
 │   ├── curve_tree.rs      # Curve tree paths, roots and the leaf path builders
 │   ├── proof_accessors.rs # nullifier(), updatedCommitment(), legRef(), ... on state proofs
 │   ├── convert.rs         # Conversion of JavaScript arguments (BalanceLike, BytesLike, keys)
@@ -320,6 +320,10 @@ The Node.js examples in `examples/` run full flows (account and asset registrati
 
    ```bash
    node examples/node-example-instant-and-revert.js
+   ```
+
+   ```bash
+   node examples/node-example-instant-settlement.js
    ```
 
 The examples onboard their own identities and role claims, using Alice as the trusted claim issuer. `examples/node-example-keys.js` needs no chain, only `pkg-node/` from `./build.sh`.

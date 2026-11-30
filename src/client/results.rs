@@ -1,15 +1,19 @@
 //! The results of `PolymeshSigner` transactions, each read from an [`Included`] transaction's
 //! events. A missing expected event is `Chain`, naming the block the transaction is in.
 
+use crate::polymesh_api::types::polymesh_dart::bp::account::AccountStateUpdateAction;
 use crate::polymesh_api::types::runtime::{events::ConfidentialAssetsEvent, RuntimeEvent};
 use crate::{asset::AssetState, WasmError, WasmResult};
 use codec::Encode;
 use polymesh_api_client::BlockHash;
-use polymesh_dart::{AssetKeys as NativeAssetKeys, AssetState as NativeAssetState, SettlementRef};
+use polymesh_dart::{
+    AssetKeys as NativeAssetKeys, AssetState as NativeAssetState,
+    InstantSettlementProof as NativeInstantSettlementProof, LegRef, LegRoleKind, SettlementRef,
+};
 use wasm_bindgen::prelude::*;
 
 use super::submit::Included;
-use crate::convert::{block_hash_to_js, parse_u32, settlement_ref_to_js};
+use crate::convert::{block_hash_to_js, parse_u8, settlement_ref_to_js};
 use crate::core::codec::hex_encode;
 
 /// Transaction results for creating a settlement on-chain.
@@ -215,17 +219,27 @@ impl AccountStateResult {
     /// encoding (as `AccountAssetState.commitment()`). No such event is `Chain`. The deprecated
     /// `AccountStateLeafInserted` event is not read.
     pub(crate) fn from_included(tx: &Included) -> WasmResult<Self> {
-        let (leaf_index, commitment) =
-            tx.last_event("AccountStateUpdated", |event| match event {
-                RuntimeEvent::ConfidentialAssets(
-                    ConfidentialAssetsEvent::AccountStateUpdated {
-                        leaf_index,
-                        account_commitment,
-                        ..
-                    },
-                ) => Some((*leaf_index, hex_encode(&account_commitment.encode()))),
-                _ => None,
-            })?;
+        Self::last_update(tx, "AccountStateUpdated", |_| true)
+    }
+
+    /// The account state of the transaction's last `AccountStateUpdated` event whose update
+    /// action `pick` accepts, read as [`Self::from_included`] reads one. No such event is
+    /// `Chain`, naming the event `event`.
+    fn last_update(
+        tx: &Included,
+        event: &str,
+        pick: impl Fn(&AccountStateUpdateAction) -> bool,
+    ) -> WasmResult<Self> {
+        let (leaf_index, commitment) = tx.last_event(event, |e| match e {
+            RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::AccountStateUpdated {
+                leaf_index,
+                account_commitment,
+                update_action,
+            }) if pick(update_action) => {
+                Some((*leaf_index, hex_encode(&account_commitment.encode())))
+            }
+            _ => None,
+        })?;
         Ok(AccountStateResult {
             block_hash: tx.block_hash,
             leaf_index,
@@ -294,13 +308,161 @@ impl AccountStateResult {
     }
 }
 
+/// The party and the leg of an instant affirmation's account state update: `None` for any other
+/// update.
+fn instant_party(action: &AccountStateUpdateAction) -> Option<(LegRoleKind, LegRef)> {
+    let (party, leg_ref) = match action {
+        AccountStateUpdateAction::InstantSenderAffirmation { leg_ref, .. } => {
+            (LegRoleKind::Sender, leg_ref)
+        }
+        AccountStateUpdateAction::InstantReceiverAffirmation { leg_ref, .. } => {
+            (LegRoleKind::Receiver, leg_ref)
+        }
+        _ => return None,
+    };
+    let leg_ref = LegRef::new(SettlementRef(leg_ref.settlement.0), leg_ref.leg_id);
+    Some((party, leg_ref))
+}
+
+/// Transaction results for executing an instant settlement: the settlement's reference, and
+/// the new account state of every leg's sender and receiver.
+///
+/// Each party commits the pending state its instant affirmation proof left with its own leg's
+/// result.
+///
+/// # Example
+/// ```javascript
+/// const result = await signer.executeInstantSettlement(proof);
+/// const sent = result.senderResult(0);
+/// senderState.commitPendingState(sent.leafIndex(), sent.commitment());
+/// const received = result.receiverResult(0);
+/// receiverState.commitPendingState(received.leafIndex(), received.commitment());
+/// ```
+#[wasm_bindgen]
+#[derive(Clone, Debug)]
+pub struct InstantSettlementResult {
+    pub(crate) block_hash: BlockHash,
+    pub(crate) settlement_ref: SettlementRef,
+    /// Leg `i`'s sender's and receiver's new account states.
+    pub(crate) legs: Vec<(AccountStateResult, AccountStateResult)>,
+}
+
+impl InstantSettlementResult {
+    /// For each leg of `proof`, the last `AccountStateUpdated` event of its sender's and of its
+    /// receiver's instant affirmation, matched by the leg reference each affirmation is for. A
+    /// missing event is `Chain`.
+    pub(crate) fn from_included(
+        tx: &Included,
+        proof: &NativeInstantSettlementProof,
+    ) -> WasmResult<Self> {
+        let update = |party: LegRoleKind, action_name: &str, leg_ref: LegRef| {
+            AccountStateResult::last_update(
+                tx,
+                &format!(
+                    "AccountStateUpdated ({} of leg {})",
+                    action_name, leg_ref.leg_id
+                ),
+                |action| instant_party(action) == Some((party, leg_ref)),
+            )
+        };
+        let legs = proof
+            .leg_affirmations
+            .iter()
+            .map(|leg| {
+                Ok((
+                    update(
+                        LegRoleKind::Sender,
+                        "InstantSenderAffirmation",
+                        leg.sender.leg_ref,
+                    )?,
+                    update(
+                        LegRoleKind::Receiver,
+                        "InstantReceiverAffirmation",
+                        leg.receiver.leg_ref,
+                    )?,
+                ))
+            })
+            .collect::<WasmResult<_>>()?;
+        Ok(InstantSettlementResult {
+            block_hash: tx.block_hash,
+            settlement_ref: proof.settlement_ref(),
+            legs,
+        })
+    }
+
+    /// Leg `legId`'s results: `InvalidInput` for a leg the settlement doesn't have.
+    fn leg(&self, leg_id: &JsValue) -> WasmResult<&(AccountStateResult, AccountStateResult)> {
+        let leg = parse_u8(leg_id, "legId")?;
+        self.legs.get(usize::from(leg)).ok_or_else(|| {
+            WasmError::invalid_input(format!(
+                "Invalid legId: the settlement has {} legs, not leg {}",
+                self.legs.len(),
+                leg
+            ))
+        })
+    }
+}
+
+#[wasm_bindgen]
+impl InstantSettlementResult {
+    /// The hash of the block the settlement was created and settled in, as `0x` hex.
+    #[wasm_bindgen(js_name = blockHash, unchecked_return_type = "string")]
+    pub fn block_hash(&self) -> JsValue {
+        block_hash_to_js(&self.block_hash)
+    }
+
+    /// The settlement reference, as `0x` hex: the proof's `settlementRef()`.
+    #[wasm_bindgen(js_name = settlementRef, unchecked_return_type = "string")]
+    pub fn settlement_ref(&self) -> JsValue {
+        settlement_ref_to_js(&self.settlement_ref)
+    }
+
+    /// The new account state of leg `legId`'s sender: the leaf its instant sender affirmation
+    /// inserted, and that leaf's commitment. Commit the sender's pending state with them.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const sent = result.senderResult(0);
+    /// senderState.commitPendingState(sent.leafIndex(), sent.commitment());
+    /// ```
+    ///
+    /// # Errors
+    /// * `InvalidInput` if `legId` isn't an integer from 0 to 255, or the settlement has no leg
+    ///   `legId`.
+    #[wasm_bindgen(js_name = senderResult)]
+    pub fn sender_result(
+        &self,
+        #[wasm_bindgen(js_name = legId, unchecked_param_type = "number")] leg_id: JsValue,
+    ) -> WasmResult<AccountStateResult> {
+        Ok(self.leg(&leg_id)?.0.clone())
+    }
+
+    /// The new account state of leg `legId`'s receiver, as `senderResult(legId)` gives the
+    /// sender's.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const received = result.receiverResult(0);
+    /// receiverState.commitPendingState(received.leafIndex(), received.commitment());
+    /// ```
+    ///
+    /// # Errors
+    /// * `InvalidInput` if `legId` isn't an integer from 0 to 255, or the settlement has no leg
+    ///   `legId`.
+    #[wasm_bindgen(js_name = receiverResult)]
+    pub fn receiver_result(
+        &self,
+        #[wasm_bindgen(js_name = legId, unchecked_param_type = "number")] leg_id: JsValue,
+    ) -> WasmResult<AccountStateResult> {
+        Ok(self.leg(&leg_id)?.1.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::error::ErrorCode;
-    use crate::polymesh_api::types::polymesh_dart::bp::account::{
-        AccountStateCommitment, AccountStateUpdateAction,
-    };
+    use crate::polymesh_api::types::polymesh_dart::bp::account::AccountStateCommitment;
     use codec::Decode;
 
     /// A generated chain type decoded from repeated `byte`s.
@@ -375,15 +537,12 @@ mod tests {
         }
     }
 
-    /// The error for a successful transaction without its `event`.
-    fn missing(what: &str, event: &str) -> String {
-        format!(
-            "Failed to process {} transaction: No {} event in the transaction's events, which a \
-             Polymesh v8.2.1 node emits (the transaction was included in block 0x{})",
-            what,
-            event,
-            "ab".repeat(32)
-        )
+    /// Checks that `e` is the error of a successful transaction without its `event`: `Chain`,
+    /// naming the event and the block the transaction is in.
+    fn assert_missing(e: WasmError, event: &str) {
+        assert_eq!(e.code, ErrorCode::Chain, "{}", e);
+        assert!(e.message.contains(event), "{}", e);
+        assert!(e.message.contains(&"ab".repeat(32)), "{}", e);
     }
 
     /// The leaf index and the commitment, `0x` hex of the commitment's SCALE encoding.
@@ -418,13 +577,13 @@ mod tests {
     #[test]
     fn leaf_index_missing_event_errors() {
         let e = AccountStateResult::from_included(&included("mint asset", vec![])).unwrap_err();
-        assert_eq!(e.code, ErrorCode::Chain);
-        assert_eq!(e.message, missing("mint asset", "AccountStateUpdated"));
+        assert_missing(e, "AccountStateUpdated");
         // The deprecated event alone isn't read.
         let tx = included("sender revert", vec![leaf_inserted(7, 1)]);
-        let e = AccountStateResult::from_included(&tx).unwrap_err();
-        assert_eq!(e.code, ErrorCode::Chain);
-        assert_eq!(e.message, missing("sender revert", "AccountStateUpdated"));
+        assert_missing(
+            AccountStateResult::from_included(&tx).unwrap_err(),
+            "AccountStateUpdated",
+        );
     }
 
     /// An instant affirmation executes the settlement in the same transaction, but at v8.2.1 only
@@ -466,6 +625,169 @@ mod tests {
         assert_eq!(read(&events), (12, format!("0x{}", "04".repeat(32))));
     }
 
+    /// A two-leg `InstantSettlementProof`, for its leg references: leg 0's proofs are a real
+    /// sender's and receiver's, and leg 1's are the same proofs relabelled to leg 1.
+    fn two_leg_instant_proof() -> NativeInstantSettlementProof {
+        use crate::test_support::{mint, settlement_proof, setup};
+        use crate::{AccountAssetState, LegCheck};
+        use polymesh_dart::{
+            InstantSettlementLegAffirmations, SettlementProof as NativeSettlementProof,
+        };
+
+        let (mut ledger, asset, mut sender, receiver) = setup("sender", "receiver");
+        let minted = mint(&ledger, &mut sender, 100);
+        sender.commit(&mut ledger, &minted);
+        // Typed, as is the proof in the test below, for the binding coverage check, which would
+        // otherwise read their `settlement_ref()` as `CreateSettlementResult.settlementRef`.
+        let settlement: NativeSettlementProof =
+            settlement_proof(&ledger, &sender, &receiver, &asset, 100);
+        let leg_ref = LegRef::new(settlement.settlement_ref(), 0);
+        let leg_enc = settlement.legs[0].leg_enc().clone();
+        let check = || LegCheck {
+            asset_id: asset.asset_id,
+            amount: None,
+        };
+        let send = AccountAssetState::new(sender.state.clone())
+            .instant_sender_affirmation(
+                &sender.keys,
+                &ledger.account_path(sender.leaf_index),
+                &leg_ref,
+                &leg_enc,
+                check(),
+                &[],
+            )
+            .expect("instant sender affirmation proof");
+        let receive = AccountAssetState::new(receiver.state.clone())
+            .instant_receiver_affirmation(
+                &receiver.keys,
+                &ledger.account_path(receiver.leaf_index),
+                &leg_ref,
+                &leg_enc,
+                check(),
+                &[],
+            )
+            .expect("instant receiver affirmation proof");
+        let leg = |leg_id| {
+            let leg_ref = LegRef::new(settlement.settlement_ref(), leg_id);
+            let (mut sender, mut receiver) = (send.clone(), receive.clone());
+            (sender.leg_ref, receiver.leg_ref) = (leg_ref, leg_ref);
+            InstantSettlementLegAffirmations {
+                sender,
+                receiver,
+                mediators: Default::default(),
+            }
+        };
+        let Ok(leg_affirmations) = vec![leg(0), leg(1)].try_into() else {
+            panic!("two legs fit in a settlement");
+        };
+        NativeInstantSettlementProof {
+            settlement,
+            leg_affirmations,
+        }
+    }
+
+    /// An instant settlement's result holds each leg's sender's and receiver's new state, matched
+    /// by the leg reference and the kind of each `AccountStateUpdated` event, not by the events'
+    /// order. A leg without one of them is `Chain`, naming the block.
+    #[test]
+    fn instant_settlement_reads_each_partys_leaf_by_leg() {
+        let proof: NativeInstantSettlementProof = two_leg_instant_proof();
+        let settlement = proof.settlement_ref();
+        let other = SettlementRef([3; 32]);
+        assert_ne!(other, settlement);
+        let instant = |sender: bool, settlement, leg, leaf_index, byte| {
+            let leg_ref = super::super::to_chain(&LegRef::new(settlement, leg)).unwrap();
+            let nullifier = decoded(9);
+            event(ConfidentialAssetsEvent::AccountStateUpdated {
+                leaf_index,
+                account_commitment: commitment(byte),
+                update_action: if sender {
+                    AccountStateUpdateAction::InstantSenderAffirmation { nullifier, leg_ref }
+                } else {
+                    AccountStateUpdateAction::InstantReceiverAffirmation { nullifier, leg_ref }
+                },
+            })
+        };
+        let events = vec![
+            settlement_created(2),
+            instant(true, settlement, 1, 10, 1),
+            instant(false, settlement, 1, 11, 2),
+            // An update of another kind.
+            updated(21, 8),
+            instant(true, settlement, 0, 12, 3),
+            // Another settlement's leg 0, after this one's: the last event of its kind and leg ID.
+            instant(true, other, 0, 20, 7),
+            instant(false, settlement, 0, 13, 4),
+        ];
+        let result = InstantSettlementResult::from_included(
+            &included("instant settlement", events.clone()),
+            &proof,
+        )
+        .expect("every party's event");
+        assert_eq!(result.settlement_ref, settlement);
+        assert_eq!(result.block_hash, BlockHash::repeat_byte(0xab));
+        let state = |r: &AccountStateResult| (r.leaf_index, r.commitment.clone());
+        let hex = |byte: u8| format!("0x{}", hex::encode([byte; 32]));
+        let legs: Vec<_> = result
+            .legs
+            .iter()
+            .map(|(sender, receiver)| (state(sender), state(receiver)))
+            .collect();
+        assert_eq!(
+            legs,
+            vec![((12, hex(3)), (13, hex(4))), ((10, hex(1)), (11, hex(2))),]
+        );
+
+        // Without leg 0's receiver.
+        let tx = included("instant settlement", events[..6].to_vec());
+        let e = InstantSettlementResult::from_included(&tx, &proof).unwrap_err();
+        assert_missing(e, "leg 0");
+    }
+
+    /// The JavaScript accessors read a leg by its ID, an integer from 0 to 255, and a leg the
+    /// settlement doesn't have is `InvalidInput`.
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn instant_settlement_result_reads_a_leg_by_id() {
+        let state = |leaf_index| AccountStateResult {
+            block_hash: BlockHash::repeat_byte(0xab),
+            leaf_index,
+            commitment: format!("0x{}", "01".repeat(32)),
+        };
+        // The annotation types `result` for the binding coverage check, which matches a call to
+        // its class by the variable's declared type: `blockHash` is also another result's.
+        let result: InstantSettlementResult = InstantSettlementResult {
+            block_hash: BlockHash::repeat_byte(0xab),
+            settlement_ref: SettlementRef([2; 32]),
+            legs: vec![(state(4), state(5))],
+        };
+        assert_eq!(
+            result.block_hash().as_string(),
+            Some(format!("0x{}", "ab".repeat(32)))
+        );
+        assert_eq!(
+            result.settlement_ref().as_string(),
+            Some(format!("0x{}", "02".repeat(32)))
+        );
+        assert_eq!(
+            result.sender_result(JsValue::from(0)).unwrap().leaf_index,
+            4
+        );
+        assert_eq!(
+            result.receiver_result(JsValue::from(0)).unwrap().leaf_index,
+            5
+        );
+        for bad in [JsValue::from(1), JsValue::from_str("0"), JsValue::from(-1)] {
+            assert_eq!(
+                result.sender_result(bad.clone()).unwrap_err().code,
+                ErrorCode::InvalidInput
+            );
+            assert_eq!(
+                result.receiver_result(bad).unwrap_err().code,
+                ErrorCode::InvalidInput
+            );
+        }
+    }
+
     /// `settlementRef()` is never null: the reference comes from the last `SettlementCreated`
     /// event, and a transaction without one throws `Chain`, naming the block.
     #[test]
@@ -480,8 +802,7 @@ mod tests {
 
         let tx = included("create settlement", vec![updated(3, 5)]);
         let e = CreateSettlementResult::from_included(&tx).unwrap_err();
-        assert_eq!(e.code, ErrorCode::Chain);
-        assert_eq!(e.message, missing("create settlement", "SettlementCreated"));
+        assert_missing(e, "SettlementCreated");
     }
 
     /// `createAsset` reads the last `AssetCreated` event, as the other results read theirs, and
@@ -500,107 +821,6 @@ mod tests {
 
         let tx = included("create asset", vec![settlement_created(1)]);
         let e = CreateAssetResult::from_included(&tx, keys).unwrap_err();
-        assert_eq!(e.code, ErrorCode::Chain);
-        assert_eq!(e.message, missing("create asset", "AssetCreated"));
-    }
-}
-
-/// Transaction results for executing an instant settlement.
-///
-/// Every leg inserts the sender's and then the receiver's new account leaf, so the leaf indices
-/// are in that order.
-#[wasm_bindgen]
-#[derive(Clone, Debug)]
-pub struct InstantSettlementResult {
-    pub(crate) block_hash: BlockHash,
-    pub(crate) settlement_ref: SettlementRef,
-    pub(crate) leaf_indices: Vec<u64>,
-}
-
-impl InstantSettlementResult {
-    /// The settlement of the transaction's last `ConfidentialAssets.SettlementCreated` event, and
-    /// the leaf index of every `AccountStateLeafInserted` event, in order. No settlement event is
-    /// `Chain`.
-    pub(crate) fn from_included(tx: &Included) -> WasmResult<Self> {
-        let settlement_ref = tx.last_event("SettlementCreated", |event| match event {
-            RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::SettlementCreated {
-                settlement_ref,
-                ..
-            }) => Some(SettlementRef(settlement_ref.0)),
-            _ => None,
-        })?;
-        let leaf_indices = tx
-            .events
-            .iter()
-            .filter_map(|event| match event {
-                RuntimeEvent::ConfidentialAssets(
-                    ConfidentialAssetsEvent::AccountStateLeafInserted { leaf_index, .. },
-                ) => Some(*leaf_index),
-                _ => None,
-            })
-            .collect();
-        Ok(InstantSettlementResult {
-            block_hash: tx.block_hash,
-            settlement_ref,
-            leaf_indices,
-        })
-    }
-
-    fn leaf_index(&self, position: usize) -> WasmResult<u64> {
-        self.leaf_indices.get(position).copied().ok_or_else(|| {
-            WasmError::invalid_input(format!(
-                "Instant settlement inserted only {} account leaves",
-                self.leaf_indices.len()
-            ))
-        })
-    }
-}
-
-#[wasm_bindgen]
-impl InstantSettlementResult {
-    /// Gets the block hash where the settlement executed.
-    #[wasm_bindgen(js_name = blockHash, unchecked_return_type = "string")]
-    pub fn block_hash(&self) -> JsValue {
-        block_hash_to_js(&self.block_hash)
-    }
-
-    /// Gets the settlement reference.
-    #[wasm_bindgen(js_name = settlementRef, unchecked_return_type = "string")]
-    pub fn settlement_ref(&self) -> JsValue {
-        settlement_ref_to_js(&self.settlement_ref)
-    }
-
-    /// Gets every new account leaf index, the sender's then the receiver's for each leg.
-    #[wasm_bindgen(js_name = leafIndices)]
-    pub fn leaf_indices(&self) -> Vec<u64> {
-        self.leaf_indices.clone()
-    }
-
-    /// Gets the sender's new account leaf index for leg `leg_id`.
-    ///
-    /// # Errors
-    /// * Throws an `InvalidInput` error if `leg_id` is not an integer from 0 to 2^32 - 1, or the
-    ///   transaction has no leaf for that leg.
-    #[wasm_bindgen(js_name = senderLeafIndex)]
-    pub fn sender_leaf_index(
-        &self,
-        #[wasm_bindgen(js_name = legId, unchecked_param_type = "number")] leg_id: JsValue,
-    ) -> Result<u64, JsValue> {
-        let leg_id = parse_u32(&leg_id, "legId")?;
-        Ok(self.leaf_index(2 * leg_id as usize)?)
-    }
-
-    /// Gets the receiver's new account leaf index for leg `leg_id`.
-    ///
-    /// # Errors
-    /// * Throws an `InvalidInput` error if `leg_id` is not an integer from 0 to 2^32 - 1, or the
-    ///   transaction has no leaf for that leg.
-    #[wasm_bindgen(js_name = receiverLeafIndex)]
-    pub fn receiver_leaf_index(
-        &self,
-        #[wasm_bindgen(js_name = legId, unchecked_param_type = "number")] leg_id: JsValue,
-    ) -> Result<u64, JsValue> {
-        let leg_id = parse_u32(&leg_id, "legId")?;
-        Ok(self.leaf_index(2 * leg_id as usize + 1)?)
+        assert_missing(e, "AssetCreated");
     }
 }

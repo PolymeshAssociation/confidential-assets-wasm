@@ -552,10 +552,9 @@ export class AccountAssetState {
      * transaction:
      * * Every other party of every leg of the settlement, mediators included, must have
      *   affirmed already, with an ordinary affirmation. So only one party of a settlement can
-     *   affirm instantly with this call. To settle a whole settlement in one transaction
-     *   instead, build every party's affirmation with the submitting signer's account as
-     *   `submitter`, bundle them with `InstantSettlementProofBuilder`, and submit the bundle
-     *   with `executeInstantSettlement`.
+     *   affirm instantly with this call. To create and settle a whole settlement in one
+     *   transaction instead, build every party's proof with a `submitter` and bundle them with
+     *   `InstantSettlementProofBuilder`.
      * * The chain first checks that the settlement has exactly one pending affirmation left,
      *   and otherwise refuses with `NotLastPendingAffirmation`. That is the usual refusal, also
      *   for a settlement that is unknown, executed or rejected: the chain drops the count when
@@ -585,8 +584,8 @@ export class AccountAssetState {
      * `confidentialAssets.instantReceiverAffirmation` extrinsic with Polkadot.js
      * (`proof.toHex()`).
      *
-     * It takes the same arguments as `receiverAffirmationProof()`, and checks them in the same
-     * order, with the same errors.
+     * It takes the arguments of `receiverAffirmationProof()`, and checks them in the same order,
+     * with the same errors, then the optional `submitter`.
      *
      * # Arguments
      * * `keys` - The account keys proving ownership of this account.
@@ -599,10 +598,13 @@ export class AccountAssetState {
      * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
+     * * `submitter` - The 32-byte account ID that signs the bundle's `executeInstantSettlement`
+     *   (see `InstantSettlementProofBuilder`); leave it out for a proof submitted on its own.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
-     *   is invalid. The arguments are checked before the leg is decrypted.
+     *   is invalid, or if `submitter` isn't 32 bytes. The arguments are checked before the leg is
+     *   decrypted.
      * * Throws `DecryptFailed` if the keys can't decrypt the leg as its receiver.
      * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
      * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
@@ -659,10 +661,9 @@ export class AccountAssetState {
      * transaction:
      * * Every other party of every leg of the settlement, mediators included, must have
      *   affirmed already, with an ordinary affirmation. So only one party of a settlement can
-     *   affirm instantly with this call. To settle a whole settlement in one transaction
-     *   instead, build every party's affirmation with the submitting signer's account as
-     *   `submitter`, bundle them with `InstantSettlementProofBuilder`, and submit the bundle
-     *   with `executeInstantSettlement`.
+     *   affirm instantly with this call. To create and settle a whole settlement in one
+     *   transaction instead, build every party's proof with a `submitter` and bundle them with
+     *   `InstantSettlementProofBuilder`.
      * * The chain first checks that the settlement has exactly one pending affirmation left,
      *   and otherwise refuses with `NotLastPendingAffirmation`. That is the usual refusal, also
      *   for a settlement that is unknown, executed or rejected: the chain drops the count when
@@ -691,8 +692,8 @@ export class AccountAssetState {
      * Submit the proof with `PolymeshSigner.instantSenderAffirmation()`, or as the
      * `confidentialAssets.instantSenderAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
      *
-     * It takes the same arguments as `senderAffirmationProof()`, and checks them in the same
-     * order, with the same errors.
+     * It takes the arguments of `senderAffirmationProof()`, and checks them in the same order,
+     * with the same errors, then the optional `submitter`.
      *
      * # Arguments
      * * `keys` - The account keys proving ownership of this account.
@@ -705,10 +706,13 @@ export class AccountAssetState {
      * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
+     * * `submitter` - The 32-byte account ID that signs the bundle's `executeInstantSettlement`
+     *   (see `InstantSettlementProofBuilder`); leave it out for a proof submitted on its own.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
-     *   is invalid. The arguments are checked before the leg is decrypted.
+     *   is invalid, or if `submitter` isn't 32 bytes. The arguments are checked before the leg is
+     *   decrypted.
      * * Throws `DecryptFailed` if the keys can't decrypt the leg as its sender.
      * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
      * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
@@ -1446,16 +1450,17 @@ export class AccountKeys {
      * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
-     * * `submitter` - Optional account ID of the signer that submits the proof inside an
-     *   `InstantSettlementProof`, as 32 bytes (hex string or `Uint8Array`, e.g.
-     *   `PolymeshSigner.accountIdBytes()`). Omit it for a standalone transaction.
+     * * `submitter` - The 32-byte account ID that signs the bundle's `executeInstantSettlement`
+     *   (see `InstantSettlementProofBuilder`); leave it out for an affirmation submitted on its
+     *   own.
      *
-     * Submit the proof with `PolymeshSigner.mediatorAffirmation()`.
+     * Submit the proof with `PolymeshSigner.mediatorAffirmation()`, or add an accepting one to an
+     * `InstantSettlementProofBuilder`.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, if one of their fields
-     *   is invalid, or if `accept` is not a boolean. The arguments are checked in order, before
-     *   the leg is decrypted.
+     *   is invalid, if `accept` is not a boolean, or if `submitter` isn't 32 bytes. The arguments
+     *   are checked in order, before the leg is decrypted.
      * * Throws `DecryptFailed` if decryption fails.
      * * Throws `AssetMismatch` or `AmountMismatch` if the asset ID or amount does not match.
      * * Throws `NotMediator` if the account is not a mediator for the leg.
@@ -3053,6 +3058,10 @@ export class FeeAccountLeafPathAndRoot {
  * its pending state if the chain refuses the transaction (README "Pending state"). See
  * `AccountAssetState.instantReceiverAffirmationProof()`.
  *
+ * Built with a `submitter`, it is instead one leg's receiver affirmation in an
+ * `InstantSettlementProof` (`InstantSettlementProofBuilder.addReceiverAffirmation()`), which
+ * creates and settles the settlement in one transaction, with none of the conditions above.
+ *
  * Submit it with `PolymeshSigner.instantReceiverAffirmation()`, or as the
  * `confidentialAssets.instantReceiverAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
  *
@@ -3160,6 +3169,10 @@ export class InstantReceiverAffirmationProof {
  * its pending state if the chain refuses the transaction (README "Pending state"). See
  * `AccountAssetState.instantSenderAffirmationProof()`.
  *
+ * Built with a `submitter`, it is instead one leg's sender affirmation in an
+ * `InstantSettlementProof` (`InstantSettlementProofBuilder.addSenderAffirmation()`), which
+ * creates and settles the settlement in one transaction, with none of the conditions above.
+ *
  * Submit it with `PolymeshSigner.instantSenderAffirmation()`, or as the
  * `confidentialAssets.instantSenderAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
  *
@@ -3248,8 +3261,20 @@ export class InstantSenderAffirmationProof {
 }
 
 /**
- * A settlement bundled with every leg's affirmations, for the `executeInstantSettlement`
- * transaction. Built with `InstantSettlementProofBuilder`.
+ * A settlement bundled with every leg's sender, receiver and mediator affirmations, built by
+ * `InstantSettlementProofBuilder`.
+ *
+ * Submit it with `PolymeshSigner.executeInstantSettlement()`, or as the
+ * `confidentialAssets.executeInstantSettlement` extrinsic with Polkadot.js (`proof.toHex()`),
+ * signed by the account its proofs were built for.
+ *
+ * # Example
+ * ```javascript
+ * const proof = builder.build();
+ * await api.tx.confidentialAssets
+ *   .executeInstantSettlement(proof.toHex())
+ *   .signAndSend(submitterAccount);
+ * ```
  */
 export class InstantSettlementProof {
     private constructor();
@@ -3275,13 +3300,14 @@ export class InstantSettlementProof {
      */
     static fromHex(hex: string): InstantSettlementProof;
     /**
-     * Gets the number of legs.
+     * The number of legs in the settlement.
      */
     legCount(): number;
     /**
-     * Gets the settlement reference, as a "0x"-prefixed hex string.
+     * Gets the settlement reference, as `SettlementProof.settlementRef()` gives it: `0x` + the
+     * lowercase hex of its 32 bytes.
      */
-    settlementRef(): any;
+    settlementRef(): string;
     /**
      * Serializes the value to its SCALE encoding.
      */
@@ -3294,67 +3320,117 @@ export class InstantSettlementProof {
 
 /**
  * Bundles a `SettlementProof` with every leg's sender, receiver and mediator affirmations into
- * an `InstantSettlementProof`, which creates and settles the settlement in one transaction.
+ * an `InstantSettlementProof`, which creates and settles the settlement in one transaction
+ * (`PolymeshSigner.executeInstantSettlement()`, or the
+ * `confidentialAssets.executeInstantSettlement` extrinsic with Polkadot.js).
  *
- * Legs are added in order, each with its own leg ID, and every mediator of a leg must accept.
- * The chain verifies every proof in the bundle against the submitting signer's account, so the
- * settlement and every affirmation are generated with the same `submitter`.
+ * Every proof of the bundle is built for the account that signs that transaction, its
+ * `submitter`: the settlement with `SettlementBuilder.build(submitter)`, each leg's instant
+ * sender and receiver affirmations with `instantSenderAffirmationProof()` and
+ * `instantReceiverAffirmationProof()`, and each mediator's accepting affirmation with
+ * `mediatorAffirmationProof()`, each given the same `submitter`. The chain verifies them all
+ * against the signing account, and refuses the bundle (`InvalidProof`) if one was built for
+ * another account or without a `submitter`. The builder can't check this: a proof doesn't
+ * record its submitter. The `submitter` is the account ID's 32 bytes, as a `Uint8Array` or a hex
+ * string: `PolymeshSigner.accountIdBytes()`, or Polkadot.js `decodeAddress(address)`.
+ *
+ * A proof submitted on its own, outside a bundle, is built without a `submitter` (leave it out,
+ * or pass `null` or `undefined`): the chain refuses one built with a `submitter` there too.
+ *
+ * Each proof is placed by its own `legRef()`, so they can be added in any order, as each party
+ * hands its proof over. The builder checks what it can see before anything is submitted: that
+ * every proof is for a leg of this settlement, that every leg has its sender and receiver
+ * affirmations, and that every mediator accepts.
  *
  * # Example
  * ```javascript
- * const submitter = issuer.accountIdBytes();
+ * const submitter = signer.accountIdBytes();
  * const settlement = settlementBuilder.build(submitter);
- * const settlementRef = settlement.settlementRef();
- * const legs = settlement.getEncryptedLegs();
- * const legRef = { settlementRef, legId: 0 };
- * const check = { assetId, amount };
- * const sender = senderState.instantSenderAffirmationProof(
- *   senderKeys, senderPath, legRef, legs.getLeg(0), check, submitter);
- * const receiver = receiverState.instantReceiverAffirmationProof(
- *   receiverKeys, receiverPath, legRef, legs.getLeg(0), check, submitter);
+ * const legRef = { settlementRef: settlement.settlementRef(), legId: 0 };
+ * const leg = settlement.encryptedLegs().getLeg(0);
  *
  * const builder = new InstantSettlementProofBuilder(settlement);
- * builder.addLeg(sender, receiver);
- * builder.addMediatorAffirmation(0, mediatorKeys.mediatorAffirmationProof(
- *   legRef, legs.getLeg(0), true, check, submitter));
- * const proof = builder.build();
- * await issuer.executeInstantSettlement(proof);
+ * builder.addSenderAffirmation(senderState.instantSenderAffirmationProof(
+ *   senderKeys, senderPath, legRef, leg, { assetId }, submitter));
+ * builder.addReceiverAffirmation(receiverState.instantReceiverAffirmationProof(
+ *   receiverKeys, receiverPath, legRef, leg, { assetId }, submitter));
+ * builder.addMediatorAffirmation(
+ *   mediatorKeys.mediatorAffirmationProof(legRef, leg, true, { assetId }, submitter));
+ *
+ * const result = await signer.executeInstantSettlement(builder.build());
  * ```
  */
 export class InstantSettlementProofBuilder {
     free(): void;
     [Symbol.dispose](): void;
     /**
-     * Adds the sender and receiver affirmations of the next leg, whose leg ID is the number of
-     * legs added so far.
+     * Adds a mediator's affirmation of a leg. The leg is the one the proof is for (its
+     * `legRef()`). An instant settlement executes at once, so every mediator must accept.
      *
      * # Errors
-     * * Throws an `InvalidInput` error if every leg of the settlement is already added, or if
-     *   either proof is for a different leg.
+     * * `InvalidInput` if the proof is for a leg of another settlement or one this settlement
+     *   doesn't have, rejects the leg, or is from a mediator whose affirmation of the leg is
+     *   already added.
+     *
+     * # Example
+     * ```javascript
+     * builder.addMediatorAffirmation(
+     *   mediatorKeys.mediatorAffirmationProof(legRef, leg, true, { assetId }, submitter));
+     * ```
      */
-    addLeg(sender: InstantSenderAffirmationProof, receiver: InstantReceiverAffirmationProof): void;
+    addMediatorAffirmation(proof: MediatorAffirmationProof): void;
     /**
-     * Adds a mediator's affirmation to leg `leg_id`.
+     * Adds a leg's instant receiver affirmation. The leg is the one the proof is for (its
+     * `legRef()`).
      *
      * # Errors
-     * * Throws an `InvalidInput` error if `leg_id` is not an integer from 0 to 255, if leg
-     *   `leg_id` is not added yet, if the proof is for a
-     *   different leg or rejects the leg, or if the leg already has an affirmation from the same
-     *   mediator.
+     * * `InvalidInput` if the proof is for a leg of another settlement or one this settlement
+     *   doesn't have, or the leg's receiver affirmation is already added.
+     *
+     * # Example
+     * ```javascript
+     * builder.addReceiverAffirmation(receiverProof);
+     * ```
      */
-    addMediatorAffirmation(legId: number, proof: MediatorAffirmationProof): void;
+    addReceiverAffirmation(proof: InstantReceiverAffirmationProof): void;
     /**
-     * Builds the `InstantSettlementProof`.
+     * Adds a leg's instant sender affirmation. The leg is the one the proof is for (its
+     * `legRef()`).
      *
      * # Errors
-     * * Throws an `InvalidInput` error if a leg of the settlement has no affirmations, if a leg
-     *   with a hidden asset ID lacks an affirmation from one of its mediators (a leg with a
-     *   revealed asset ID takes its mediators from the asset, so the chain checks that count), or
-     *   if a leg has more mediators than the chain allows.
+     * * `InvalidInput` if the proof is for a leg of another settlement or one this settlement
+     *   doesn't have, or the leg's sender affirmation is already added.
+     *
+     * # Example
+     * ```javascript
+     * builder.addSenderAffirmation(senderProof);
+     * ```
+     */
+    addSenderAffirmation(proof: InstantSenderAffirmationProof): void;
+    /**
+     * Builds the `InstantSettlementProof`. The builder is not consumed.
+     *
+     * A leg with a hidden asset ID must have an affirmation from each of its mediators. A leg
+     * whose asset ID is revealed takes its mediators from the asset on chain, which the builder
+     * can't see: the chain refuses the bundle (`BatchedSettlementInvalidLegRefs`) unless it has
+     * one from each of them.
+     *
+     * # Errors
+     * * `InvalidInput` if a leg's sender or receiver affirmation isn't added, a leg with a
+     *   hidden asset ID lacks one of its mediators' affirmations, or the bundle has more legs or
+     *   mediator affirmations than DART allows.
+     * * `DecodeFailed` if a leg of the settlement can't be decoded.
+     *
+     * # Example
+     * ```javascript
+     * const proof = builder.build();
+     * const result = await signer.executeInstantSettlement(proof);
+     * ```
      */
     build(): InstantSettlementProof;
     /**
-     * Starts a bundle for `settlement`.
+     * Starts a bundle for `settlement`, a `SettlementProof` built with the bundle's
+     * `submitter`. The builder keeps a copy: `settlement` stays usable.
      */
     constructor(settlement: SettlementProof);
 }
@@ -4242,21 +4318,26 @@ export class SettlementBuilder {
      * asset path) add what is missing and call `build` again. Each call encrypts the legs with
      * fresh randomness, so two successful calls give two different proofs.
      *
-     * Submit the proof with `PolymeshSigner.createSettlement()`, or, built with a `submitter`,
-     * bundle it with `InstantSettlementProofBuilder`.
+     * Submit the proof with `PolymeshSigner.createSettlement()`, or bundle it with every leg's
+     * affirmations into an `InstantSettlementProof` (`InstantSettlementProofBuilder`), which
+     * creates and settles the settlement in one transaction.
      *
      * # Arguments
-     * * `submitter` - Optional account ID of the signer that submits the proof inside an
-     *   `InstantSettlementProof`, as 32 bytes (hex string or `Uint8Array`, e.g.
-     *   `PolymeshSigner.accountIdBytes()`). Omit it for a standalone transaction.
+     * * `submitter` - The 32-byte account ID that signs the bundle's `executeInstantSettlement`
+     *   (see `InstantSettlementProofBuilder`); leave it out for a settlement submitted on its
+     *   own.
      *
      * # Errors
+     * * `InvalidInput` if `submitter` isn't 32 bytes.
      * * `ProofFailed` if proof generation fails (e.g., missing asset paths).
      *
      * # Example
      * ```javascript
      * const proof = builder.build();
      * const result = await signer.createSettlement(proof);
+     *
+     * // For an instant settlement that `signer` submits:
+     * const bundled = builder.build(signer.accountIdBytes());
      * ```
      */
     build(submitter?: BytesLike | null): SettlementProof;
@@ -4872,12 +4953,18 @@ export class SettlementProof {
      */
     rootBlock(): number;
     /**
-     * Gets the settlement reference, as a "0x"-prefixed hex string.
+     * Gets the settlement reference: `0x` + the lowercase hex of its 32 bytes. It is fixed by
+     * the proof, so it is known before the settlement is on chain: the parties of an instant
+     * settlement build their affirmations for `{ settlementRef, legId }` from it.
      *
-     * Instant affirmations are generated before the settlement is on-chain, so they take the
-     * reference from here.
+     * # Example
+     * ```javascript
+     * const settlement = builder.build(submitter);
+     * const settlementRef = settlement.settlementRef();
+     * const leg = settlement.encryptedLegs().getLeg(0);
+     * ```
      */
-    settlementRef(): any;
+    settlementRef(): string;
     /**
      * Serializes the value to its SCALE encoding.
      */

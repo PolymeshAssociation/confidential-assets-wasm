@@ -24,8 +24,9 @@ use polymesh_dart::{
     AssetId, AssetMintingProof as NativeAssetMintingProof, AssetPkTLookup,
     AssetState as NativeAssetState, BlockNumber, EncryptionPublicKey as NativeEncryptionPublicKey,
     Error, InstantReceiverAffirmationProof as NativeInstantReceiverAffirmationProof,
-    InstantSenderAffirmationProof as NativeInstantSenderAffirmationProof, LeafIndex, LegBuilder,
-    LegConfig, LegEncrypted as NativeLegEncrypted, LegRef, MasterSeed as NativeMasterSeed,
+    InstantSenderAffirmationProof as NativeInstantSenderAffirmationProof,
+    InstantSettlementProof as NativeInstantSettlementProof, LeafIndex, LegBuilder, LegConfig,
+    LegEncrypted as NativeLegEncrypted, LegRef, MasterSeed as NativeMasterSeed,
     ReceiverAffirmationProof as NativeReceiverAffirmationProof,
     ReceiverClaimProof as NativeReceiverClaimProof,
     ReceiverRevertAffirmationProof as NativeReceiverRevertAffirmationProof,
@@ -41,6 +42,27 @@ use crate::{NativeAccountLeafPathAndRoot, NativeAssetLeafPathAndRoot};
 
 #[cfg(test)]
 mod fixtures;
+
+/// A plain object with the properties `fields`.
+pub(crate) fn object(fields: &[(&str, wasm_bindgen::JsValue)]) -> wasm_bindgen::JsValue {
+    let object = js_sys::Object::new();
+    for (name, value) in fields {
+        js_sys::Reflect::set(&object, &(*name).into(), value).unwrap();
+    }
+    object.into()
+}
+
+/// The `code` and `message` of a thrown `DartWasmError`, after checking that it is one.
+pub(crate) fn dart_error(err: wasm_bindgen::JsValue) -> (String, String) {
+    use wasm_bindgen::JsCast;
+    let err: js_sys::Error = err.dyn_into().expect("errors are Error objects");
+    assert_eq!(String::from(err.name()), "DartWasmError");
+    let code = js_sys::Reflect::get(&err, &"code".into())
+        .unwrap()
+        .as_string()
+        .expect("code is a string");
+    (code, String::from(err.message()))
+}
 
 /// The identity (DID bytes) that `Holder::register` and `mint` build proofs with.
 pub(crate) const DID: [u8; 32] = [7u8; 32];
@@ -291,6 +313,48 @@ impl TestLedger {
     ) -> Result<(), Error> {
         proof.verify(leg_enc, &self.account_tree, &mut rand::rngs::OsRng)
     }
+
+    /// Verifies an instant settlement proof as the chain's `executeInstantSettlement` does, with
+    /// the submission context `ctx`: the leg references, then the settlement, then each leg's
+    /// mediator, sender and receiver affirmations. It supports hidden-asset legs only. The
+    /// settlement and leg status bookkeeping is left out.
+    ///
+    /// DART has no verifier for a whole `InstantSettlementProof`, only for its parts, so this
+    /// repeats the pallet's order of checks. Once DART verifies the whole proof (requested
+    /// upstream, next to `check_leg_references`), this calls that, and the pallet and these tests
+    /// share one verifier.
+    pub fn verify_instant_settlement(
+        &self,
+        proof: &NativeInstantSettlementProof,
+        ctx: &[u8],
+    ) -> Result<(), Error> {
+        let rng = &mut rand::rngs::OsRng;
+        if !proof.check_leg_references(self.asset_tree.get_key_lookup()) {
+            // The chain's `BatchedSettlementInvalidLegRefs`, which DART has no error for.
+            return Err(Error::InvalidProofType);
+        }
+        let settlement = &proof.settlement;
+        settlement.verify_with_context(
+            ctx,
+            &self.asset_tree.tree,
+            self.asset_tree.get_key_lookup(),
+            rng,
+        )?;
+        for (affirmations, leg) in proof.leg_affirmations.iter().zip(&settlement.legs) {
+            let leg_enc = leg.leg_enc();
+            for mediator in &affirmations.mediators {
+                mediator
+                    .verify_with_context(ctx, &leg_enc.mediator_encryption(mediator.key_index)?)?;
+            }
+            affirmations
+                .sender
+                .verify_with_context(ctx, leg_enc, &self.account_tree, rng)?;
+            affirmations
+                .receiver
+                .verify_with_context(ctx, leg_enc, &self.account_tree, rng)?;
+        }
+        Ok(())
+    }
 }
 
 /// An account registered for an asset: its keys, its asset state and its current account tree leaf.
@@ -355,6 +419,19 @@ pub(crate) fn settle(
     asset: &NativeAssetState,
     amount: u64,
 ) -> (LegRef, NativeLegEncrypted) {
+    let proof = settlement_proof(ledger, sender, receiver, asset, amount);
+    let leg_enc = proof.legs[0].leg_enc().clone();
+    (LegRef::new(proof.settlement_ref(), 0), leg_enc)
+}
+
+/// The settlement proof [`settle`] builds and checks.
+pub(crate) fn settlement_proof(
+    ledger: &TestLedger,
+    sender: &Holder,
+    receiver: &Holder,
+    asset: &NativeAssetState,
+    amount: u64,
+) -> NativeSettlementProof {
     let proof = SettlementBuilder::<()>::new(b"test")
         .leg(LegBuilder {
             sender: sender.keys.public_keys(),
@@ -369,8 +446,7 @@ pub(crate) fn settle(
     ledger
         .verify_settlement(&proof)
         .expect("settlement verifies");
-    let leg_enc = proof.legs[0].leg_enc().clone();
-    (LegRef::new(proof.settlement_ref(), 0), leg_enc)
+    proof
 }
 
 /// A ledger with one asset, audited by `fixed_keys("auditor")`, and two accounts registered for
@@ -385,6 +461,28 @@ pub(crate) fn setup(
     let sender = Holder::register(&mut ledger, sender, &asset);
     let receiver = Holder::register(&mut ledger, receiver, &asset);
     (ledger, asset, sender, receiver)
+}
+
+/// [`setup`], but the asset also has `fixed_keys(mediator)` as its mediator, whose keys are
+/// returned last.
+pub(crate) fn setup_with_mediator(
+    sender: &str,
+    receiver: &str,
+    mediator: &str,
+) -> (
+    TestLedger,
+    NativeAssetState,
+    Holder,
+    Holder,
+    NativeAccountKeys,
+) {
+    let mut ledger = TestLedger::new();
+    let auditor = fixed_keys("auditor").public_keys();
+    let mediator = fixed_keys(mediator);
+    let asset = ledger.create_asset(&[mediator.public_keys()], &[auditor.enc]);
+    let sender = Holder::register(&mut ledger, sender, &asset);
+    let receiver = Holder::register(&mut ledger, receiver, &asset);
+    (ledger, asset, sender, receiver, mediator)
 }
 
 /// A minting proof of `amount` for `holder` as `DID`, against the ledger's current root. It is

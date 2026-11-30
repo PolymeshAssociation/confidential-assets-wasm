@@ -1,4 +1,4 @@
-use crate::{WasmError, WasmResult};
+use crate::{proof_context, WasmError, WasmResult};
 use codec::Encode;
 use polymesh_dart::{
     AccountAssetRegistrationProof as NativeAccountAssetRegistrationProof,
@@ -22,17 +22,16 @@ use wasm_bindgen::prelude::*;
 
 use crate::convert::{
     balance_to_js, name_field, parse_balance, parse_did, parse_leg_check, parse_leg_ref,
-    parse_string, parse_u64, submitter_context,
+    parse_string, parse_submitter, parse_u64,
 };
 use crate::core::codec::hex_encode;
 use crate::core::state_format::{decode_state, encode_state};
 use crate::recovery::commitment_from_hex;
 use crate::{
-    AccountKeys, AccountLeafPathAndRoot, BalanceLike, BytesLike, DidLike,
-    InstantReceiverAffirmationProof, InstantSenderAffirmationProof, NativeAccountLeafPathAndRoot,
-    ReceiverAffirmationProof, ReceiverClaimProof, ReceiverRevertAffirmationProof,
-    SenderAffirmationProof, SenderCounterUpdateProof, SenderRevertAffirmationProof,
-    SettlementLegEncrypted,
+    AccountKeys, AccountLeafPathAndRoot, BalanceLike, DidLike, InstantReceiverAffirmationProof,
+    InstantSenderAffirmationProof, NativeAccountLeafPathAndRoot, ReceiverAffirmationProof,
+    ReceiverClaimProof, ReceiverRevertAffirmationProof, SenderAffirmationProof,
+    SenderCounterUpdateProof, SenderRevertAffirmationProof, SettlementLegEncrypted,
 };
 
 /// Manages the confidential account state for a specific asset.
@@ -272,6 +271,7 @@ impl AccountAssetState {
 
     /// Builds an instant sender affirmation proof, as JavaScript's `instantSenderAffirmationProof`
     /// does once its arguments are parsed. It checks the leg as [`Self::sender_affirmation`] does.
+    /// `ctx` is the proof context, from [`crate::settlement::proof_context`].
     pub(crate) fn instant_sender_affirmation(
         &mut self,
         keys: &NativeAccountKeys,
@@ -296,7 +296,8 @@ impl AccountAssetState {
 
     /// Builds an instant receiver affirmation proof, as JavaScript's
     /// `instantReceiverAffirmationProof` does once its arguments are parsed. It checks the leg as
-    /// [`Self::receiver_affirmation`] does.
+    /// [`Self::receiver_affirmation`] does. `ctx` is the proof context, from
+    /// [`crate::settlement::proof_context`].
     pub(crate) fn instant_receiver_affirmation(
         &mut self,
         keys: &NativeAccountKeys,
@@ -1350,10 +1351,9 @@ impl AccountAssetState {
     /// transaction:
     /// * Every other party of every leg of the settlement, mediators included, must have
     ///   affirmed already, with an ordinary affirmation. So only one party of a settlement can
-    ///   affirm instantly with this call. To settle a whole settlement in one transaction
-    ///   instead, build every party's affirmation with the submitting signer's account as
-    ///   `submitter`, bundle them with `InstantSettlementProofBuilder`, and submit the bundle
-    ///   with `executeInstantSettlement`.
+    ///   affirm instantly with this call. To create and settle a whole settlement in one
+    ///   transaction instead, build every party's proof with a `submitter` and bundle them with
+    ///   `InstantSettlementProofBuilder`.
     /// * The chain first checks that the settlement has exactly one pending affirmation left,
     ///   and otherwise refuses with `NotLastPendingAffirmation`. That is the usual refusal, also
     ///   for a settlement that is unknown, executed or rejected: the chain drops the count when
@@ -1382,8 +1382,8 @@ impl AccountAssetState {
     /// Submit the proof with `PolymeshSigner.instantSenderAffirmation()`, or as the
     /// `confidentialAssets.instantSenderAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
     ///
-    /// It takes the same arguments as `senderAffirmationProof()`, and checks them in the same
-    /// order, with the same errors.
+    /// It takes the arguments of `senderAffirmationProof()`, and checks them in the same order,
+    /// with the same errors, then the optional `submitter`.
     ///
     /// # Arguments
     /// * `keys` - The account keys proving ownership of this account.
@@ -1396,10 +1396,13 @@ impl AccountAssetState {
     /// * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
     ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
     ///   `null` or `undefined`), the leg's amount.
+    /// * `submitter` - The 32-byte account ID that signs the bundle's `executeInstantSettlement`
+    ///   (see `InstantSettlementProofBuilder`); leave it out for a proof submitted on its own.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
-    ///   is invalid. The arguments are checked before the leg is decrypted.
+    ///   is invalid, or if `submitter` isn't 32 bytes. The arguments are checked before the leg is
+    ///   decrypted.
     /// * Throws `DecryptFailed` if the keys can't decrypt the leg as its sender.
     /// * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
     /// * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
@@ -1450,11 +1453,13 @@ impl AccountAssetState {
         #[wasm_bindgen(js_name = legRef, unchecked_param_type = "LegRefLike")] leg_ref: JsValue,
         #[wasm_bindgen(js_name = legEnc)] leg_enc: &SettlementLegEncrypted,
         #[wasm_bindgen(unchecked_param_type = "LegCheck")] check: JsValue,
-        submitter: Option<BytesLike>,
+        #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] submitter: Option<
+            JsValue,
+        >,
     ) -> Result<InstantSenderAffirmationProof, JsValue> {
         let leg_ref = parse_leg_ref(&leg_ref)?;
         let check = parse_leg_check(&check)?;
-        let ctx = submitter_context(submitter.as_deref())?;
+        let ctx = proof_context(parse_submitter(submitter)?);
         let inner = self.instant_sender_affirmation(
             &keys.inner,
             &path.path,
@@ -1478,10 +1483,9 @@ impl AccountAssetState {
     /// transaction:
     /// * Every other party of every leg of the settlement, mediators included, must have
     ///   affirmed already, with an ordinary affirmation. So only one party of a settlement can
-    ///   affirm instantly with this call. To settle a whole settlement in one transaction
-    ///   instead, build every party's affirmation with the submitting signer's account as
-    ///   `submitter`, bundle them with `InstantSettlementProofBuilder`, and submit the bundle
-    ///   with `executeInstantSettlement`.
+    ///   affirm instantly with this call. To create and settle a whole settlement in one
+    ///   transaction instead, build every party's proof with a `submitter` and bundle them with
+    ///   `InstantSettlementProofBuilder`.
     /// * The chain first checks that the settlement has exactly one pending affirmation left,
     ///   and otherwise refuses with `NotLastPendingAffirmation`. That is the usual refusal, also
     ///   for a settlement that is unknown, executed or rejected: the chain drops the count when
@@ -1511,8 +1515,8 @@ impl AccountAssetState {
     /// `confidentialAssets.instantReceiverAffirmation` extrinsic with Polkadot.js
     /// (`proof.toHex()`).
     ///
-    /// It takes the same arguments as `receiverAffirmationProof()`, and checks them in the same
-    /// order, with the same errors.
+    /// It takes the arguments of `receiverAffirmationProof()`, and checks them in the same order,
+    /// with the same errors, then the optional `submitter`.
     ///
     /// # Arguments
     /// * `keys` - The account keys proving ownership of this account.
@@ -1525,10 +1529,13 @@ impl AccountAssetState {
     /// * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
     ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
     ///   `null` or `undefined`), the leg's amount.
+    /// * `submitter` - The 32-byte account ID that signs the bundle's `executeInstantSettlement`
+    ///   (see `InstantSettlementProofBuilder`); leave it out for a proof submitted on its own.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
-    ///   is invalid. The arguments are checked before the leg is decrypted.
+    ///   is invalid, or if `submitter` isn't 32 bytes. The arguments are checked before the leg is
+    ///   decrypted.
     /// * Throws `DecryptFailed` if the keys can't decrypt the leg as its receiver.
     /// * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
     /// * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
@@ -1578,11 +1585,13 @@ impl AccountAssetState {
         #[wasm_bindgen(js_name = legRef, unchecked_param_type = "LegRefLike")] leg_ref: JsValue,
         #[wasm_bindgen(js_name = legEnc)] leg_enc: &SettlementLegEncrypted,
         #[wasm_bindgen(unchecked_param_type = "LegCheck")] check: JsValue,
-        submitter: Option<BytesLike>,
+        #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] submitter: Option<
+            JsValue,
+        >,
     ) -> Result<InstantReceiverAffirmationProof, JsValue> {
         let leg_ref = parse_leg_ref(&leg_ref)?;
         let check = parse_leg_check(&check)?;
-        let ctx = submitter_context(submitter.as_deref())?;
+        let ctx = proof_context(parse_submitter(submitter)?);
         let inner = self.instant_receiver_affirmation(
             &keys.inner,
             &path.path,

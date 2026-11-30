@@ -1,4 +1,4 @@
-use crate::{WasmError, WasmResult};
+use crate::{proof_context, WasmError, WasmResult};
 use bip39::{Language, Mnemonic};
 use codec::{Decode, Encode};
 use polymesh_dart::{
@@ -21,14 +21,14 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::account::check_leg;
 use crate::convert::{
     optional, parse_account_public_key, parse_account_public_keys, parse_bool, parse_did,
-    parse_encryption_public_key, parse_leg_check, parse_leg_ref, parse_one_of, parse_u16,
-    parse_u32, parse_uint, submitter_context,
+    parse_encryption_public_key, parse_leg_check, parse_leg_ref, parse_one_of, parse_submitter,
+    parse_u16, parse_u32, parse_uint,
 };
 use crate::core::codec::{decode_exact, decode_exact_with, hex_decode_with};
 use crate::core::parse::{uint_error, ACCOUNT_RANGE, MNEMONIC_WORDS};
 use crate::{
-    AccountAssetRegistration, AccountAssetState, BytesLike, DidLike, LegCheck,
-    MediatorAffirmationProof, SettlementLegEncrypted,
+    AccountAssetRegistration, AccountAssetState, DidLike, LegCheck, MediatorAffirmationProof,
+    SettlementLegEncrypted,
 };
 
 /// The DART account key derivation path. `{account}` stands for the account index.
@@ -463,7 +463,7 @@ impl AccountKeys {
     ///
     /// The mediator's role is only known once the leg is decrypted, so it decrypts with its own
     /// key search instead of a fixed role, then checks the leg as the account proofs do
-    /// ([`check_leg`]).
+    /// ([`check_leg`]). `ctx` is the proof context, from [`crate::settlement::proof_context`].
     pub(crate) fn mediator_affirmation(
         &self,
         leg_ref: &LegRef,
@@ -718,16 +718,17 @@ impl AccountKeys {
     /// * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
     ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
     ///   `null` or `undefined`), the leg's amount.
-    /// * `submitter` - Optional account ID of the signer that submits the proof inside an
-    ///   `InstantSettlementProof`, as 32 bytes (hex string or `Uint8Array`, e.g.
-    ///   `PolymeshSigner.accountIdBytes()`). Omit it for a standalone transaction.
+    /// * `submitter` - The 32-byte account ID that signs the bundle's `executeInstantSettlement`
+    ///   (see `InstantSettlementProofBuilder`); leave it out for an affirmation submitted on its
+    ///   own.
     ///
-    /// Submit the proof with `PolymeshSigner.mediatorAffirmation()`.
+    /// Submit the proof with `PolymeshSigner.mediatorAffirmation()`, or add an accepting one to an
+    /// `InstantSettlementProofBuilder`.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, if one of their fields
-    ///   is invalid, or if `accept` is not a boolean. The arguments are checked in order, before
-    ///   the leg is decrypted.
+    ///   is invalid, if `accept` is not a boolean, or if `submitter` isn't 32 bytes. The arguments
+    ///   are checked in order, before the leg is decrypted.
     /// * Throws `DecryptFailed` if decryption fails.
     /// * Throws `AssetMismatch` or `AmountMismatch` if the asset ID or amount does not match.
     /// * Throws `NotMediator` if the account is not a mediator for the leg.
@@ -750,12 +751,14 @@ impl AccountKeys {
         #[wasm_bindgen(js_name = legEnc)] leg_enc: &SettlementLegEncrypted,
         #[wasm_bindgen(unchecked_param_type = "boolean")] accept: JsValue,
         #[wasm_bindgen(unchecked_param_type = "LegCheck")] check: JsValue,
-        submitter: Option<BytesLike>,
+        #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] submitter: Option<
+            JsValue,
+        >,
     ) -> Result<MediatorAffirmationProof, JsValue> {
         let leg_ref = parse_leg_ref(&leg_ref)?;
         let accept = parse_bool(&accept, "accept")?;
         let check = parse_leg_check(&check)?;
-        let ctx = submitter_context(submitter.as_deref())?;
+        let ctx = proof_context(parse_submitter(submitter)?);
         let inner = self.mediator_affirmation(&leg_ref, &leg_enc.inner, accept, check, &ctx)?;
         Ok(MediatorAffirmationProof { inner })
     }
