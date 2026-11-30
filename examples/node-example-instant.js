@@ -9,6 +9,10 @@ const expectThrow = (f, re, m) => {
     try { f(); } catch (e) { assert(re.test(String(e)), `${m} (${e})`); return; }
     throw new Error('ASSERT: expected throw: ' + m);
 };
+const expectReject = async (f, re, m) => {
+    try { await f(); } catch (e) { assert(re.test(String(e)), `${m} (${e})`); return; }
+    throw new Error('ASSERT: expected throw: ' + m);
+};
 
 async function signerWithDid(client, uri, roles) {
     const s = client.newSigner(uri);
@@ -64,6 +68,10 @@ async function instantSettle(client, ctx, from, to, amount) {
     expectThrow(() => builder.addMediatorAffirmation(0, mediator), /already has an affirmation/, 'duplicate mediator refused');
     const proof = w.InstantSettlementProof.fromHex(builder.build().toHex());
     assert(proof.settlementRef() === sref && proof.legCount() === 1, 'proof hex round trip');
+    await client.verifyInstantSettlement(proof, submitter);
+    assert(true, 'proof verifies for submitter');
+    await expectReject(() => client.verifyInstantSettlement(proof, to.signer.accountIdBytes()),
+        /Invalid instant settlement proof/, 'proof rejected for another submitter');
 
     const t = Date.now();
     const res = await from.signer.executeInstantSettlement(proof);

@@ -370,6 +370,9 @@ impl SettlementLegsEncrypted {
     /// # Returns
     /// A `SettlementLegs` object where each leg is either decrypted (`Some`) or not (`None`).
     ///
+    /// # Errors
+    /// * Throws an error naming the first leg that is malformed or fails to decrypt for your role.
+    ///
     /// # Example
     /// ```javascript
     /// const decryptedLegs = encryptedLegs.tryDecrypt(accountKeys);
@@ -381,15 +384,18 @@ impl SettlementLegsEncrypted {
     /// }
     /// ```
     #[wasm_bindgen(js_name = tryDecrypt)]
-    pub fn try_decrypt(&self, account_keys: &AccountKeys) -> SettlementLegs {
+    pub fn try_decrypt(&self, account_keys: &AccountKeys) -> Result<SettlementLegs, JsValue> {
         let mut legs = Vec::with_capacity(self.inner.len());
-        for leg_enc in &self.inner {
+        for (leg_index, leg_enc) in self.inner.iter().enumerate() {
             let leg = leg_enc
                 .try_decrypt(&account_keys.inner)
+                .map_err(|e| {
+                    JsValue::from_str(&format!("Failed to decrypt leg {}: {}", leg_index, e))
+                })?
                 .map(|(leg, role)| SettlementLeg::from_native(leg, role));
             legs.push(leg);
         }
-        SettlementLegs { legs }
+        Ok(SettlementLegs { legs })
     }
 
     /// Attempts to decrypt all legs as a mediator or auditor.
@@ -675,7 +681,10 @@ impl SettlementLegEncrypted {
     ///
     /// # Returns
     /// * `Some(SettlementLeg)` if decryption succeeded (you are the sender or receiver).
-    /// * `None` if decryption failed (you are not involved in this leg).
+    /// * `None` if you are not the sender or receiver of this leg.
+    ///
+    /// # Errors
+    /// * Throws an error if the leg is malformed or fails to decrypt for your role.
     ///
     /// # Example
     /// ```javascript
@@ -693,11 +702,11 @@ impl SettlementLegEncrypted {
         &self,
         account_keys: &AccountKeys,
     ) -> Result<Option<SettlementLeg>, JsValue> {
-        if let Some((leg, role)) = self.inner.try_decrypt(&account_keys.inner) {
-            Ok(Some(SettlementLeg::from_native(leg, role)))
-        } else {
-            Ok(None)
-        }
+        let decrypted = self
+            .inner
+            .try_decrypt(&account_keys.inner)
+            .map_err(|e| JsValue::from_str(&format!("Failed to decrypt leg: {}", e)))?;
+        Ok(decrypted.map(|(leg, role)| SettlementLeg::from_native(leg, role)))
     }
 
     /// Attempts to decrypt the leg as a mediator or auditor.
