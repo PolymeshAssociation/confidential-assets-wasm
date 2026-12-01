@@ -38,8 +38,7 @@ const _: &[u8] = include_bytes!("../metadata/polymesh-v8.2.1.scale");
 #[cfg(all(test, not(feature = "download_metadata"), not(target_arch = "wasm32")))]
 mod tests {
     use codec::Decode;
-    use frame_metadata::{v14::StorageEntryType, RuntimeMetadata, RuntimeMetadataPrefixed};
-    use scale_info::{form::PortableForm, PortableRegistry, TypeDef};
+    use frame_metadata::{RuntimeMetadata, RuntimeMetadataPrefixed};
 
     fn metadata() -> frame_metadata::v14::RuntimeMetadataV14 {
         let bytes = include_bytes!("../metadata/polymesh-v8.2.1.scale");
@@ -73,35 +72,5 @@ mod tests {
             (spec_name.as_str(), spec_version),
             ("polymesh_dev", 8_002_010)
         );
-    }
-
-    /// No storage entry has a `Compact` key, or a tuple key with a `Compact` part.
-    /// polymesh-api-codegen 3.9.1 drops the wrapper from storage key types, so its query for such
-    /// an entry would build the wrong key (polymesh-api#9).
-    #[test]
-    fn no_storage_entry_has_a_compact_key() {
-        let metadata = metadata();
-        let compact = |types: &PortableRegistry, id: u32| {
-            matches!(
-                types.resolve(id).map(|t| &t.type_def),
-                Some(TypeDef::<PortableForm>::Compact(_))
-            )
-        };
-        let mut found = Vec::new();
-        for pallet in &metadata.pallets {
-            for entry in pallet.storage.iter().flat_map(|s| &s.entries) {
-                let StorageEntryType::Map { key, .. } = &entry.ty else {
-                    continue;
-                };
-                let parts = match metadata.types.resolve(key.id).map(|t| &t.type_def) {
-                    Some(TypeDef::Tuple(tuple)) => tuple.fields.iter().map(|f| f.id).collect(),
-                    _ => vec![key.id],
-                };
-                if parts.into_iter().any(|id| compact(&metadata.types, id)) {
-                    found.push(format!("{}.{}", pallet.name, entry.name));
-                }
-            }
-        }
-        assert_eq!(found, Vec::<String>::new());
     }
 }

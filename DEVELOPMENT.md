@@ -238,7 +238,7 @@ without it, so build first as the last column says.
 | `npm run test:wasm:client` | The in-crate wasm tests and the client's (`tests/wasm_client.rs`), with the client built in | |
 | `npm run test:browser` | The wasm tests in headless Firefox (see [Browser tests](#browser-tests)) | |
 | `npm run lint` | rustfmt, and clippy with `-D warnings`, with and without `polymesh-client` | |
-| `npm run coverage` | Native test coverage (`cargo llvm-cov`), then `coverage:core` | No build: install `cargo-llvm-cov` and the `llvm-tools-preview` component |
+| `npm run coverage` | Native test coverage (`cargo llvm-cov`, from a clean coverage state), then `coverage:core` | No build: install `cargo-llvm-cov` and the `llvm-tools-preview` component |
 | `npm run coverage:core` | Fails below 90% line coverage of `src/core/` and `src/recovery/` (without `recovery/bindings.rs`), and of any new directory under `src/` | `npm run coverage`, which runs it |
 | `npm run check:bindings` | Every exported JS binding has a wasm test, or an entry in `scripts/binding-coverage-allow.json` (its header comment gives the matching rules) | `./build.sh` |
 | `npm run check:bindings:client` | The same over the client's bindings, with `scripts/binding-coverage-allow-client.json`, which gives the reason each untested client binding is exempt (most need a live node) | `npm run build:node:client` |

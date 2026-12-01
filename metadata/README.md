@@ -8,9 +8,7 @@ the file below, so building the client needs no node.
 | `polymesh-v8.2.1.scale` | Polymesh v8.2.1 runtime metadata, V14: the hex-decoded `result` of `state_getMetadata` from a node of the `polymeshassociation/polymesh:8.2.1-mainnet-debian` image run with `--dev`. `System.Version`: `spec_name` `polymesh_dev`, `spec_version` `8002010`, `impl_version` `0`, `transaction_version` `8`, as in the `v8.2.1` tag of the Polymesh repository. polymesh-api's codegen reads only V14, which is what `state_getMetadata` returns. |
 
 A test (`src/polymesh_api.rs`, run by `npm run test:native:client`) checks that the file is that
-runtime, and that no storage entry has a `Compact` key: polymesh-api-codegen 3.9.1 drops the
-`Compact` wrapper from storage key types, so its query for such an entry would build the wrong key
-([polymesh-api#9](https://github.com/PolymeshAssociation/polymesh-api/issues/9)).
+runtime.
 
 ## Updating for a new runtime
 

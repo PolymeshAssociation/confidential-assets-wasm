@@ -43,6 +43,8 @@ filter_commits = true              # drop anything no parser below matches
 protect_breaking_commits = true
 tag_pattern = "^v[0-9]"            # the remote also has dart-v* branches
 commit_parsers = [
+  # Merges are left out, as the changelog check leaves them out: a merge adds no change of its own.
+  { field = "merge_commit", pattern = "true", skip = true },
   { message = "^chore\\(release\\)", skip = true },
   { field = "breaking", pattern = "true", group = "<!-- 0 -->Breaking changes" },
   { message = "^feat[(!:]", group = "<!-- 1 -->Features" },

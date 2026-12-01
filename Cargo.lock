@@ -3152,9 +3152,9 @@ dependencies = [
 
 [[package]]
 name = "polymesh-api-codegen"
-version = "3.9.1"
+version = "3.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77cbbad834fd0c51d3c8400162b7c3b69ea641dbb84d403f8f1b45ac5068b1a5"
+checksum = "cb0f86d54228bff969bb622b528cb83d2ea4844ccba270c74eb29603a62af0e6"
 dependencies = [
  "frame-metadata",
  "heck 0.4.1",
