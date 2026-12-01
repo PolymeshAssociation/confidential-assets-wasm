@@ -22,7 +22,6 @@ required-features = ["polymesh-client"]
 #curve_tree_relations = { package = "relations", path = "../curve-trees/relations" }
 #ark-ec-divisors = { package = "ark-ec-divisors", path = "../curve-trees/ark-ec-divisors"}
 #ark-dlog-gadget = { package = "ark-dlog-gadget", path = "../curve-trees/ark-dlog-gadget"}
-# If want to pull code for curve-trees from git, comment above 2 relations and uncomment below 2
 curve_tree_bulletproofs = { package = "bulletproofs", git = "https://github.com/PolymeshAssociation/curve-trees", tag = "dart-v1.0.1" }
 curve_tree_relations = { package = "relations", git = "https://github.com/PolymeshAssociation/curve-trees", tag = "dart-v1.0.1" }
 ark-ec-divisors = { package = "ark-ec-divisors", git = "https://github.com/PolymeshAssociation/curve-trees", tag = "dart-v1.0.1" }
@@ -63,7 +62,6 @@ polymesh-dart-common = { git = "https://github.com/PolymeshAssociation/polymesh-
 ark-serialize = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 ark-ec = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 ark-host-msm = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
-#ark-host-msm-impl = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 ark-host-hash-to-curve = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 ark-host-hash-to-curve-impl = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 ark-ff = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
@@ -76,7 +74,6 @@ ark-curve25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebr
 ark-ed25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 ark-secp256k1 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 ark-secq256k1 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
-#ark-bn254 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 ark-bls12-381 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 
 [dependencies]
@@ -92,7 +89,6 @@ polymesh-dart = { version = "1.1.0", default-features = false, features = [
 
 async-trait = { version = "0.1", optional = true }
 futures-util = { version = "0.3.31", optional = true }
-tokio = { version = "1", default-features = false, optional = true }
 # Generates the Polymesh chain API (src/polymesh_api.rs) from metadata/polymesh-v8.2.1.scale.
 polymesh-api-codegen-macro = { version = "3.8.0", optional = true }
 serde-big-array = { version = "0.4.1", optional = true }
@@ -118,7 +114,8 @@ thiserror = "1.0"
 
 # Other dependencies
 codec = { package = "parity-scale-codec", version = "3.2.2", default-features = false }
-bounded-collections = { version = "0.3.2", default-features = false }
+# The signer's bounded asset keys (src/client/signer.rs).
+bounded-collections = { version = "0.3.2", default-features = false, optional = true }
 
 hex = { version = "0.4.3", default-features = false, features = ["alloc"] }
 # SS58 addresses: base58, and the Blake2b-512 checksum.
@@ -168,7 +165,6 @@ polymesh-api-client = { version = "3.15.1", default-features = false, features =
 
 [features]
 default = ["console_error_panic_hook"]
-#default = ["polymesh-client"]
 
 # Generate the client's chain API from a running node's metadata (`POLYMESH_NODE_URL`, default
 # `ws://localhost:9944`) instead of the checked-in `metadata/polymesh-v8.2.1.scale`.
@@ -185,8 +181,8 @@ polymesh-client = [
   "polymesh-api-codegen-macro",
   "polymesh-dart/async_tree",
   "async-trait",
+  "bounded-collections",
   "futures-util",
-  "tokio",
 ]
 
 # Development-chain helpers on `PolymeshClient`: `onboardSigner` and `onboardConfidentialRoles`,

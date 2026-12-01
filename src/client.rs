@@ -2,7 +2,7 @@ use crate::WasmError;
 use futures_util::StreamExt;
 use js_sys::Uint8Array;
 
-use crate::polymesh_api::{Api, ChainApi};
+use crate::polymesh_api::{Api, ChainApi, QueryApi};
 use codec::Encode;
 use polymesh_api_client::DefaultSigner;
 use polymesh_dart::curve_tree::ValidateCurveTreeRoot as _;
@@ -514,7 +514,7 @@ impl PolymeshClient {
             .confidential_assets()
             .settlement_legs(to_chain(&settlement_ref)?)
             .entries();
-        tokio::pin!(entries);
+        let mut entries = std::pin::pin!(entries);
 
         let mut legs = Vec::new();
         while let Some(entry) = entries.next().await {
@@ -573,23 +573,7 @@ impl PolymeshClient {
     ) -> Result<Option<Uint8Array>, JsValue> {
         let leaf_index: LeafIndex = parse_u64(&leaf_index, "leafIndex")?;
         let block_number = parse_u32(&block_number, "blockNumber")?;
-        let block_hash = self
-            .api
-            .client()
-            .get_block_hash(block_number)
-            .await
-            .map_err(|e| {
-                WasmError::chain(format!(
-                    "Failed to get block hash for block number {}: {}",
-                    block_number, e
-                ))
-            })?
-            .ok_or_else(|| {
-                WasmError::chain(format!(
-                    "No block hash found for block number {}",
-                    block_number
-                ))
-            })?;
+        let block_hash = block_hash_at(&self.api, block_number).await?;
         let leaf = self
             .api
             .query_at(block_hash)
@@ -640,23 +624,7 @@ impl PolymeshClient {
             location,
             block_number
         );
-        let block_hash = self
-            .api
-            .client()
-            .get_block_hash(block_number)
-            .await
-            .map_err(|e| {
-                WasmError::chain(format!(
-                    "Failed to get block hash for block number {}: {}",
-                    block_number, e
-                ))
-            })?
-            .ok_or_else(|| {
-                WasmError::chain(format!(
-                    "No block hash found for block number {}",
-                    block_number
-                ))
-            })?;
+        let block_hash = block_hash_at(&self.api, block_number).await?;
         let node = self
             .api
             .query_at(block_hash)
@@ -741,12 +709,8 @@ impl PolymeshClient {
         block_number: Option<JsValue>,
     ) -> Result<u8, JsValue> {
         let block_number = parse_optional_u32(block_number, "blockNumber")?;
-        let block_hash = self.block_hash_or_latest(block_number).await?;
-        let query = match block_hash {
-            Some(hash) => self.api.query_at(hash),
-            None => self.api.query(),
-        };
-        Ok(query
+        Ok(query_at_block(&self.api, block_number)
+            .await?
             .confidential_assets()
             .account_curve_tree_height()
             .await
@@ -778,12 +742,8 @@ impl PolymeshClient {
         block_number: Option<JsValue>,
     ) -> Result<u8, JsValue> {
         let block_number = parse_optional_u32(block_number, "blockNumber")?;
-        let block_hash = self.block_hash_or_latest(block_number).await?;
-        let query = match block_hash {
-            Some(hash) => self.api.query_at(hash),
-            None => self.api.query(),
-        };
-        Ok(query
+        Ok(query_at_block(&self.api, block_number)
+            .await?
             .confidential_assets()
             .asset_curve_tree_height()
             .await
@@ -827,23 +787,7 @@ impl PolymeshClient {
     ) -> Result<Option<Uint8Array>, JsValue> {
         let leaf_index: LeafIndex = parse_u64(&leaf_index, "leafIndex")?;
         let block_number = parse_u32(&block_number, "blockNumber")?;
-        let block_hash = self
-            .api
-            .client()
-            .get_block_hash(block_number)
-            .await
-            .map_err(|e| {
-                WasmError::chain(format!(
-                    "Failed to get block hash for block number {}: {}",
-                    block_number, e
-                ))
-            })?
-            .ok_or_else(|| {
-                WasmError::chain(format!(
-                    "No block hash found for block number {}",
-                    block_number
-                ))
-            })?;
+        let block_hash = block_hash_at(&self.api, block_number).await?;
         let leaf = self
             .api
             .query_at(block_hash)
@@ -893,23 +837,7 @@ impl PolymeshClient {
             location,
             block_number
         );
-        let block_hash = self
-            .api
-            .client()
-            .get_block_hash(block_number)
-            .await
-            .map_err(|e| {
-                WasmError::chain(format!(
-                    "Failed to get block hash for block number {}: {}",
-                    block_number, e
-                ))
-            })?
-            .ok_or_else(|| {
-                WasmError::chain(format!(
-                    "No block hash found for block number {}",
-                    block_number
-                ))
-            })?;
+        let block_hash = block_hash_at(&self.api, block_number).await?;
         let node = self
             .api
             .query_at(block_hash)
@@ -969,34 +897,6 @@ impl PolymeshClient {
 }
 
 impl PolymeshClient {
-    /// The hash of block `block_number`, or `None` (the latest block) without one. A block the
-    /// node doesn't have is `Chain` `No block hash found for block number {n}`.
-    async fn block_hash_or_latest(
-        &self,
-        block_number: Option<u32>,
-    ) -> WasmResult<Option<polymesh_api_client::BlockHash>> {
-        let Some(block_number) = block_number else {
-            return Ok(None);
-        };
-        self.api
-            .client()
-            .get_block_hash(block_number)
-            .await
-            .map_err(|e| {
-                WasmError::chain(format!(
-                    "Failed to get block hash for block number {}: {}",
-                    block_number, e
-                ))
-            })?
-            .ok_or_else(|| {
-                WasmError::chain(format!(
-                    "No block hash found for block number {}",
-                    block_number
-                ))
-            })
-            .map(Some)
-    }
-
     /// The hash of the best block, to read several storage values at one block, as
     /// [`best_block_hash`] gives it.
     async fn best_block_hash(&self, what: &str) -> WasmResult<polymesh_api_client::BlockHash> {
@@ -1057,6 +957,49 @@ async fn best_block_hash(api: &Api, what: &str) -> WasmResult<polymesh_api_clien
         .map_err(|e| WasmError::chain(format!("Failed to get the best block for {}: {}", what, e)))?
         .ok_or_else(|| WasmError::chain(format!("No best block found for {}", what)))?
         .hash())
+}
+
+/// The hash of block `block_number`: `Chain` `Failed to get block hash for block number {n}: ...`
+/// if the request fails, or `No block hash found for block number {n}` if the node has no such
+/// block. A read at a block number always reads that block, never the best block.
+pub(crate) async fn block_hash_at(
+    api: &Api,
+    block_number: BlockNumber,
+) -> WasmResult<polymesh_api_client::BlockHash> {
+    let hash = api
+        .client()
+        .get_block_hash(block_number)
+        .await
+        .map_err(|e| {
+            WasmError::chain(format!(
+                "Failed to get block hash for block number {}: {}",
+                block_number, e
+            ))
+        })?;
+    require_block_hash(block_number, hash)
+}
+
+/// The storage queries at block `block_number` (its hash from [`block_hash_at`]), or at the best
+/// block without one.
+async fn query_at_block(api: &Api, block_number: Option<BlockNumber>) -> WasmResult<QueryApi<'_>> {
+    Ok(match block_number {
+        Some(block_number) => api.query_at(block_hash_at(api, block_number).await?),
+        None => api.query(),
+    })
+}
+
+/// The hash the node gave for block `block_number`, or `Chain`
+/// `No block hash found for block number {n}` if it gave none (a block it doesn't have yet).
+fn require_block_hash(
+    block_number: BlockNumber,
+    hash: Option<polymesh_api_client::BlockHash>,
+) -> WasmResult<polymesh_api_client::BlockHash> {
+    hash.ok_or_else(|| {
+        WasmError::chain(format!(
+            "No block hash found for block number {}",
+            block_number
+        ))
+    })
 }
 
 /// The account tree root the chain stored at `block`, if any: `confidentialAssets
@@ -1554,6 +1497,17 @@ impl AssetCurveTree {
 mod tests {
     use super::*;
     use crate::ErrorCode;
+
+    /// A block number the node has no block for is an error, never the best block: the tree
+    /// reads at a block number (every read `getLeafPathAndRoot` makes) all read that block.
+    #[test]
+    fn a_missing_block_hash_is_chain_not_the_best_block() {
+        let e = require_block_hash(99, None).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Chain);
+        assert_eq!(e.message, "No block hash found for block number 99");
+        let hash = polymesh_api_client::BlockHash::default();
+        assert_eq!(require_block_hash(99, Some(hash)), Ok(hash));
+    }
 
     /// A seed that doesn't parse is `InvalidInput` (the caller's input), and the message doesn't
     /// quote it, though the parser's error does. A development account path and a mnemonic

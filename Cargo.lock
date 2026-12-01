@@ -3298,7 +3298,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 1.0.69",
- "tokio",
  "unicode-normalization",
  "wasm-bindgen",
  "wasm-bindgen-futures",

@@ -12,7 +12,7 @@ use polymesh_dart::{
     MasterSeed as NativeMasterSeed, MediatorAffirmationProof as NativeMediatorAffirmationProof,
 };
 use rand::RngCore as _;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::borrow::Cow;
 use wasm_bindgen::prelude::*;
 
@@ -794,7 +794,7 @@ wasm_codec!(AccountRegistrationProof, inner: NativeAccountRegistrationProof<()>,
 /// const leg = new LegBuilder(senderKeys, publicKeys, assetState, amount);
 /// ```
 #[wasm_bindgen]
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize)]
 pub struct AccountPublicKeys {
     #[serde(rename = "encryptionPublicKey")]
     pub(crate) encryption: EncryptionPublicKey,
@@ -939,7 +939,7 @@ impl AccountPublicKeys {
 /// const accountKey = new AccountPublicKey(uint8Array);
 /// ```
 #[wasm_bindgen]
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 #[serde(transparent)]
 pub struct AccountPublicKey {
     pub(crate) inner: NativeAccountPublicKey,
@@ -1017,7 +1017,7 @@ impl AccountPublicKey {
 /// });
 /// ```
 #[wasm_bindgen]
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 #[serde(transparent)]
 pub struct EncryptionPublicKey {
     pub(crate) inner: NativeEncryptionPublicKey,
@@ -1151,6 +1151,7 @@ mod vectors {
     use crate::test_support::TestLedger;
     use crate::IdentityId;
     use polymesh_dart::{AccountAssetState as NativeAccountAssetState, AssetId};
+    use serde::Deserialize;
     use sha2::{Digest, Sha256};
 
     const VECTORS: &str = include_str!("../tests/vectors/derivation-v1.json");

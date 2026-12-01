@@ -1,7 +1,9 @@
 use core::ops::{Deref, DerefMut};
 
-use std::{collections::BTreeMap, sync::Arc};
-use tokio::sync::RwLock;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, RwLock},
+};
 
 use polymesh_dart::{
     curve_tree::{
@@ -19,10 +21,10 @@ use crate::polymesh_api::{
     types::polymesh_dart::curve_tree::common::{
         NodeLocation as ChainNodeLocation, NodePosition as ChainNodePosition,
     },
-    Api, ChainApi as _,
+    Api, QueryApi,
 };
 
-use super::from_chain;
+use super::{block_hash_at, from_chain};
 use crate::{WasmError, WasmResult};
 
 pub type AssetLeaf = CompressedLeafValue<AssetTreeConfig>;
@@ -65,14 +67,14 @@ impl BlockHashCache {
     }
 
     /// Get block hash from cache.
-    pub async fn get(&self, block_number: &BlockNumber) -> Option<BlockHash> {
-        let cache = self.cache.read().await;
+    pub fn get(&self, block_number: &BlockNumber) -> Option<BlockHash> {
+        let cache = self.cache.read().unwrap_or_else(|e| e.into_inner());
         cache.get(block_number).cloned()
     }
 
     /// Insert block hash into cache.
-    pub async fn insert(&self, block_number: BlockNumber, block_hash: BlockHash) {
-        let mut cache = self.cache.write().await;
+    pub fn insert(&self, block_number: BlockNumber, block_hash: BlockHash) {
+        let mut cache = self.cache.write().unwrap_or_else(|e| e.into_inner());
         cache.insert(block_number, block_hash);
     }
 }
@@ -100,31 +102,27 @@ impl CachedApi {
         }
     }
 
-    /// The hash of block `block_number`, cached. A block the node has no hash for is `Chain`
-    /// `No block hash found for block number {n}`: a read at a block number is always at that
-    /// block, and never falls back to the best block.
-    pub async fn get_block_hash(&self, block_number: BlockNumber) -> WasmResult<BlockHash> {
-        if let Some(cached_hash) = self.block_hash_cache.get(&block_number).await {
+    /// The hash of block `block_number`, as [`block_hash_at`] gives it, cached.
+    async fn get_block_hash(&self, block_number: BlockNumber) -> WasmResult<BlockHash> {
+        if let Some(cached_hash) = self.block_hash_cache.get(&block_number) {
             return Ok(cached_hash);
         }
-        let block_hash = require_block_hash(
-            block_number,
-            self.api.client().get_block_hash(block_number).await?,
-        )?;
-        self.block_hash_cache.insert(block_number, block_hash).await;
+        let block_hash = block_hash_at(&self.api, block_number).await?;
+        self.block_hash_cache.insert(block_number, block_hash);
         Ok(block_hash)
     }
-}
 
-/// The hash the node gave for block `block_number`, or `Chain`
-/// `No block hash found for block number {n}` if it gave none (a block it doesn't have yet).
-fn require_block_hash(block_number: BlockNumber, hash: Option<BlockHash>) -> WasmResult<BlockHash> {
-    hash.ok_or_else(|| {
-        WasmError::chain(format!(
-            "No block hash found for block number {}",
-            block_number
-        ))
-    })
+    /// The storage queries at block `block_number`, or at the best block without one, as the
+    /// client's `query_at_block` picks them, with the block hash cached.
+    pub async fn query_at_block(
+        &self,
+        block_number: Option<BlockNumber>,
+    ) -> WasmResult<QueryApi<'_>> {
+        Ok(match block_number {
+            Some(block_number) => self.api.query_at(self.get_block_hash(block_number).await?),
+            None => self.api.query(),
+        })
+    }
 }
 
 /// The error of a curve-tree read from the chain, the error type of the three backends.
@@ -248,28 +246,13 @@ impl AsyncCurveTreeBackend<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>
     }
 
     async fn height(&self, block_number: Option<BlockNumber>) -> ReadResult<NodeLevel> {
-        let block_hash = match block_number {
-            Some(num) => Some(self.api.get_block_hash(num).await?),
-            None => None,
-        };
-
-        if let Some(block_hash) = block_hash {
-            let height = self
-                .api
-                .query_at(block_hash)
-                .confidential_assets()
-                .asset_curve_tree_height()
-                .await?;
-            Ok(height)
-        } else {
-            let height = self
-                .api
-                .query()
-                .confidential_assets()
-                .asset_curve_tree_height()
-                .await?;
-            Ok(height)
-        }
+        Ok(self
+            .api
+            .query_at_block(block_number)
+            .await?
+            .confidential_assets()
+            .asset_curve_tree_height()
+            .await?)
     }
 
     async fn allocate_leaf_index(&mut self) -> LeafIndex {
@@ -281,32 +264,14 @@ impl AsyncCurveTreeBackend<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>
         leaf_index: LeafIndex,
         block_number: Option<BlockNumber>,
     ) -> ReadResult<Option<AssetLeaf>> {
-        let block_hash = match block_number {
-            Some(num) => Some(self.api.get_block_hash(num).await?),
-            None => None,
-        };
-        if let Some(block_hash) = block_hash {
-            if let Some(leaf) = self
-                .api
-                .query_at(block_hash)
-                .confidential_assets()
-                .asset_leaves(leaf_index)
-                .await?
-            {
-                return Ok(Some(from_chain(&leaf)?));
-            }
-        } else {
-            if let Some(leaf) = self
-                .api
-                .query()
-                .confidential_assets()
-                .asset_leaves(leaf_index)
-                .await?
-            {
-                return Ok(Some(from_chain(&leaf)?));
-            }
-        }
-        Ok(None)
+        let query = self.api.query_at_block(block_number).await?;
+        Ok(query
+            .confidential_assets()
+            .asset_leaves(leaf_index)
+            .await?
+            .as_ref()
+            .map(from_chain)
+            .transpose()?)
     }
 
     async fn leaf_count(&self) -> LeafIndex {
@@ -318,33 +283,15 @@ impl AsyncCurveTreeBackend<ASSET_TREE_L, ASSET_TREE_M, AssetTreeConfig>
         location: NodeLocation<ASSET_TREE_L>,
         block_number: Option<BlockNumber>,
     ) -> ReadResult<Option<AssetInnerNode>> {
-        let block_hash = match block_number {
-            Some(num) => Some(self.api.get_block_hash(num).await?),
-            None => None,
-        };
         let location = node_location_to_chain(location);
-        if let Some(block_hash) = block_hash {
-            if let Some(node) = self
-                .api
-                .query_at(block_hash)
-                .confidential_assets()
-                .asset_inner_nodes(location)
-                .await?
-            {
-                return Ok(Some(from_chain(&node)?));
-            }
-        } else {
-            if let Some(node) = self
-                .api
-                .query()
-                .confidential_assets()
-                .asset_inner_nodes(location)
-                .await?
-            {
-                return Ok(Some(from_chain(&node)?));
-            }
-        }
-        Ok(None)
+        let query = self.api.query_at_block(block_number).await?;
+        Ok(query
+            .confidential_assets()
+            .asset_inner_nodes(location)
+            .await?
+            .as_ref()
+            .map(from_chain)
+            .transpose()?)
     }
 }
 
@@ -455,28 +402,13 @@ impl AsyncCurveTreeBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>
     }
 
     async fn height(&self, block_number: Option<BlockNumber>) -> ReadResult<NodeLevel> {
-        let block_hash = match block_number {
-            Some(num) => Some(self.api.get_block_hash(num).await?),
-            None => None,
-        };
-
-        if let Some(block_hash) = block_hash {
-            let height = self
-                .api
-                .query_at(block_hash)
-                .confidential_assets()
-                .account_curve_tree_height()
-                .await?;
-            Ok(height)
-        } else {
-            let height = self
-                .api
-                .query()
-                .confidential_assets()
-                .account_curve_tree_height()
-                .await?;
-            Ok(height)
-        }
+        Ok(self
+            .api
+            .query_at_block(block_number)
+            .await?
+            .confidential_assets()
+            .account_curve_tree_height()
+            .await?)
     }
 
     async fn allocate_leaf_index(&mut self) -> LeafIndex {
@@ -488,32 +420,14 @@ impl AsyncCurveTreeBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>
         leaf_index: LeafIndex,
         block_number: Option<BlockNumber>,
     ) -> ReadResult<Option<AccountLeaf>> {
-        let block_hash = match block_number {
-            Some(num) => Some(self.api.get_block_hash(num).await?),
-            None => None,
-        };
-        if let Some(block_hash) = block_hash {
-            if let Some(leaf) = self
-                .api
-                .query_at(block_hash)
-                .confidential_assets()
-                .account_leaves(leaf_index)
-                .await?
-            {
-                return Ok(Some(from_chain(&leaf)?));
-            }
-        } else {
-            if let Some(leaf) = self
-                .api
-                .query()
-                .confidential_assets()
-                .account_leaves(leaf_index)
-                .await?
-            {
-                return Ok(Some(from_chain(&leaf)?));
-            }
-        }
-        Ok(None)
+        let query = self.api.query_at_block(block_number).await?;
+        Ok(query
+            .confidential_assets()
+            .account_leaves(leaf_index)
+            .await?
+            .as_ref()
+            .map(from_chain)
+            .transpose()?)
     }
 
     async fn leaf_count(&self) -> LeafIndex {
@@ -530,33 +444,15 @@ impl AsyncCurveTreeBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>
             location,
             block_number
         );
-        let block_hash = match block_number {
-            Some(num) => Some(self.api.get_block_hash(num).await?),
-            None => None,
-        };
         let location = node_location_to_chain(location);
-        if let Some(block_hash) = block_hash {
-            if let Some(node) = self
-                .api
-                .query_at(block_hash)
-                .confidential_assets()
-                .account_inner_nodes(location)
-                .await?
-            {
-                return Ok(Some(from_chain(&node)?));
-            }
-        } else {
-            if let Some(node) = self
-                .api
-                .query()
-                .confidential_assets()
-                .account_inner_nodes(location)
-                .await?
-            {
-                return Ok(Some(from_chain(&node)?));
-            }
-        }
-        Ok(None)
+        let query = self.api.query_at_block(block_number).await?;
+        Ok(query
+            .confidential_assets()
+            .account_inner_nodes(location)
+            .await?
+            .as_ref()
+            .map(from_chain)
+            .transpose()?)
     }
 
     async fn get_inner_node_children(
@@ -569,16 +465,8 @@ impl AsyncCurveTreeBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>
             parent,
             block_number
         );
-        let block_hash = match block_number {
-            Some(num) => Some(self.api.get_block_hash(num).await?),
-            None => None,
-        };
-
-        let query = if let Some(block_hash) = block_hash {
-            self.api.query_at(block_hash).confidential_assets()
-        } else {
-            self.api.query().confidential_assets()
-        };
+        let query = self.api.query_at_block(block_number).await?;
+        let query = query.confidential_assets();
         let mut children = Vec::with_capacity(ACCOUNT_TREE_L);
         for idx in 0..ACCOUNT_TREE_L {
             let location = node_location_to_chain(parent.child(idx as _)?);
@@ -705,28 +593,13 @@ impl AsyncCurveTreeBackend<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTre
     }
 
     async fn height(&self, block_number: Option<BlockNumber>) -> ReadResult<NodeLevel> {
-        let block_hash = match block_number {
-            Some(num) => Some(self.api.get_block_hash(num).await?),
-            None => None,
-        };
-
-        if let Some(block_hash) = block_hash {
-            let height = self
-                .api
-                .query_at(block_hash)
-                .confidential_assets()
-                .fee_account_curve_tree_height()
-                .await?;
-            Ok(height)
-        } else {
-            let height = self
-                .api
-                .query()
-                .confidential_assets()
-                .fee_account_curve_tree_height()
-                .await?;
-            Ok(height)
-        }
+        Ok(self
+            .api
+            .query_at_block(block_number)
+            .await?
+            .confidential_assets()
+            .fee_account_curve_tree_height()
+            .await?)
     }
 
     async fn allocate_leaf_index(&mut self) -> LeafIndex {
@@ -738,32 +611,14 @@ impl AsyncCurveTreeBackend<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTre
         leaf_index: LeafIndex,
         block_number: Option<BlockNumber>,
     ) -> ReadResult<Option<FeeAccountLeaf>> {
-        let block_hash = match block_number {
-            Some(num) => Some(self.api.get_block_hash(num).await?),
-            None => None,
-        };
-        if let Some(block_hash) = block_hash {
-            if let Some(leaf) = self
-                .api
-                .query_at(block_hash)
-                .confidential_assets()
-                .fee_account_leaves(leaf_index)
-                .await?
-            {
-                return Ok(Some(from_chain(&leaf)?));
-            }
-        } else {
-            if let Some(leaf) = self
-                .api
-                .query()
-                .confidential_assets()
-                .fee_account_leaves(leaf_index)
-                .await?
-            {
-                return Ok(Some(from_chain(&leaf)?));
-            }
-        }
-        Ok(None)
+        let query = self.api.query_at_block(block_number).await?;
+        Ok(query
+            .confidential_assets()
+            .fee_account_leaves(leaf_index)
+            .await?
+            .as_ref()
+            .map(from_chain)
+            .transpose()?)
     }
 
     async fn leaf_count(&self) -> LeafIndex {
@@ -775,33 +630,15 @@ impl AsyncCurveTreeBackend<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTre
         location: NodeLocation<FEE_ACCOUNT_TREE_L>,
         block_number: Option<BlockNumber>,
     ) -> ReadResult<Option<FeeAccountInnerNode>> {
-        let block_hash = match block_number {
-            Some(num) => Some(self.api.get_block_hash(num).await?),
-            None => None,
-        };
         let location = node_location_to_chain(location);
-        if let Some(block_hash) = block_hash {
-            if let Some(node) = self
-                .api
-                .query_at(block_hash)
-                .confidential_assets()
-                .fee_account_inner_nodes(location)
-                .await?
-            {
-                return Ok(Some(from_chain(&node)?));
-            }
-        } else {
-            if let Some(node) = self
-                .api
-                .query()
-                .confidential_assets()
-                .fee_account_inner_nodes(location)
-                .await?
-            {
-                return Ok(Some(from_chain(&node)?));
-            }
-        }
-        Ok(None)
+        let query = self.api.query_at_block(block_number).await?;
+        Ok(query
+            .confidential_assets()
+            .fee_account_inner_nodes(location)
+            .await?
+            .as_ref()
+            .map(from_chain)
+            .transpose()?)
     }
 }
 
@@ -843,17 +680,6 @@ impl FeeAccountCurveTree {
 mod tests {
     use super::*;
     use crate::ErrorCode;
-
-    /// A block number the node has no block for is an error, never the best block: the tree
-    /// reads at a block number (every read `getLeafPathAndRoot` makes) all read that block.
-    #[test]
-    fn a_missing_block_hash_is_chain_not_the_best_block() {
-        let e = require_block_hash(99, None).unwrap_err();
-        assert_eq!(e.code, ErrorCode::Chain);
-        assert_eq!(e.message, "No block hash found for block number 99");
-        let hash = BlockHash::default();
-        assert_eq!(require_block_hash(99, Some(hash)), Ok(hash));
-    }
 
     /// A tree with no root (last update at block 0) has no root block, and a read at its last
     /// root update is `Chain`, never a read of the genesis state.

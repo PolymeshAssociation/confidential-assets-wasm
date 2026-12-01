@@ -75,20 +75,13 @@ async function main() {
 
     // Build the path with root.
     console.log('Building the asset leaf path with root...');
-    const assetLeafPathAndRoot3 = assetLeafPathBuilder.buildLeafPathWithRoot();
+    const builtLeafPathAndRoot = assetLeafPathBuilder.buildLeafPathWithRoot();
     console.log('   ✓ Built asset leaf path with root');
 
     // Check that the built path matches the retrieved path.
     console.log('Checking that the built path matches the retrieved path...');
-    const bytes1 = assetLeafPathAndRoot.toBytes();
-    const bytes3 = assetLeafPathAndRoot3.toBytes();
-    if (bytes1.length !== bytes3.length) {
-        throw new Error('Built path does not match retrieved path (length mismatch)');
-    }
-    for (let i = 0; i < bytes1.length; i++) {
-        if (bytes1[i] !== bytes3[i]) {
-            throw new Error('Built path does not match retrieved path (byte mismatch)');
-        }
+    if (builtLeafPathAndRoot.toHex() !== assetLeafPathAndRoot.toHex()) {
+        throw new Error('Built path does not match retrieved path');
     }
     console.log('   ✓ Built path matches retrieved path');
 

@@ -41,7 +41,7 @@ console.log('   Account public key:', accountPubKey.toHex());
 console.log('   Encryption public key:', encryptionPubKey.toHex());
 console.log('');
 
-// 5. Export and import keys
+// 5. Recreate the keys from the mnemonic
 console.log('5. Recreating keys from the mnemonic...');
 const recreatedKeys = MasterSeed.fromMnemonic(mnemonic).deriveAccountKeys(0);
 const recreatedPublicKeys = recreatedKeys.publicKeys();

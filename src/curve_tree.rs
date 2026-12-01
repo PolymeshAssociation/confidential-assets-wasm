@@ -617,66 +617,6 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
         }
         Ok(())
     }
-
-    /// Batch stores multiple leaves and nodes at once.
-    ///
-    /// This is a convenience method for populating the builder with all required leaves and nodes
-    /// in a single call. The leaves and nodes are expected to be in the same order as returned
-    /// by `get_leaf_indices()` and `get_locations()` respectively.
-    ///
-    /// # Arguments
-    /// * `leaves` - SCALE-encoded leaf values, in the same order as
-    ///   `get_leaf_indices()`. Each value will be decoded and stored at the corresponding index.
-    /// * `nodes` - SCALE-encoded inner nodes, in the same order as
-    ///   `get_locations()`. Each value will be decoded and stored at the corresponding location.
-    ///
-    /// # Returns
-    /// `Ok(())` if all leaves and nodes were successfully decoded and stored.
-    ///
-    /// # Errors
-    /// * As for `set_leaf()` and `set_node()` if any leaf or node doesn't decode.
-    /// * `InvalidInput` if there are more leaves than `get_leaf_indices()` or more nodes than
-    ///   `get_locations()`.
-    ///
-    /// Errors are returned on the first failure encountered during iteration.
-    ///
-    /// # Example (Rust)
-    /// ```rust, ignore
-    /// let mut builder = LeafPathBuilder::new(leaf_index, height, block_number);
-    ///
-    /// // Fetch all leaves
-    /// let leaf_indices = builder.get_leaf_indices();
-    /// let mut leaves = Vec::new();
-    /// for &idx in &leaf_indices {
-    ///     leaves.push(/* fetch and encode leaf */);
-    /// }
-    ///
-    /// // Fetch all nodes
-    /// let locations = builder.get_locations();
-    /// let mut nodes = Vec::new();
-    /// for location in &locations {
-    ///     nodes.push(/* fetch and encode node */);
-    /// }
-    ///
-    /// // Set them all at once
-    /// builder.set_leaves_and_nodes(&leaves, &nodes)?;
-    /// ```
-    pub fn set_leaves_and_nodes(&mut self, leaves: &[&[u8]], nodes: &[&[u8]]) -> WasmResult<()> {
-        for (idx, leaf) in leaves.iter().enumerate() {
-            let leaf_index = *self.leaf_indices.get(idx).ok_or_else(|| {
-                WasmError::invalid_input(format!(
-                    "Leaf index {} out of bounds (max {})",
-                    idx,
-                    self.leaf_indices.len()
-                ))
-            })?;
-            self.set_leaf(leaf_index, Some(leaf))?;
-        }
-        for (idx, node) in nodes.iter().enumerate() {
-            self.set_node_at_index(idx, Some(node))?;
-        }
-        Ok(())
-    }
 }
 
 impl<const L: usize, const M: usize, C: CurveTreeConfig> CurveTreeBackend<L, M, C>
