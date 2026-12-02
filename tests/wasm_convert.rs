@@ -1269,6 +1269,86 @@ fn parse_list_catches_a_throwing_or_revoked_proxy() {
             what
         );
     }
-    assert_eq!(read_array(&js("[1, , 3]")).map(|v| v.len()), Some(3));
-    assert_eq!(read_array(&js("({ length: 0 })")), None);
+    // A hole is `undefined`, which the element parser sees and refuses.
+    let e = strings(&js("['a', , 'b']")).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidInput);
+    assert!(e.message.starts_with("Invalid role"), "{}", e.message);
+    // An empty array-like object isn't an array.
+    assert_eq!(
+        strings(&js("({ length: 0 })")).unwrap_err().message,
+        "Invalid roles: expected an array of strings"
+    );
+}
+
+/// An array argument longer than 65,536 elements is `InvalidInput`, refused before any element
+/// is read, so a sparse `new Array(2 ** 32 - 1)` or a `Proxy` with a huge `length` costs nothing.
+#[wasm_bindgen_test]
+fn parse_list_refuses_more_than_65536_elements() {
+    let read = std::cell::Cell::new(0);
+    let count = |_: &JsValue| {
+        read.set(read.get() + 1);
+        Ok(())
+    };
+    for (expr, n) in [
+        ("new Array(65537)", 65_537u64),
+        ("new Array(2 ** 32 - 1)", 4_294_967_295),
+    ] {
+        let e = parse_list(&js(expr), "mediators", "AccountPublicKeys", count).unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidInput, "{}", expr);
+        assert_eq!(
+            e.message,
+            format!(
+                "Invalid mediators: expected at most 65536 elements, not {}",
+                n
+            ),
+            "{}",
+            expr
+        );
+    }
+    assert_eq!(read.get(), 0, "no element was read");
+    // The bound itself is accepted.
+    let all = parse_list(
+        &js("new Array(65536).fill(0)"),
+        "mediators",
+        "numbers",
+        count,
+    )
+    .unwrap();
+    assert_eq!(all.len(), 65_536);
+}
+
+/// Elements are read and parsed one at a time, and the first one that fails stops the read: the
+/// elements after it are never read.
+#[wasm_bindgen_test]
+fn parse_list_stops_at_the_first_bad_element() {
+    let numbers = |v: &JsValue| {
+        v.as_f64()
+            .ok_or_else(|| WasmError::invalid_input("not a number"))
+    };
+    let list = js(
+        "(() => { const a = [1, 'x']; globalThis.__readThird = false; \
+         Object.defineProperty(a, 2, { get() { globalThis.__readThird = true; return 3; } }); \
+         return a; })()",
+    );
+    let e = parse_list(&list, "values", "numbers", numbers).unwrap_err();
+    assert_eq!(e.message, "not a number");
+    assert_eq!(
+        js("globalThis.__readThird"),
+        JsValue::FALSE,
+        "the element after the bad one is not read"
+    );
+}
+
+/// A list field of an options or keys object has the same bound.
+#[wasm_bindgen_test]
+fn object_list_fields_refuse_more_than_65536_elements() {
+    let keys_object = js("({ encKeys: new Array(65537), mediators: [] })");
+    let e = AssetState::new(JsValue::from(7), keys_object, None).unwrap_err();
+    let (code, message) = (code(&e), dart_error(e).1);
+    assert_eq!(code, "InvalidInput");
+    assert!(
+        message.contains("Invalid encKeys: expected at most 65536 elements, not 65537"),
+        "{}",
+        message
+    );
 }

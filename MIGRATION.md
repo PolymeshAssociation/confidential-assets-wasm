@@ -108,7 +108,7 @@ label.textContent = formatBalance(balance, decimals); // a bigint-aware formatte
 const payload = JSON.stringify({ balance: balance.toString() }); // JSON.stringify throws on a bigint
 ```
 
-v1 coerces no argument. v0.1 passed most values through JavaScript's conversions, so `"1"` was 1, `-1` was 4294967295, `null` was 0, `"false"` was `true` and `-1n` wrapped to 2^64 - 1. Now each argument must be of its type, or the call throws `InvalidInput` naming it (`Invalid assetId: ...`), before anything changes. [Values](README.md#values-bigints-balances-and-hex) gives each argument's type and range: leaf indices are `bigint`s, balances `BalanceLike`, 32-bit and smaller integers `number`s, flags `boolean`s, and DIDs and settlement references 32 bytes.
+v1 coerces no argument. v0.1 passed most values through JavaScript's conversions, so `"1"` was 1, `-1` was 4294967295, `null` was 0, `"false"` was `true` and `-1n` wrapped to 2^64 - 1. Now each argument must be of its type, or the call throws `InvalidInput` naming it (`Invalid assetId: ...`), before anything changes. [Values](README.md#values-bigints-balances-and-hex) gives each argument's type and range: leaf indices are `bigint`s, balances `BalanceLike`, 32-bit and smaller integers `number`s, flags `boolean`s, and DIDs and settlement references 32 bytes. An array argument (`createAsset`'s mediators and auditors, `AssetKeys` lists, `roles`) must be a real array of at most 65,536 elements; v0.1 read any length, element by element.
 
 ### Registration, commit and discard
 

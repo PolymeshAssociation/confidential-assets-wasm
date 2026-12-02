@@ -141,7 +141,9 @@ impl PolymeshSigner {
             let mut res: TransactionResults<Api> = match call.submit_and_watch(&mut *signer).await {
                 Ok(res) => res,
                 Err(e) => {
-                    // The node may have taken it before the connection failed.
+                    // The node may have taken it before the connection failed, so forget the
+                    // nonce: polymesh-api-client's signer treats 0 as unset, and its next call
+                    // reads the account's nonce from the chain.
                     signer.set_nonce(0).await;
                     return Err(WasmError::chain(format!(
                         "Failed to submit {} call: {}",

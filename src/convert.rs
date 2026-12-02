@@ -144,38 +144,55 @@ pub fn parse_list<T>(
     elements: &str,
     element: impl Fn(&JsValue) -> WasmResult<T>,
 ) -> WasmResult<Vec<T>> {
-    read_list(v, name, elements)?.iter().map(element).collect()
+    list_elements(v, name, elements)?
+        .map(|e| e.and_then(|e| element(&e)))
+        .collect()
 }
 
-/// The elements of the array argument `name`, read as [`read_array`] reads them; a value that
-/// isn't one is `InvalidInput` `Invalid {name}: expected an array of {elements}`.
-fn read_list(v: &JsValue, name: &str, elements: &str) -> WasmResult<Vec<JsValue>> {
-    read_array(v).ok_or_else(|| {
-        WasmError::invalid_input(format!(
-            "Invalid {}: expected an array of {}",
-            name, elements
-        ))
-    })
-}
+/// The most elements an array argument may have. Every list the library takes is far shorter
+/// (DART bounds mediators, auditors and legs to a handful); the bound keeps a sparse or `Proxy`
+/// array with a huge `length` from costing a read per element.
+pub const MAX_LIST_LENGTH: u32 = 65_536;
 
-/// The elements of `v` if it is an array (`Array.isArray`), read through `Reflect`; `None` if it
-/// isn't one, or if reading it throws (a revoked `Proxy`, or a `Proxy` trap or getter of its
-/// `length` or an element). A hole is `undefined`.
+/// The elements of the array argument `name`, each read when the iterator reaches it, so a caller
+/// that stops at the first bad element reads no further. A value that isn't an array, or whose
+/// element read throws, is `InvalidInput` `Invalid {name}: expected an array of {elements}`; one
+/// with more than [`MAX_LIST_LENGTH`] elements is `InvalidInput`
+/// `Invalid {name}: expected at most 65536 elements, not {length}`, before any element is read.
 ///
-/// NOTE: this is the one place that reads a caller's array. Use it, never
-/// `js_sys::Array::is_array`, `dyn_ref::<js_sys::Array>()` or `Array::from` on a value a caller
-/// passed: they aren't `catch` imports, so a throw would pass through the wasm frames and leave a
-/// `&self` borrow held for good.
-pub fn read_array(v: &JsValue) -> Option<Vec<JsValue>> {
+/// NOTE: this, through [`parse_list`] and [`PlainObject::list`], is the one way to read a caller's
+/// array. Never use `js_sys::Array::is_array`, `dyn_ref::<js_sys::Array>()` or `Array::from` on a
+/// value a caller passed: they aren't `catch` imports, so a throw would pass through the wasm
+/// frames and leave a `&self` borrow held for good.
+fn list_elements<'a>(
+    v: &'a JsValue,
+    name: &str,
+    elements: &str,
+) -> WasmResult<impl Iterator<Item = WasmResult<JsValue>> + 'a> {
+    let not_a_list = {
+        let message = format!("Invalid {}: expected an array of {}", name, elements);
+        move || WasmError::invalid_input(message.clone())
+    };
+    let length = array_length(v).ok_or_else(&not_a_list)?;
+    if length > MAX_LIST_LENGTH {
+        return Err(WasmError::invalid_input(format!(
+            "Invalid {}: expected at most {} elements, not {}",
+            name, MAX_LIST_LENGTH, length
+        )));
+    }
+    Ok((0..length).map(move |i| js_sys::Reflect::get_u32(v, i).map_err(|_| not_a_list())))
+}
+
+/// The `length` of `v` if it is an array (`Array.isArray`); `None` if it isn't one, or if reading
+/// its `length` throws.
+fn array_length(v: &JsValue) -> Option<u32> {
     if is_array(v) != Some(true) {
         return None;
     }
-    let length = read_property(v, "length")?
+    read_property(v, "length")?
         .as_f64()
-        .filter(|n| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n))?;
-    (0..length as u32)
-        .map(|i| js_sys::Reflect::get_u32(v, i).ok())
-        .collect()
+        .filter(|n| n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n))
+        .map(|n| n as u32)
 }
 
 /// `v[name]`, read with `Reflect.get`; `None` if the read throws (a getter or `Proxy` trap that
@@ -556,13 +573,16 @@ impl PlainObject {
         elements: &str,
         parse: impl Fn(&JsValue) -> WasmResult<T>,
     ) -> WasmResult<C> {
-        read_list(&self.get(field)?, field, elements)?
-            .iter()
+        let value = self.get(field)?;
+        let parsed = list_elements(&value, field, elements)?
             .enumerate()
             .map(|(i, element)| {
-                parse(element).map_err(|e| name_field(&format!("{}[{}]", field, i), e))
+                element.and_then(|element| {
+                    parse(&element).map_err(|e| name_field(&format!("{}[{}]", field, i), e))
+                })
             })
-            .collect()
+            .collect();
+        parsed
     }
 
     /// The field `field`, as it is (`undefined` if absent).

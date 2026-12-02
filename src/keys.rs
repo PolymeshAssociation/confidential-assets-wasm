@@ -686,7 +686,6 @@ impl AccountKeys {
     /// );
     /// ```
     #[wasm_bindgen(js_name = mediatorAffirmationProof)]
-    #[allow(clippy::too_many_arguments)] // The JS API takes these as separate arguments.
     pub fn mediator_affirmation_proof(
         &self,
         #[wasm_bindgen(js_name = legRef, unchecked_param_type = "LegRefLike")] leg_ref: JsValue,
