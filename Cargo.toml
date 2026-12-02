@@ -1,6 +1,6 @@
 [package]
 name = "polymesh-dart-wasm"
-version = "0.1.0"
+version = "1.1.0"
 edition = "2021"
 description = "WebAssembly bindings for Polymesh DART"
 authors = ["Polymesh Labs"]
@@ -30,9 +30,9 @@ schnorr_pok = { git = "https://github.com/PolymeshAssociation/crypto", tag = "da
 #polymesh-dart = { path = "../polymesh-dart" }
 #polymesh-dart-bp = { path = "../polymesh-dart/dart-bp" }
 #polymesh-dart-common = { path = "../polymesh-dart/dart-common" }
-polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", branch = "patch27" }
-polymesh-dart-bp = { git = "https://github.com/PolymeshAssociation/polymesh-dart", branch = "patch27" }
-polymesh-dart-common = { git = "https://github.com/PolymeshAssociation/polymesh-dart", branch = "patch27" }
+polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", branch = "dart-v1.1.0" }
+polymesh-dart-bp = { git = "https://github.com/PolymeshAssociation/polymesh-dart", branch = "dart-v1.1.0" }
+polymesh-dart-common = { git = "https://github.com/PolymeshAssociation/polymesh-dart", branch = "dart-v1.1.0" }
 
 # Polymesh changes to Arkworks.
 #ark-serialize = { path = "../arkworks-algebra/serialize" }
