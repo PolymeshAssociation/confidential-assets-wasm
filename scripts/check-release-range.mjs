@@ -6,11 +6,15 @@
 //
 // Usage, in a clone with the history of both commits:
 //
-//   node scripts/check-release-range.mjs <commit signers file> <prev> <sha>
+//   node scripts/check-release-range.mjs <commit signers file> <prev> <sha> [<commit GPG keys file>]
 //
 // `<prev>` is the last release and `<sha>` the commit to be released. The commit-signers file is
 // the whole of the ALLOWED_COMMIT_SIGNERS repository variable, in ssh-keygen's allowed-signers
-// format. Environment:
+// format. The optional GPG keys file is the whole of the ALLOWED_COMMIT_GPG_KEYS repository
+// variable: the armored public keys of contributors who sign commits with GPG. The check imports
+// them, and only them, into a throwaway GnuPG home with full trust, so a commit's GPG signature
+// counts only if one of those keys made it (its primary key's fingerprint is checked too); the
+// caller's own keyring and git config's gpg programs never count. Environment:
 //
 //   GH_REPO            the GitHub repository (default
 //                      PolymeshAssociation/confidential-assets-wasm). gh's own variable, so it
@@ -35,11 +39,12 @@
 // usage.
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const USAGE = 'usage: node scripts/check-release-range.mjs <commit signers file> <prev> <sha>';
+const USAGE = 'usage: node scripts/check-release-range.mjs <commit signers file> <prev> <sha> [<commit GPG keys file>]';
 const GH_LIMIT = 100;
 // GitHub's `permission` values are admin, write, read and none: the maintain role reads as write,
 // and triage as read.
@@ -146,6 +151,47 @@ export function verdict(commit, prs, lookup) {
 }
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+/**
+ * A throwaway GnuPG home holding only the armored public keys in `keysFile` (none if it is
+ * undefined), each with ultimate trust, so that git reports `G` only for their signatures. The
+ * caller removes it with `gpgHome.remove()`.
+ */
+function gpgHome(keysFile) {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'release-range-gnupg-'));
+  const remove = () => {
+    spawnSync('gpgconf', ['--homedir', home, '--kill', 'all'], { stdio: 'ignore' });
+    rmSync(home, { recursive: true, force: true });
+  };
+  try {
+    if (keysFile !== undefined) {
+      let armored = '';
+      try {
+        armored = readFileSync(keysFile, 'utf8');
+      } catch {}
+      if (!armored.includes('-----BEGIN PGP PUBLIC KEY BLOCK-----')) {
+        throw new Error(`the commit GPG keys file ${keysFile} is missing or has no keys.`);
+      }
+      const gpg = (args, input) =>
+        execFileSync('gpg', ['--homedir', home, '--batch', '--quiet', ...args], { input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+      gpg(['--import'], armored);
+      // Trust each primary key: the fpr record right after a pub record.
+      const records = gpg(['--with-colons', '--list-keys']).split('\n');
+      const primaries = records.filter((r, i) => r.startsWith('fpr:') && records[i - 1]?.startsWith('pub:'));
+      gpg(['--import-ownertrust'], primaries.map((r) => `${r.split(':')[9]}:6:\n`).join(''));
+    }
+  } catch (e) {
+    remove();
+    throw e;
+  }
+  // The pinned primary keys' fingerprints (none without a GPG keys file).
+  const listed = spawnSync('gpg', ['--homedir', home, '--batch', '--with-colons', '--list-keys'], { encoding: 'utf8' }).stdout || '';
+  const records = listed.split('\n');
+  const pinned = new Set(
+    records.filter((r, i) => r.startsWith('fpr:') && records[i - 1]?.startsWith('pub:')).map((r) => r.split(':')[9]),
+  );
+  return { home, remove, pinned };
+}
 /** git's exit status for a yes/no question (0 yes, 1 no); any other status throws. */
 const gitIs = (...args) => {
   const r = spawnSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
@@ -165,11 +211,11 @@ const gh = (args) => {
 };
 
 function run(args, env) {
-  if (args.length !== 3) {
+  if (args.length !== 3 && args.length !== 4) {
     process.stderr.write(`${USAGE}\n`);
     return 2;
   }
-  const [signersFile, prevRef, shaRef] = args;
+  const [signersFile, prevRef, shaRef, gpgKeysFile] = args;
   let signers = '';
   try {
     signers = readFileSync(signersFile, 'utf8');
@@ -191,19 +237,36 @@ function run(args, env) {
   if (!gitIs('merge-base', '--is-ancestor', prev, sha)) {
     throw new Error(`${clean(prevRef)} is not an ancestor of ${clean(shaRef)}, so the range isn't the code since the last release.`);
   }
-  const commits = git(
-    '-c',
-    `gpg.ssh.allowedSignersFile=${path.resolve(signersFile)}`,
-    'log',
-    '--no-show-signature',
-    '-z',
-    '--format=%H%n%G?%n%h %s',
-    `${prev}..${sha}`,
-  )
+  const gnupg = gpgHome(gpgKeysFile);
+  let log;
+  try {
+    log = execFileSync(
+      'git',
+      [
+        // The verifiers git runs, whatever the caller's git config says: gpg (in the throwaway
+        // home), ssh-keygen, and no X.509.
+        ...['gpg.program=gpg', 'gpg.openpgp.program=gpg', 'gpg.x509.program=false', 'gpg.ssh.program=ssh-keygen'].flatMap((c) => ['-c', c]),
+        '-c',
+        `gpg.ssh.allowedSignersFile=${path.resolve(signersFile)}`,
+        'log',
+        '--no-show-signature',
+        '-z',
+        '--format=%H%n%G?%n%GF%n%GP%n%h %s',
+        `${prev}..${sha}`,
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GNUPGHOME: gnupg.home } },
+    );
+  } finally {
+    gnupg.remove();
+  }
+  const commits = log
     .split('\0')
     .filter(Boolean)
     .map((record) => {
-      const [commitSha, signature, ...line] = record.split('\n');
+      const [commitSha, status, key, primary, ...line] = record.split('\n');
+      // An OpenPGP signature also needs its primary key among the pinned keys; an SSH one's key
+      // fingerprint is SHA256:..., checked against the allowed signers file by ssh-keygen.
+      const signature = status === 'G' && !key.startsWith('SHA256:') && !gnupg.pinned.has(primary) ? 'U' : status;
       return { sha: commitSha, signature, line: clean(line.join(' ')) };
     });
   if (commits.length === 0) throw new Error(`${range} has no commits: there is nothing to release.`);

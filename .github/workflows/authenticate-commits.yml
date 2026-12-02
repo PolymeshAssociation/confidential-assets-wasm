@@ -2,7 +2,9 @@ name: Authenticate commits
 
 # Checks that every commit a pull request adds, merge commits included, is signed by a key in the
 # ALLOWED_COMMIT_SIGNERS repository variable (ssh-keygen allowed-signers format, one
-# `<email> namespaces="git" <key type> <key>` line per key). It is a separate list from
+# `<email> namespaces="git" <key type> <key>` line per key) or, for contributors who sign with GPG,
+# in the ALLOWED_COMMIT_GPG_KEYS repository variable (their armored public keys, from
+# `gpg --armor --export <fingerprint>`; empty if nobody signs with GPG). It is a separate list from
 # ALLOWED_SIGNERS, the release maintainers' tag-signing keys: anyone whose commits are merged
 # signs commits, only release maintainers sign tags.
 on:
@@ -30,9 +32,14 @@ jobs:
       - name: Validate commit signatures
         env:
           ALLOWED_COMMIT_SIGNERS: ${{ vars.ALLOWED_COMMIT_SIGNERS }}
+          ALLOWED_COMMIT_GPG_KEYS: ${{ vars.ALLOWED_COMMIT_GPG_KEYS }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           signers="$RUNNER_TEMP/allowed_signers"
           printf '%s\n' "$ALLOWED_COMMIT_SIGNERS" > "$signers"
-          scripts/check-commit-signatures.sh "$signers" "$BASE_SHA" "$HEAD_SHA"
+          gpg_keys="$RUNNER_TEMP/allowed_gpg_keys.asc"
+          printf '%s\n' "$ALLOWED_COMMIT_GPG_KEYS" > "$gpg_keys"
+          # The GPG keys file only when the variable holds keys.
+          if grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$gpg_keys"; then set -- "$gpg_keys"; else set --; fi
+          scripts/check-commit-signatures.sh "$signers" "$BASE_SHA" "$HEAD_SHA" "$@"

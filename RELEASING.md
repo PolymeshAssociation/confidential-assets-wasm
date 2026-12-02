@@ -58,6 +58,8 @@ Check all of these before a release. If one isn't true, stop and fix it first.
     > ~/.config/dart-wasm/commit-signers     # every key allowed to sign commits
   gh variable get ALLOWED_SIGNERS --repo PolymeshAssociation/confidential-assets-wasm \
     > ~/.config/dart-wasm/tag-signers        # the release maintainers' tag-signing keys
+  gh variable get ALLOWED_COMMIT_GPG_KEYS --repo PolymeshAssociation/confidential-assets-wasm \
+    > ~/.config/dart-wasm/commit-gpg-keys.asc   # GPG keys allowed to sign commits; may be empty
   grep -c 'namespaces="git"' ~/.config/dart-wasm/commit-signers ~/.config/dart-wasm/tag-signers
   ```
 
@@ -67,6 +69,13 @@ Check all of these before a release. If one isn't true, stop and fix it first.
   removed. The commands below pass the right file to each check with
   `git -c gpg.ssh.allowedSignersFile=<file>`: `commit-signers` for commits (`%G?`), `tag-signers`
   for tags (`git tag -v`), the same lists CI's `validate` and `verify` jobs use.
+
+  `ALLOWED_COMMIT_GPG_KEYS` holds the armored public keys of contributors who sign commits with
+  GPG (add one with `gpg --armor --export <fingerprint>`). The `%G?` commands below read SSH
+  signatures only; a GPG-signed commit shows `U` or `E` there unless its key is in your own keyring.
+  `scripts/check-commit-signatures.sh` and the range check take `commit-gpg-keys.asc` as a last
+  argument, import those keys alone into a throwaway GnuPG home, and judge GPG signatures with
+  them: trust their verdict for a GPG-signed commit.
 
   What git's `%G?` letter means for a commit:
   - `G`: a good signature by a key in the file. Go on.
@@ -249,6 +258,9 @@ Betas are released from `release/v1` and get the npm dist-tag `beta`. The exampl
    echo "range check exit status: $?"   # must be 0
    rm -rf "$dir"
    ```
+
+   If the range has GPG-signed commits, add `"$HOME/.config/dart-wasm/commit-gpg-keys.asc"` as a
+   fourth argument; the copy at `$prev` takes it from the first release whose script does.
 
    This runs `scripts/check-release-range.mjs` as it was at the last release, not as it is on
    `release/v1`, so a pull request since then can't change it. For the first beta, `$prev` has no
@@ -674,6 +686,7 @@ Run these from the branch, with `<base>` the branch the pull request will go int
    git -c gpg.ssh.allowedSignersFile="$HOME/.config/dart-wasm/commit-signers" \
      log --format='%h %G? %s' origin/release/v1..HEAD     # every line must show G
    scripts/check-commit-signatures.sh ~/.config/dart-wasm/commit-signers origin/release/v1 HEAD
+   # With GPG-signed commits, add ~/.config/dart-wasm/commit-gpg-keys.asc as a last argument.
    ```
 
    Expect `All <n> commits in origin/release/v1..HEAD (pre-v1 commits excluded) are signed by an

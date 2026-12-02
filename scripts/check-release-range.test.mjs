@@ -542,10 +542,10 @@ test('fails: a commit signers file that is missing or has no keys', opts, (t) =>
 });
 
 test('bad arguments fail with the usage', () => {
-  for (const args of [[], ['signers'], ['signers', 'a'], ['signers', 'a', 'b', 'c']]) {
+  for (const args of [[], ['signers'], ['signers', 'a'], ['signers', 'a', 'b', 'c', 'd']]) {
     const r = spawnSync(process.execPath, [script, ...args], { env: gitEnv, encoding: 'utf8' });
     assert.equal(r.status, 2, args.join(' '));
-    assert.equal(r.stderr, 'usage: node scripts/check-release-range.mjs <commit signers file> <prev> <sha>\n');
+    assert.equal(r.stderr, 'usage: node scripts/check-release-range.mjs <commit signers file> <prev> <sha> [<commit GPG keys file>]\n');
   }
 });
 
@@ -616,4 +616,100 @@ test('the runbook\'s first-beta command runs the copy at sha, when prev has none
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^All 2 commits in /m);
   assert.match(r.stdout, /\nrange check exit status: 0\n$/);
+});
+
+// GPG commit signers: a fourth argument, a file of armored public keys. The signing keys live in a
+// GnuPG home of their own; the check imports only the file's keys into a throwaway one.
+const noGpg = spawnSync('gpg', ['--version'], { encoding: 'utf8' }).error;
+if (noGpg && process.env.CI) throw new Error('gpg is required when CI is set: the GPG tests would be skipped.');
+const gpgOpts = { skip: noKeygen || noGpg ? 'ssh-keygen or gpg is not available' : false };
+
+/** Two throwaway GPG keys in `home`: `pinned` is exported to `file`, `other` isn't. */
+function gpgKeys(t) {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'check-release-range-gpg-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const gpg = (...args) => execFileSync('gpg', ['--homedir', home, '--batch', '--quiet', ...args], { encoding: 'utf8' });
+  const make = (uid) => {
+    gpg('--passphrase', '', '--quick-gen-key', uid, 'ed25519', 'sign', 'never');
+    return gpg('--with-colons', '--list-keys', uid).split('\n').find((l) => l.startsWith('fpr:')).split(':')[9];
+  };
+  const pinned = make('Pinned <dev@example.com>');
+  const other = make('Other <dev@example.com>');
+  const file = path.join(home, 'commit-gpg-keys.asc');
+  writeFileSync(file, gpg('--armor', '--export', pinned));
+  return { home, pinned, other, file };
+}
+
+/** Commits `subject` in `repo`, GPG-signed by `fingerprint` from `gpgHome`; returns the SHA. */
+function gpgCommit(repo, gpgHome, fingerprint, subject) {
+  execFileSync('git', ['-c', 'gpg.format=openpgp', '-c', `user.signingkey=${fingerprint}`, 'commit', '-S', '-q', '--allow-empty', '-m', subject], {
+    cwd: repo.dir,
+    env: { ...gitEnv, GNUPGHOME: gpgHome },
+  });
+  return repo.git('rev-parse', 'HEAD');
+}
+
+test('passes: a commit GPG-signed by a key in the GPG keys file', gpgOpts, (t) => {
+  const repo = makeRepo(t);
+  const gpg = gpgKeys(t);
+  const a = gpgCommit(repo, gpg.home, gpg.pinned, 'feat: GPG-signed');
+  repo.reviewed([a]);
+  const r = spawnSync(process.execPath, [script, keys.signers, repo.prev, 'HEAD', gpg.file], {
+    cwd: repo.dir,
+    env: { ...gitEnv, ...repo.env, GNUPGHOME: gpg.home },
+    encoding: 'utf8',
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, new RegExp(`^G ${a.slice(0, 7)} feat: GPG-signed`, 'm'));
+});
+
+test('fails: a commit GPG-signed by a key not in the file, even one the caller\'s keyring trusts', gpgOpts, (t) => {
+  const repo = makeRepo(t);
+  const gpg = gpgKeys(t);
+  const a = gpgCommit(repo, gpg.home, gpg.other, 'feat: signed by another key');
+  repo.reviewed([a]);
+  for (const extra of [[gpg.file], []]) {
+    const r = spawnSync(process.execPath, [script, keys.signers, repo.prev, 'HEAD', ...extra], {
+      cwd: repo.dir,
+      // The caller's own GnuPG home holds the other key, with ultimate trust: it must not count.
+      env: { ...gitEnv, ...repo.env, GNUPGHOME: gpg.home },
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, 1, `${extra}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout + r.stderr, /not signed by an allowed key/);
+  }
+});
+
+test('fails: a commit GPG keys file that is missing or has no keys', gpgOpts, (t) => {
+  const repo = makeRepo(t);
+  const empty = path.join(repo.dir, '.git', 'no-gpg-keys.asc');
+  writeFileSync(empty, '# no keys\n');
+  for (const file of [empty, path.join(repo.dir, '.git', 'missing.asc')]) {
+    const r = spawnSync(process.execPath, [script, keys.signers, repo.prev, 'HEAD', file], {
+      cwd: repo.dir,
+      env: { ...gitEnv, ...repo.env },
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, 1, file);
+    assert.match(r.stderr, /the commit GPG keys file .* is missing or has no keys\./);
+  }
+});
+
+test('fails: an unpinned GPG key, even when the caller\'s git config points gpg at its own keyring', gpgOpts, (t) => {
+  const repo = makeRepo(t);
+  const gpg = gpgKeys(t);
+  const a = gpgCommit(repo, gpg.home, gpg.other, 'feat: signed by another key');
+  repo.reviewed([a]);
+  const wrapper = path.join(gpg.home, 'gpg-wrapper');
+  writeFileSync(wrapper, `#!/bin/sh\nexec gpg --homedir '${gpg.home}' "$@"\n`);
+  chmodSync(wrapper, 0o755);
+  repo.git('config', 'gpg.openpgp.program', wrapper);
+  repo.git('config', 'gpg.program', wrapper);
+  const r = spawnSync(process.execPath, [script, keys.signers, repo.prev, 'HEAD', gpg.file], {
+    cwd: repo.dir,
+    env: { ...gitEnv, ...repo.env },
+    encoding: 'utf8',
+  });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /not signed by an allowed key/);
 });

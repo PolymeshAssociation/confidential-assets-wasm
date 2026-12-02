@@ -15,7 +15,7 @@
         "test:wasm:client": "wasm-pack test --node --release --features polymesh-client --lib --test wasm_client",
         "test:browser": "WASM_BINDGEN_USE_BROWSER=1 WASM_BINDGEN_TEST_TIMEOUT=600 wasm-pack test --headless --firefox --release",
         "test:scripts": "node scripts/check-binding-coverage.test.mjs",
-        "test:release": "node --test scripts/check-changelog.test.mjs scripts/bump-version.test.mjs scripts/check-tag.test.mjs scripts/changelog-section.test.mjs scripts/check-release-range.test.mjs",
+        "test:release": "node --test scripts/check-changelog.test.mjs scripts/bump-version.test.mjs scripts/check-tag.test.mjs scripts/changelog-section.test.mjs scripts/check-release-range.test.mjs scripts/check-commit-signatures.test.mjs",
         "release:prepare": "node scripts/bump-version.mjs",
         "coverage": "cargo llvm-cov clean --workspace && cargo llvm-cov --lib --no-report && cargo llvm-cov report && npm run coverage:core",
         "coverage:core": "cargo llvm-cov report --fail-under-lines 90 --ignore-filename-regex '/src/([^/]+\\.rs$|recovery/bindings\\.rs$|(client|settlement|test_support)/)'",

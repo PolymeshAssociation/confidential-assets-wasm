@@ -44,7 +44,7 @@ outside the repository are.
 | `build` job with no secrets and no caches, built `--locked`; `publish` builds nothing | workflow | Third-party build code reading publishing credentials, and dependency drift |
 | Provenance (`npm publish --provenance`, on a public repository) | npm and Sigstore | Lets users check that a tarball came from this repository, workflow and commit |
 | `verify` job: the tag's signature and commit, the version, the branch, a green CI run, the changelog section | workflow (defence in depth) | Mistakes: a wrong branch or version, an unsigned tag, an untested commit, missing notes. It doesn't stop an attacker who can edit the workflow. |
-| `Authenticate commits` (`validate`) and `Commit messages` (`commitlint`), required on `main` and `release/v1` | GitHub | Mistakes, and unsigned commits from honest contributors. They run on `pull_request`, so they run the pull request's own scripts, and a pull request can change its own check: they aren't the boundary. |
+| `Authenticate commits` (`validate`) and `Commit messages` (`commitlint`), required on `main` and `release/v1` | GitHub | Mistakes, and unsigned commits from honest contributors. They run on `pull_request`, so they run the pull request's own workflow file and scripts, and a pull request can change its own check: they aren't the boundary. `pull_request_target`, which would run the base branch's, is blocked by default on public repositories since 2 December 2026. |
 | [The range check](#the-range-check), run by the tagging maintainer and again by the approving maintainer, from the last release's tree, with their own copy of the commit-signer list | the maintainers | Unsigned or unknown-signed commits, and commits that no other writer approved, reaching a release, including through a pull request that changed CI's own checks |
 
 The boundary for the code is therefore review plus the local range check; the boundary for the
@@ -59,7 +59,9 @@ login. [RELEASING.md](../RELEASING.md), 3.1 step 1, gives the commands.
 
 Every commit in `<prev>..<sha>`, merge commits included, must:
 
-- have a good SSH signature by a key in the commit-signer list (git's `%G?` is `G`); and
+- have a good signature by a key in the commit-signer lists (git's `%G?` is `G`): an SSH key in
+  `ALLOWED_COMMIT_SIGNERS`, or a GPG key in `ALLOWED_COMMIT_GPG_KEYS`, which the check imports alone
+  into a throwaway GnuPG home so that no other keyring counts; and
 - be covered by an approval. An approval covers a commit when all of these hold:
   - it is in a pull request merged into `release/v1`, and the commit is one of that pull
     request's commits. A pull request that only mentions the SHA doesn't count;
@@ -109,8 +111,10 @@ run the workflow, publish the tarball and record its provenance.
   publishing, no long-lived tokens, provenance, and builds kept away from credentials are
   proportionate to that.
 - **It fits signing with a FIDO key.** Every commit is signed by a key in
-  `ALLOWED_COMMIT_SIGNERS`, which lists every contributor's signing key; maintainers sign with a
-  hardware key, one touch per commit. Fast-forward merges keep those signatures, and a signed tag
+  `ALLOWED_COMMIT_SIGNERS`, which lists every contributor's SSH signing key, or in
+  `ALLOWED_COMMIT_GPG_KEYS` for a contributor who signs with GPG (a GPG key on a hardware token
+  works the same way); maintainers sign with a hardware key, one touch per commit. Tags stay
+  SSH-signed, by the release maintainers' keys in `ALLOWED_SIGNERS`. Fast-forward merges keep those signatures, and a signed tag
   extends the chain to the release itself. semantic-release creates its release tags from CI,
   unsigned and lightweight, and needs a token that can push to the repository, even for a dry
   run.
