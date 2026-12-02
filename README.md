@@ -4,7 +4,7 @@ WebAssembly bindings for Polymesh DART (Decentralized, Anonymous and Regulation-
 
 This package provides JavaScript/TypeScript bindings for the Polymesh DART protocol, enabling privacy-preserving asset transfers with zero-knowledge proofs in web browsers and Node.js environments.
 
-This release targets [`polymesh-dart` `dart-v1.0.1`](https://github.com/PolymeshAssociation/polymesh-dart/tree/dart-v1.0.1) and a chain running the DART v1 confidential-assets pallet. See [MIGRATION.md](MIGRATION.md) for the changes from the DART v0.1 release.
+This release targets [`polymesh-dart` 1.1.0](https://github.com/PolymeshAssociation/polymesh-dart/tree/dart-v1.1.0) (the `dart-v1.1.0` branch; `Cargo.lock` holds the exact commit) and a chain running the DART v1 confidential-assets pallet. See [MIGRATION.md](MIGRATION.md) for the changes from the DART v0.1 release.
 
 The library builds keys, proofs and account states; it doesn't talk to the chain. Query the chain and submit the proofs with any chain client, such as Polkadot.js (see [Chain clients](#chain-clients)).
 

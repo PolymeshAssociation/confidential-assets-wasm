@@ -1,6 +1,6 @@
 # Upgrading from DART v0.1 to v1
 
-This guide takes an integration of the DART v0.1 build of this library (`polymesh-dart` `main` at `90d4e67`, used as a local package and never published to npm) to `@polymesh/dart-wasm` v1, which builds on [`polymesh-dart` `dart-v1.0.1`](https://github.com/PolymeshAssociation/polymesh-dart/tree/dart-v1.0.1) and targets a chain running Polymesh [`v8.2.1`](https://github.com/PolymeshAssociation/Polymesh/tree/v8.2.1) (spec `8002010`) and its confidential-assets pallet.
+This guide takes an integration of the DART v0.1 build of this library (`polymesh-dart` `main` at `90d4e67`, used as a local package and never published to npm) to `@polymesh/dart-wasm` v1, which builds on [`polymesh-dart` 1.1.0](https://github.com/PolymeshAssociation/polymesh-dart/tree/dart-v1.1.0) (the `dart-v1.1.0` branch; `Cargo.lock` holds the exact commit) and targets a chain running Polymesh [`v8.2.1`](https://github.com/PolymeshAssociation/Polymesh/tree/v8.2.1) (spec `8002010`) and its confidential-assets pallet.
 
 Work through it in order:
 

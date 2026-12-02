@@ -46,7 +46,7 @@ RFC 2119 and RFC 8174 when, and only when, they appear in capitals.
 This section is frozen forever, for every version: changing anything in it would make existing
 users' keys impossible to re-derive. It is implemented by `src/keys.rs` (`generateMnemonic`,
 `MasterSeed.fromMnemonic`, `DART_KEY_PATH_TEMPLATE`, `MasterSeed.deriveAccountKeys`), which
-delegates to the `bip39` crate 2.2.2 and to DART `polymesh-dart` 1.0.1 (tag `dart-v1.0.1`). The
+delegates to the `bip39` crate 2.2.2 and to DART `polymesh-dart` 1.1.0 (branch `dart-v1.1.0`). The
 text below is normative on its own; the crates are the cross-check (appendix A).
 `tests/vectors/derivation-v1.json` holds the reference vectors: for each mnemonic, passphrase and
 account, the 64-byte `seed` of section 2.1, the public keys, and the complete raw secret key
@@ -512,7 +512,8 @@ wins.
 
 Every polkadot.js statement above was checked against `@polkadot/util-crypto` **13.5.9** (with
 `@polkadot/util` 13.5.9 and `@scure/base` 1.2.6), and the DART statements against `polymesh-dart`
-1.0.1 (git tag `dart-v1.0.1`, commit `022cee3`).
+1.0.1 (git tag `dart-v1.0.1`, commit `022cee3`). DART 1.1.0, which this release builds with, keeps
+the key types and their encoding; the derivation vectors pass against it.
 
 | Statement                                         | Source                                                           |
 |---------------------------------------------------|------------------------------------------------------------------|
