@@ -64,7 +64,7 @@ Check all of these before a release. If one isn't true, stop and fix it first.
   variables* → *Actions* → *Variables* instead. Fetch them again whenever a key is added or
   removed. The commands below pass the right file to each check with
   `git -c gpg.ssh.allowedSignersFile=<file>`: `commit-signers` for commits (`%G?`), `tag-signers`
-  for tags (`git tag -v`), the same lists CI's `validate` and `verify` jobs use.
+  for tags (`git tag -v`), the same lists CI's `commit-signatures` check and `verify` job use.
 
   `ALLOWED_COMMIT_GPG_KEYS` holds the armored public keys of contributors who sign commits with
   GPG (add one with `gpg --armor --export <fingerprint>`). The `%G?` commands below read SSH
@@ -76,7 +76,7 @@ Check all of these before a release. If one isn't true, stop and fix it first.
   What git's `%G?` letter means for a commit:
   - `G`: a good signature by a key in the file. Go on.
   - `U`: a good signature, but by a key that isn't in the file. Fetch the file again first; if it
-    is still `U`, stop: CI's `validate` job would fail it too.
+    is still `U`, stop: CI's `commit-signatures` check would fail it too.
   - `N`: no signature. Stop.
   - `B`: a bad signature (the commit doesn't match it). Stop, and tell the other maintainers.
   - `X`: a good signature that has expired. `Y`: a good signature by a key that has expired.
@@ -115,9 +115,10 @@ Betas are released from `release/v1` and get the npm dist-tag `beta`. The exampl
    ```
 
    Then check the code this release adds: every commit from the last release to the head of
-   `release/v1`. CI's `validate` and `commitlint` checks run the pull request's own scripts, so a
-   pull request can change what they check. This check runs on your machine, with your own copy of
-   the signer list, so a pull request can't change it. What it checks is in
+   `release/v1`. CI's `commit-signatures` and `commit-messages` checks run the target branch's
+   scripts, so a pull request can't change the check that runs on it, but a merged pull request
+   changes them for the next one, and an admin can merge past them. This check runs on your
+   machine, with your own copy of the signer list. What it checks is in
    [docs/RELEASE_DESIGN.md, The range check](docs/RELEASE_DESIGN.md#the-range-check).
 
    **a. Set `sha` and `prev`.** `prev` is the last published release:
@@ -193,8 +194,8 @@ Betas are released from `release/v1` and get the npm dist-tag `beta`. The exampl
    Every commit must show `G`, and must be covered by an approval. If not:
    - **A line isn't `G`** (`U`: fetch the signer file again first; see the letters in
      [Preconditions](#1-preconditions)): stop, and don't release. An unsigned or unknown-signed
-     commit on `release/v1` means `validate` was bypassed or changed. Tell the other maintainers.
-     Look at the pull request that brought the commit in, and at whether it changed
+     commit on `release/v1` means `commit-signatures` was bypassed or changed. Tell the other
+     maintainers. Look at the pull request that brought the commit in, and at whether it changed
      `scripts/check-commit-signatures.sh`, `scripts/pr-commits.sh` or `.github/workflows/`. Go on
      only when the maintainers have reviewed the commit's diff (`git show <sha>`) and agreed it is
      genuine, and say so in the release pull request. Otherwise revert it through a reviewed pull
@@ -269,8 +270,9 @@ Betas are released from `release/v1` and get the npm dist-tag `beta`. The exampl
    ```
 
    The checks are the `CI` workflow's jobs (`lint`, `native-tests`, `wasm-tests`,
-   `browser-tests`, `interop`, `build`, `changelog`, `package`), `commitlint` and `validate`
-   (`Authenticate commits`). If one fails, fix it on the branch, re-sign
+   `browser-tests`, `interop`, `build`, `changelog`, `package`), and the `commit-messages` and
+   `commit-signatures` statuses (the `Commit messages` and `Authenticate commits` workflows). If
+   one fails, fix it on the branch, re-sign
    ([section 6](#6-unsigned-local-commits-reword-and-re-sign)), and push the rewritten branch
    with `git push --force-with-lease origin release-1.0.0-beta.1`. Then wait again.
    Don't tag a commit that isn't green: the workflow's `verify` job refuses it anyway (`No
@@ -549,14 +551,14 @@ npm dist-tag add @polymesh/dart-wasm@<good version> latest     # or beta
 
 Commits may be made locally **unsigned**, for example by anyone working for a maintainer, because a
 signed commit needs a FIDO touch. Before anything is pushed, the maintainer re-signs every commit
-on the branch. `authenticate-commits`
-fails any commit not signed by a key in `ALLOWED_COMMIT_SIGNERS`, and `commitlint` fails any commit
-whose message breaks the rules.
+on the branch. `commit-signatures` fails any commit not signed by a key in `ALLOWED_COMMIT_SIGNERS`
+or `ALLOWED_COMMIT_GPG_KEYS`, and `commit-messages` fails any commit whose message breaks the
+rules.
 
 Run these from the branch, with `<base>` the branch the pull request will go into (for example
 `origin/release/v1`):
 
-1. Lint the messages first, the same check as CI's `commitlint` job:
+1. Lint the messages first, the same check as CI's `commit-messages` status:
 
    ```bash
    git fetch origin
@@ -581,7 +583,8 @@ Run these from the branch, with `<base>` the branch the pull request will go int
    amend still signs, so each commit takes one touch. Then push the rewritten branch with
    `git push --force-with-lease origin <branch>`.
 
-3. Check every commit is signed with an allowed key, the same check as CI's `validate` job:
+3. Check every commit is signed with an allowed key, the same check as CI's `commit-signatures`
+   status:
 
    ```bash
    git -c gpg.ssh.allowedSignersFile="$HOME/.config/dart-wasm/commit-signers" \
@@ -593,8 +596,6 @@ Run these from the branch, with `<base>` the branch the pull request will go int
    Expect `All <n> commits in origin/release/v1..HEAD (pre-v1 commits excluded) are signed by an
    allowed key.` Then push.
 
-GitHub's own signatures fail `authenticate-commits`: commits made in the web editor, commits made by
-GitHub's merge buttons, and pull requests from Dependabot. Dependabot pull requests also get no
-repository variables, so `ALLOWED_COMMIT_SIGNERS` is empty for them and the check fails with
-`missing or has no keys`. To take such a change, make it again as your own signed commit, in your
-own pull request.
+GitHub's own signatures fail `commit-signatures`: commits made in the web editor, commits made by
+GitHub's merge buttons, and pull requests from Dependabot. To take such a change, make it again
+as your own signed commit, in your own pull request.

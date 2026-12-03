@@ -44,7 +44,7 @@ outside the repository are.
 | `build` job with no secrets and no caches, built `--locked`; `publish` builds nothing | workflow | Third-party build code reading publishing credentials, and dependency drift |
 | Provenance (`npm publish --provenance`, on a public repository) | npm and Sigstore | Lets users check that a tarball came from this repository, workflow and commit |
 | `verify` job: the tag's signature and commit, the version, the branch, a green CI run, the changelog section | workflow (defence in depth) | Mistakes: a wrong branch or version, an unsigned tag, an untested commit, missing notes. It doesn't stop an attacker who can edit the workflow. |
-| `Authenticate commits` (`validate`) and `Commit messages` (`commitlint`), required on `main` and `release/v1` | GitHub | Mistakes, and unsigned commits from honest contributors. They run on `pull_request`, so they run the pull request's own workflow file and scripts, and a pull request can change its own check: they aren't the boundary. `pull_request_target`, which would run the base branch's, is blocked by default on public repositories since 2 December 2026. |
+| `Authenticate commits` and `Commit messages`, as the `commit-signatures` and `commit-messages` commit statuses required on `main` and `release/v1`; the Actions policy allowing `pull_request_target` for these two workflows only | GitHub | Unsigned or unknown-signed commits, and bad commit messages, from anyone who can't merge. They run on `pull_request_target`, so the workflow and scripts are the target branch's and a pull request can't change the check that runs on it; they never run the pull request's code. They don't stop someone with write access, who can post a status of the same name from their own workflow, or an admin who merges past them. |
 | [The range check](#the-range-check), run by the tagging maintainer and again by the approving maintainer, from the last release's tree, with their own copy of the commit-signer list | the maintainers | Unsigned or unknown-signed commits, and commits that no other writer approved, reaching a release, including through a pull request that changed CI's own checks |
 
 The boundary for the code is therefore review plus the local range check; the boundary for the
@@ -83,9 +83,10 @@ check prints the `git fetch` command), and a failed or malformed GitHub look-up 
 commit, and its approval would cover them all. A hotfix merged into `main` first is covered by the
 reviewed pull request that brings it into `release/v1`.
 
-CI's commit checks run a pull request's own scripts, so a pull request can change them. The range
-check is run instead from the last release's tree, so a pull request since then can't change it: a
-change to the check takes effect one release later, after it has itself been checked.
+CI's commit checks run the target branch's scripts, but a merged pull request changes them for
+the next one, and an admin can merge past them. The range check is run from the last release's
+tree, so a pull request since then can't change it: a change to the check takes effect one
+release later, after it has itself been checked.
 
 What it doesn't prove: that anyone read each commit. An approval shows only that a writer other
 than the authors approved a head containing the commit, and one approval of a large pull request
