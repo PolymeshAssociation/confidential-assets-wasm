@@ -1,14 +1,20 @@
 [package]
 name = "polymesh-dart-wasm"
-version = "1.1.0"
+version = "0.1.0"
 edition = "2021"
 description = "WebAssembly bindings for Polymesh DART"
 authors = ["Polymesh Labs"]
 license = "GPL-3.0"
-repository = "https://github.com/PolymeshAssociation/polymesh-dart"
+repository = "https://github.com/PolymeshAssociation/confidential-assets-wasm"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
+
+# The client's wasm tests build only with the client: without it the suite would be empty, which
+# scripts/check-tests-ran.sh rejects. Run them with `npm run test:wasm:client`.
+[[test]]
+name = "wasm_client"
+required-features = ["polymesh-client"]
 
 [patch.crates-io]
 # Curve tree dependencies
@@ -16,7 +22,6 @@ crate-type = ["cdylib", "rlib"]
 #curve_tree_relations = { package = "relations", path = "../curve-trees/relations" }
 #ark-ec-divisors = { package = "ark-ec-divisors", path = "../curve-trees/ark-ec-divisors"}
 #ark-dlog-gadget = { package = "ark-dlog-gadget", path = "../curve-trees/ark-dlog-gadget"}
-# If want to pull code for curve-trees from git, comment above 2 relations and uncomment below 2
 curve_tree_bulletproofs = { package = "bulletproofs", git = "https://github.com/PolymeshAssociation/curve-trees", tag = "dart-v1.0.1" }
 curve_tree_relations = { package = "relations", git = "https://github.com/PolymeshAssociation/curve-trees", tag = "dart-v1.0.1" }
 ark-ec-divisors = { package = "ark-ec-divisors", git = "https://github.com/PolymeshAssociation/curve-trees", tag = "dart-v1.0.1" }
@@ -57,7 +62,6 @@ polymesh-dart-common = { git = "https://github.com/PolymeshAssociation/polymesh-
 ark-serialize = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 ark-ec = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 ark-host-msm = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
-#ark-host-msm-impl = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 ark-host-hash-to-curve = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 ark-host-hash-to-curve-impl = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 ark-ff = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
@@ -70,12 +74,11 @@ ark-curve25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebr
 ark-ed25519 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 ark-secp256k1 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 ark-secq256k1 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
-#ark-bn254 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 ark-bls12-381 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra.git", tag = "dart-v1.0.1" }
 
 [dependencies]
 # DART Assets
-polymesh-dart = { version = "1.0.1", default-features = false, features = [
+polymesh-dart = { version = "1.1.0", default-features = false, features = [
   "std",
   "asm",
   "serde",
@@ -86,7 +89,9 @@ polymesh-dart = { version = "1.0.1", default-features = false, features = [
 
 async-trait = { version = "0.1", optional = true }
 futures-util = { version = "0.3.31", optional = true }
-tokio = { version = "1", default-features = false, optional = true }
+# Generates the Polymesh chain API (src/polymesh_api.rs) from metadata/polymesh-v8.2.1.scale.
+polymesh-api-codegen-macro = { version = "3.8.0", optional = true }
+serde-big-array = { version = "0.4.1", optional = true }
 
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
@@ -109,56 +114,86 @@ thiserror = "1.0"
 
 # Other dependencies
 codec = { package = "parity-scale-codec", version = "3.2.2", default-features = false }
-bounded-collections = { version = "0.3.2", default-features = false }
+# The signer's bounded asset keys (src/client/signer.rs).
+bounded-collections = { version = "0.3.2", default-features = false, optional = true }
 
-rand_core = { version = "0.6", default-features = false }
-rand_chacha = { version = "0.3", default-features = false }
 hex = { version = "0.4.3", default-features = false, features = ["alloc"] }
+# SS58 addresses: base58, and the Blake2b-512 checksum.
+bs58 = { version = "0.5.1", default-features = false, features = ["alloc"] }
+blake2 = { version = "0.10.6", default-features = false }
 zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
+# BIP-39 mnemonics. `std` brings NFKD normalisation.
+bip39 = { version = "2.2.2", default-features = false, features = ["std", "zeroize"] }
+# DART key file (docs/KEY_FILE_FORMAT.md): scrypt + XSalsa20-Poly1305, base64 payload.
+scrypt = { version = "0.11.0", default-features = false }
+crypto_secretbox = { version = "0.1.1", default-features = false, features = ["salsa20"] }
+base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
+# Checking that a public key's bytes are a valid curve point (src/keys.rs).
+ark-ec = { version = "0.5", default-features = false }
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"
+# Recomputing the key derivation from its specification (tests/wasm_keys_derivation.rs), and a
+# DART serialization error in a recovery test (src/recovery/mod.rs).
+ark-pallas = { version = "0.5", default-features = false, features = ["curve"] }
+ark-ff = { version = "0.5", default-features = false }
+ark-serialize = { version = "0.5", default-features = false }
+# Recomputing the derivation from the specification's construction (tests/wasm_keys_derivation.rs).
+hkdf = "0.12.4"
+sha2 = "0.10.9"
+pbkdf2 = { version = "0.12.2", default-features = false, features = ["hmac"] }
+unicode-normalization = "0.1.25"
+# A seeded RNG, so the receiver fixtures regenerate byte for byte (src/test_support/fixtures.rs).
+rand_chacha = "0.3.1"
+# A test-only `DartLimits` with wider asset key limits (src/core/decrypt.rs).
+scale-info = { version = "2.11.6", default-features = false, features = ["derive"] }
+# Reads the checked-in chain metadata in its test (src/polymesh_api.rs).
+frame-metadata = "15.1.0"
 
 # native:
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-polymesh-api = { version = "3.13.1", features = ["serde", "polymesh_v8"], optional = true }
-polymesh-api-client = { version = "3.11.1", optional = true }
+polymesh-api-client = { version = "3.15.1", features = ["polymesh_v8"], optional = true }
 
 # web:
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-polymesh-api = { version = "3.13.1", default-features = false, features = [
+polymesh-api-client = { version = "3.15.1", default-features = false, features = [
   "polymesh_v8",
-  "wasm",
-  "serde",
-], optional = true }
-polymesh-api-client = { version = "3.11.1", default-features = false, features = [
   "v14",
   "wasm",
   "serde",
 ], optional = true }
 
 [features]
-default = ["decode_checks"]
-#default = ["polymesh-client"]
+default = ["console_error_panic_hook"]
 
-# Enables extra verification of decoded structures.
-decode_checks = []
+# Generate the client's chain API from a running node's metadata (`POLYMESH_NODE_URL`, default
+# `ws://localhost:9944`) instead of the checked-in `metadata/polymesh-v8.2.1.scale`.
+download_metadata = ["polymesh-client", "polymesh-api-codegen-macro/download_metadata"]
 
-# Enable this feature to compile against a dev-chain.
-download_metadata = ["polymesh-api/download_metadata"]
+# Not a public feature: the generated chain API (src/polymesh_api.rs) derives serde traits under
+# `cfg(feature = "serde")`, which polymesh-api-client needs. `polymesh-client` enables it.
+serde = ["dep:serde-big-array", "codec/serde"]
 
 # Enable `PolymeshClient` support.
 polymesh-client = [
-  "download_metadata",
+  "serde",
   "polymesh-api-client",
-  "polymesh-api",
+  "polymesh-api-codegen-macro",
   "polymesh-dart/async_tree",
   "async-trait",
+  "bounded-collections",
   "futures-util",
-  "tokio",
 ]
+
+# Development-chain helpers on `PolymeshClient`: `onboardSigner` and `onboardConfidentialRoles`,
+# which Alice (the dev chain's sudo key and trusted claim issuer) signs.
+dev-helpers = ["polymesh-client"]
 
 [profile.release]
 # Optimize for small code size
 opt-level = "s"
 lto = true
+
+[profile.test]
+# Proof-generating tests are very slow unoptimised.
+opt-level = 3

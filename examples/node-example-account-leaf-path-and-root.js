@@ -1,13 +1,14 @@
-// Node.js example for using Polymesh DART WASM
-// Run with: node examples/node-example.js
+// Node.js example: build a path to a leaf of the account curve tree from individual chain reads,
+// and check it against the path PolymeshClient reads in one call.
+// Run with: node examples/node-example-account-leaf-path-and-root.js
 
-//const WebSocket = require('ws');
 Object.assign(global, { WebSocket: require('ws') });
 
+// The Node.js build with PolymeshClient: `npm run build:node:client`.
 const {
     PolymeshClient,
     AccountLeafPathBuilder
-} = require('../pkg-node/polymesh_dart_wasm.js');
+} = require('../pkg-node-client/polymesh_dart_wasm.js');
 
 console.log('=== Polymesh DART WASM Node.js Example ===\n');
 
@@ -27,16 +28,19 @@ async function main() {
     const leaf = 0n;
     console.log('Get the path to the account leaf: ', leaf);
     const accountLeafPathAndRoot = await accountCurveTree.getLeafPathAndRoot(leaf);
-    const blockNumber = accountLeafPathAndRoot.getBlockNumber();
+    const blockNumber = accountLeafPathAndRoot.rootBlock();
 
     // Test account leaf path builder
-    const accountLeafPathBuilder = new AccountLeafPathBuilder(leaf, 4, blockNumber);
+    // The chain grows the tree as it fills: read its height at the same block.
+    const height = await client.getAccountTreeHeight(blockNumber);
+    console.log('   Tree height at block', blockNumber, ':', height);
+    const accountLeafPathBuilder = new AccountLeafPathBuilder(leaf, height, blockNumber);
     console.log('   ✓ Created account leaf path builder: ', accountLeafPathBuilder);
 
     // Query the chain for the required leaves.
-    const minLeafIndex = accountLeafPathBuilder.getMinLeafIndex();
-    const maxLeafIndex = accountLeafPathBuilder.getMaxLeafIndex();
-    console.log(`   Need leaves in range [${minLeafIndex}, ${maxLeafIndex}]`);
+    const minLeafIndex = accountLeafPathBuilder.minLeafIndex();
+    const maxLeafIndex = accountLeafPathBuilder.maxLeafIndex();
+    console.log(`   Need leaves in range [${minLeafIndex}, ${maxLeafIndex})`); // the maximum is exclusive
     for (let index = minLeafIndex; index < maxLeafIndex; index++) {
         const leaf = await client.getAccountLeaf(index, blockNumber);
         console.log(`   got leaf: ${index} => ${leaf}`);
@@ -45,7 +49,7 @@ async function main() {
     }
 
     // Query the chain for the required inner nodes.
-    const nodeLocations = accountLeafPathBuilder.getNodeLocations();
+    const nodeLocations = accountLeafPathBuilder.nodeLocations();
     for (let i = 0; i < nodeLocations.length; i++) {
         const location = nodeLocations[i];
         console.log(`   node ${i} at location ${location}`);
@@ -66,20 +70,13 @@ async function main() {
 
     // Build the path with root.
     console.log('Building the account leaf path with root...');
-    const accountLeafPathAndRoot3 = accountLeafPathBuilder.buildLeafPathWithRoot();
+    const builtLeafPathAndRoot = accountLeafPathBuilder.buildLeafPathWithRoot();
     console.log('   ✓ Built account leaf path with root');
 
     // Check that the built path matches the retrieved path.
     console.log('Checking that the built path matches the retrieved path...');
-    const bytes1 = accountLeafPathAndRoot.toBytes();
-    const bytes3 = accountLeafPathAndRoot3.toBytes();
-    if (bytes1.length !== bytes3.length) {
-        throw new Error('Built path does not match retrieved path (length mismatch)');
-    }
-    for (let i = 0; i < bytes1.length; i++) {
-        if (bytes1[i] !== bytes3[i]) {
-            throw new Error('Built path does not match retrieved path (byte mismatch)');
-        }
+    if (builtLeafPathAndRoot.toHex() !== accountLeafPathAndRoot.toHex()) {
+        throw new Error('Built path does not match retrieved path');
     }
     console.log('   ✓ Built path matches retrieved path');
 
@@ -87,4 +84,7 @@ async function main() {
     process.exit(0);
 }
 
-main();
+main().catch((e) => {
+    console.error('   ✗ Error:', e);
+    process.exit(1);
+});

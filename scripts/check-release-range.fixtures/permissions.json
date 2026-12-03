@@ -1,0 +1,18 @@
+{
+  "Neopallium": {
+    "permission": "admin",
+    "role_name": "admin",
+    "user": {
+      "login": "Neopallium",
+      "type": "User"
+    }
+  },
+  "octocat": {
+    "permission": "read",
+    "role_name": "read",
+    "user": {
+      "login": "octocat",
+      "type": "User"
+    }
+  }
+}

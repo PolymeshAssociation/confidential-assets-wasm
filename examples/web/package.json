@@ -1,0 +1,5 @@
+{
+    "//": "The browser example is an ES module: node --check and tsc read it as one.",
+    "type": "module",
+    "private": true
+}

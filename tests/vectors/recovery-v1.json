@@ -1,0 +1,156 @@
+{
+  "description": "Polymesh DART account state recovery test vectors (polymesh-dart-wasm, DART 1.1.0). Each entry of `states` is the initial account asset state that registering an account for an asset creates: the account keys are derived from `mnemonic` (BIP-39, empty passphrase) at path m/44'/595'/{account}'/0/0 and registered as identity `did` for asset `assetId` with nullifier counter `counter`. `commitmentHex` is that state's commitment, the account curve tree leaf the registration inserts. `nullifiers[i].nullifierHex` is the nullifier of the account's state after `index` state changes: index 0 is the initial state's own nullifier, which the account's first state-changing transaction publishes, and each later state change publishes the next one, whatever its type, amount or balance. Commitments and nullifiers are `0x` + the lowercase hex of their 32-byte SCALE encoding (a compressed Pallas point), as the chain and the indexer store them. `prefix` is the nullifier prefix used for bucketed lookups: the first two bytes of that encoding read as a big-endian unsigned 16-bit integer (0 to 65535), so `prefix` written as four hex digits is the first four hex digits after `0x`.",
+  "version": 1,
+  "states": [
+    {
+      "account": 0,
+      "assetId": 1,
+      "commitmentHex": "0xdae5a0648c56b9efdb0283d35190d78f3c9219cb5463abe6e7598cab28b3d7bc",
+      "counter": 0,
+      "did": "0x0101010101010101010101010101010101010101010101010101010101010101",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "nullifiers": [
+        {
+          "index": 0,
+          "nullifierHex": "0x27f4167151c43b748e7416d8e88287b9ddca8041c412fa4d7eec2b55727c5020",
+          "prefix": 10228
+        },
+        {
+          "index": 1,
+          "nullifierHex": "0xe63374ce911b28cab41b7546fa7466ae2915b481a6fe610243fbaa8194eb92a1",
+          "prefix": 58931
+        },
+        {
+          "index": 2,
+          "nullifierHex": "0x6b62d95ea216be399fb67e23fb575cc57a2cf807e946cd5c3627fad2626d1f10",
+          "prefix": 27490
+        },
+        {
+          "index": 3,
+          "nullifierHex": "0xff4f21b6608d5b3da2b70b51318e8c9a6b24d7cbcb8449b9406d29a818f54eab",
+          "prefix": 65359
+        }
+      ]
+    },
+    {
+      "account": 0,
+      "assetId": 1,
+      "commitmentHex": "0xbf01281bfe50d2810d5e2b9978e3d1a0cc87a245d8bc21b9d54f6491d5b1d095",
+      "counter": 1,
+      "did": "0x0101010101010101010101010101010101010101010101010101010101010101",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "nullifiers": [
+        {
+          "index": 0,
+          "nullifierHex": "0x08c9721dfb99c275b955de240a4af70b5715436e868f70b3d90f3fbc77c7f4ab",
+          "prefix": 2249
+        },
+        {
+          "index": 1,
+          "nullifierHex": "0x735f5a8a6a2e25af7de4a2c1fc8d33aa6cf45650cbf64fa75188fbfdf28037ab",
+          "prefix": 29535
+        },
+        {
+          "index": 2,
+          "nullifierHex": "0x835923ded19f60624974e000939f997c6634f5b3818099ae054f0dca31bf22b2",
+          "prefix": 33625
+        },
+        {
+          "index": 3,
+          "nullifierHex": "0x54b8cd4e0f7e14fadf665947a9a63d0d3820019456cc5a6a7f781a2699caf2a6",
+          "prefix": 21688
+        }
+      ]
+    },
+    {
+      "account": 0,
+      "assetId": 4294967295,
+      "commitmentHex": "0x74c3fb06cd771f52ed8379f5d1fe90d01552a30b250201bb97b9b247de4e6d38",
+      "counter": 0,
+      "did": "0x0101010101010101010101010101010101010101010101010101010101010101",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "nullifiers": [
+        {
+          "index": 0,
+          "nullifierHex": "0x7b9262f0cc8d0fc43db78152201166539709b99dfe7c84450a3e27e5372ba6bf",
+          "prefix": 31634
+        },
+        {
+          "index": 1,
+          "nullifierHex": "0x8f9616ad4b47880c5b5b4beee466bc13b9ca5c773bc6032f0495184777cd4201",
+          "prefix": 36758
+        },
+        {
+          "index": 2,
+          "nullifierHex": "0xf8b6c67ca1ea4a953f5ae6dae14de0aeda460b9e31d74a91de0419fdd16cb429",
+          "prefix": 63670
+        },
+        {
+          "index": 3,
+          "nullifierHex": "0xb7a664322df8d050b822830f7465e4e7270a828a4c785a274249e775a0e1f785",
+          "prefix": 47014
+        }
+      ]
+    },
+    {
+      "account": 0,
+      "assetId": 4294967295,
+      "commitmentHex": "0xa5401e3709344ccfa7e9f9a66db0b45dc21213b5a4d844f01980f0c3c7b8c51c",
+      "counter": 1,
+      "did": "0x0101010101010101010101010101010101010101010101010101010101010101",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "nullifiers": [
+        {
+          "index": 0,
+          "nullifierHex": "0x5cc229767f60074867dacf93e026cdabf2aa2fc08ffc92cdb16d38041575d036",
+          "prefix": 23746
+        },
+        {
+          "index": 1,
+          "nullifierHex": "0xd10fd332375d06ebe0346e88944969978356095e7f08229136039a45e49d9ab2",
+          "prefix": 53519
+        },
+        {
+          "index": 2,
+          "nullifierHex": "0xfd66fed7ea1cab3c113ce4774f50b5ee698de938bf8bc6b381307e8a2046a512",
+          "prefix": 64870
+        },
+        {
+          "index": 3,
+          "nullifierHex": "0x21c76a5f46e7db365a721effeea1323d6b8bbbb6d20187291e7aed97e1a8fb93",
+          "prefix": 8647
+        }
+      ]
+    },
+    {
+      "account": 0,
+      "assetId": 1,
+      "commitmentHex": "0xfe84227f0ceceac1b52809e232fa27b66bf27e29a6b096ce5fa5d3fd52422c1e",
+      "counter": 0,
+      "did": "0x0202020202020202020202020202020202020202020202020202020202020202",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "nullifiers": [
+        {
+          "index": 0,
+          "nullifierHex": "0xee9f7f7e62a81554158013d02b9cde49164676d3a4bc9a13ce1f41da941b0da7",
+          "prefix": 61087
+        },
+        {
+          "index": 1,
+          "nullifierHex": "0x6f6f4399b19c10e24f095fecfa291099e45fe0d9ab5a55da600ba38b8d296e83",
+          "prefix": 28527
+        },
+        {
+          "index": 2,
+          "nullifierHex": "0x5d71ed34434738a16f8229ad71e61580a9d72f93dc04776d660547163ab6d1b6",
+          "prefix": 23921
+        },
+        {
+          "index": 3,
+          "nullifierHex": "0x77505ea6dd4cbfaff4da0b08219c632c1753a6f4a750a96fc58d7ea6d66eca97",
+          "prefix": 30544
+        }
+      ]
+    }
+  ]
+}

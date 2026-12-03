@@ -1,10 +1,10 @@
-use codec::{Decode, Encode};
 use polymesh_dart::{
     InstantReceiverAffirmationProof as NativeInstantReceiverAffirmationProof,
     InstantSenderAffirmationProof as NativeInstantSenderAffirmationProof,
     MediatorAffirmationProof as NativeMediatorAffirmationProof,
     ReceiverAffirmationProof as NativeReceiverAffirmationProof,
     ReceiverClaimProof as NativeReceiverClaimProof,
+    ReceiverRevertAffirmationProof as NativeReceiverRevertAffirmationProof,
     SenderAffirmationProof as NativeSenderAffirmationProof,
     SenderCounterUpdateProof as NativeSenderCounterUpdateProof,
     SenderRevertAffirmationProof as NativeSenderRevertAffirmationProof,
@@ -20,14 +20,12 @@ use wasm_bindgen::prelude::*;
 /// # Example
 /// ```javascript
 /// // Generate sender affirmation proof
-/// const proof = issuerAccountState.senderAffirmProof(
+/// const proof = issuerAccountState.senderAffirmationProof(
 ///   issuerKeys,
 ///   accountPath,
-///   settlementRef,
-///   legId,
+///   { settlementRef, legId },
 ///   encryptedLeg,
-///   assetId,
-///   amount
+///   { assetId, amount },
 /// );
 ///
 /// // Submit the affirmation
@@ -38,87 +36,8 @@ pub struct SenderAffirmationProof {
     pub(crate) inner: NativeSenderAffirmationProof,
 }
 
-#[wasm_bindgen]
-impl SenderAffirmationProof {
-    /// Exports the proof as a SCALE-encoded byte array.
-    ///
-    /// This is useful for storing or transmitting the proof in a compact binary format.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = proof.toBytes();
-    /// // Store or transmit bytes
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Imports a proof from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Returns
-    /// A `SenderAffirmationProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded sender affirmation proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = SenderAffirmationProof.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<SenderAffirmationProof, JsValue> {
-        let inner = NativeSenderAffirmationProof::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!("Failed to decode sender affirmation proof: {}", e))
-        })?;
-        Ok(SenderAffirmationProof { inner })
-    }
-
-    /// Exports the proof as a hex-encoded string.
-    ///
-    /// # Returns
-    /// A hex string (without "0x" prefix) representing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const hexString = proof.toHex();
-    /// console.log(hexString); // "a1b2c3..."
-    /// ```
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Imports a proof from a hex-encoded string.
-    ///
-    /// # Arguments
-    /// * `hex_str` - A hex string representing the SCALE-encoded proof (with or without "0x" prefix).
-    ///
-    /// # Returns
-    /// A `SenderAffirmationProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the string is not valid hex.
-    /// * Throws an error if the decoded bytes are not a valid sender affirmation proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = SenderAffirmationProof.fromHex("a1b2c3...");
-    /// // or with 0x prefix
-    /// const proof2 = SenderAffirmationProof.fromHex("0xa1b2c3...");
-    /// ```
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<SenderAffirmationProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-}
+wasm_codec!(SenderAffirmationProof, inner: NativeSenderAffirmationProof, "sender affirmation proof");
+proof_accessors!(SenderAffirmationProof, inner, leg);
 
 /// Zero-knowledge proof that the receiver affirms a settlement leg.
 ///
@@ -129,14 +48,12 @@ impl SenderAffirmationProof {
 /// # Example
 /// ```javascript
 /// // Generate receiver affirmation proof
-/// const proof = investorAccountState.receiverAffirmProof(
+/// const proof = investorAccountState.receiverAffirmationProof(
 ///   investorKeys,
 ///   accountPath,
-///   settlementRef,
-///   legId,
+///   { settlementRef, legId },
 ///   encryptedLeg,
-///   assetId,
-///   amount
+///   { assetId, amount },
 /// );
 ///
 /// // Submit the affirmation
@@ -147,90 +64,15 @@ pub struct ReceiverAffirmationProof {
     pub(crate) inner: NativeReceiverAffirmationProof,
 }
 
-#[wasm_bindgen]
-impl ReceiverAffirmationProof {
-    /// Exports the proof as a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = proof.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Imports a proof from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Returns
-    /// A `ReceiverAffirmationProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded receiver affirmation proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = ReceiverAffirmationProof.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<ReceiverAffirmationProof, JsValue> {
-        let inner = NativeReceiverAffirmationProof::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to decode receiver affirmation proof: {}",
-                e
-            ))
-        })?;
-        Ok(ReceiverAffirmationProof { inner })
-    }
-
-    /// Exports the proof as a hex-encoded string.
-    ///
-    /// # Returns
-    /// A hex string (without "0x" prefix) representing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const hexString = proof.toHex();
-    /// ```
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Imports a proof from a hex-encoded string.
-    ///
-    /// # Arguments
-    /// * `hex_str` - A hex string representing the SCALE-encoded proof (with or without "0x" prefix).
-    ///
-    /// # Returns
-    /// A `ReceiverAffirmationProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the string is not valid hex.
-    /// * Throws an error if the decoded bytes are not a valid receiver affirmation proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = ReceiverAffirmationProof.fromHex("a1b2c3...");
-    /// ```
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<ReceiverAffirmationProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-}
+wasm_codec!(ReceiverAffirmationProof, inner: NativeReceiverAffirmationProof, "receiver affirmation proof");
+proof_accessors!(ReceiverAffirmationProof, inner, leg);
 
 /// Zero-knowledge proof for claiming assets from a settlement leg.
 ///
-/// After a settlement leg has been affirmed by both sender and receiver, the receiver
-/// generates this proof to claim the transferred assets. This updates the receiver's
-/// on-chain balance commitment. The proof is submitted via the `receiverClaim` transaction.
+/// Once the settlement has executed (every party of every leg, mediators included, has
+/// affirmed), the receiver generates this proof to claim the leg amount. This updates the
+/// receiver's on-chain balance commitment. The proof is submitted via the `receiverClaim`
+/// transaction.
 ///
 /// # Example
 /// ```javascript
@@ -238,11 +80,9 @@ impl ReceiverAffirmationProof {
 /// const proof = investorAccountState.receiverClaimProof(
 ///   investorKeys,
 ///   accountPath,
-///   settlementRef,
-///   legId,
+///   { settlementRef, legId },
 ///   encryptedLeg,
-///   assetId,
-///   amount
+///   { assetId, amount },
 /// );
 ///
 /// // Submit the claim
@@ -253,87 +93,14 @@ pub struct ReceiverClaimProof {
     pub(crate) inner: NativeReceiverClaimProof,
 }
 
-#[wasm_bindgen]
-impl ReceiverClaimProof {
-    /// Exports the proof as a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = proof.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
+wasm_codec!(ReceiverClaimProof, inner: NativeReceiverClaimProof, "receiver claim proof");
+proof_accessors!(ReceiverClaimProof, inner, leg);
 
-    /// Imports a proof from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Returns
-    /// A `ReceiverClaimProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded receiver claim proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = ReceiverClaimProof.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<ReceiverClaimProof, JsValue> {
-        let inner = NativeReceiverClaimProof::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!("Failed to decode receiver claim proof: {}", e))
-        })?;
-        Ok(ReceiverClaimProof { inner })
-    }
-
-    /// Exports the proof as a hex-encoded string.
-    ///
-    /// # Returns
-    /// A hex string (without "0x" prefix) representing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const hexString = proof.toHex();
-    /// ```
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Imports a proof from a hex-encoded string.
-    ///
-    /// # Arguments
-    /// * `hex_str` - A hex string representing the SCALE-encoded proof (with or without "0x" prefix).
-    ///
-    /// # Returns
-    /// A `ReceiverClaimProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the string is not valid hex.
-    /// * Throws an error if the decoded bytes are not a valid receiver claim proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = ReceiverClaimProof.fromHex("a1b2c3...");
-    /// ```
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<ReceiverClaimProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-}
-
-/// Zero-knowledge proof for updating the sender's counter after leg affirmation.
+/// Zero-knowledge proof that finishes the sender's leg after the settlement has executed.
 ///
-/// After the sender has affirmed a settlement leg, they may need to update their counter
-/// if there are changes to the settlement. This proof allows updating the counter without
-/// revealing sensitive information. Submitted via the `senderCounterUpdate` transaction.
+/// It takes away the pending transaction counter that the sender's affirmation added; the balance
+/// is unchanged, as the affirmation already took the leg amount. Submitted via the
+/// `senderCounterUpdate` transaction.
 ///
 /// # Example
 /// ```javascript
@@ -341,11 +108,9 @@ impl ReceiverClaimProof {
 /// const proof = issuerAccountState.senderCounterUpdateProof(
 ///   issuerKeys,
 ///   accountPath,
-///   settlementRef,
-///   legId,
+///   { settlementRef, legId },
 ///   encryptedLeg,
-///   assetId,
-///   amount
+///   { assetId, amount },
 /// );
 ///
 /// // Submit the counter update
@@ -356,102 +121,36 @@ pub struct SenderCounterUpdateProof {
     pub(crate) inner: NativeSenderCounterUpdateProof,
 }
 
-#[wasm_bindgen]
-impl SenderCounterUpdateProof {
-    /// Exports the proof as a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = proof.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Imports a proof from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Returns
-    /// A `SenderCounterUpdateProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded sender counter update proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = SenderCounterUpdateProof.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<SenderCounterUpdateProof, JsValue> {
-        let inner = NativeSenderCounterUpdateProof::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to decode sender counter update proof: {}",
-                e
-            ))
-        })?;
-        Ok(SenderCounterUpdateProof { inner })
-    }
-
-    /// Exports the proof as a hex-encoded string.
-    ///
-    /// # Returns
-    /// A hex string (without "0x" prefix) representing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const hexString = proof.toHex();
-    /// ```
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Imports a proof from a hex-encoded string.
-    ///
-    /// # Arguments
-    /// * `hex_str` - A hex string representing the SCALE-encoded proof (with or without "0x" prefix).
-    ///
-    /// # Returns
-    /// A `SenderCounterUpdateProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the string is not valid hex.
-    /// * Throws an error if the decoded bytes are not a valid sender counter update proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = SenderCounterUpdateProof.fromHex("a1b2c3...");
-    /// ```
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<SenderCounterUpdateProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-}
+wasm_codec!(SenderCounterUpdateProof, inner: NativeSenderCounterUpdateProof, "sender counter update proof");
+proof_accessors!(SenderCounterUpdateProof, inner, leg);
 
 /// Zero-knowledge proof for reversing a sender's affirmation of a settlement leg.
 ///
-/// If the sender needs to cancel their affirmation before the settlement executes,
-/// they generate this proof to revert their affirmed state. This restores their balance
-/// commitment as if the affirmation never happened. Submitted via the `senderRevert` transaction.
+/// A sender that has affirmed a leg generates this proof to revert the affirmation. It takes
+/// back the leg amount that the affirmation took from the sender's balance, and takes away the
+/// pending transaction counter that the affirmation added.
+///
+/// The chain accepts it only if the sender has affirmed this leg, and only while the settlement
+/// is pending (the revert then **rejects the whole settlement**) or after it was rejected (it then
+/// takes the amount back). Once the settlement has executed the chain refuses it
+/// (`SettlementAlreadyExecuted`), and the sender updates its counter with
+/// `senderCounterUpdateProof()` instead. The other refusals (`AlreadyFinalized`,
+/// `InvalidAffirmationStatusTransition`, `LegNotFound`, ...) are listed on
+/// `AccountAssetState.senderRevertAffirmationProof()` and in the README's "Revert refusals". The
+/// library can't check the settlement's status, so a refused revert still builds a proof: discard
+/// its pending state if the chain refuses the transaction (README "Pending state").
+///
+/// Submit it with `PolymeshSigner.senderRevert()`.
 ///
 /// # Example
 /// ```javascript
 /// // Generate reversal proof
-/// const proof = issuerAccountState.senderRevertProof(
+/// const proof = issuerAccountState.senderRevertAffirmationProof(
 ///   issuerKeys,
 ///   accountPath,
-///   settlementRef,
-///   legId,
+///   { settlementRef, legId },
 ///   encryptedLeg,
-///   assetId,
-///   amount
+///   { assetId, amount },
 /// );
 ///
 /// // Submit the reversal
@@ -462,281 +161,182 @@ pub struct SenderRevertAffirmationProof {
     pub(crate) inner: NativeSenderRevertAffirmationProof,
 }
 
-#[wasm_bindgen]
-impl SenderRevertAffirmationProof {
-    /// Exports the proof as a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = proof.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
+wasm_codec!(SenderRevertAffirmationProof, inner: NativeSenderRevertAffirmationProof, "sender revert affirmation proof");
+proof_accessors!(SenderRevertAffirmationProof, inner, leg);
 
-    /// Imports a proof from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Returns
-    /// A `SenderReversalProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded sender reversal proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = SenderReversalProof.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<SenderRevertAffirmationProof, JsValue> {
-        let inner = NativeSenderRevertAffirmationProof::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to decode sender revert affirmation proof: {}",
-                e
-            ))
-        })?;
-        Ok(SenderRevertAffirmationProof { inner })
-    }
-
-    /// Exports the proof as a hex-encoded string.
-    ///
-    /// # Returns
-    /// A hex string (without "0x" prefix) representing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const hexString = proof.toHex();
-    /// ```
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Imports a proof from a hex-encoded string.
-    ///
-    /// # Arguments
-    /// * `hex_str` - A hex string representing the SCALE-encoded proof (with or without "0x" prefix).
-    ///
-    /// # Returns
-    /// A `SenderRevertAffirmationProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the string is not valid hex.
-    /// * Throws an error if the decoded bytes are not a valid sender revert affirmation proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = SenderRevertAffirmationProof.fromHex("a1b2c3...");
-    /// ```
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<SenderRevertAffirmationProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-}
-
-/// Zero-knowledge proof for mediator affirmation of a settlement.
+/// Zero-knowledge proof for reversing a receiver's affirmation of a settlement leg.
 ///
-/// Mediators (also called auditors) are special parties that can observe and validate
-/// confidential settlements. They generate this proof to affirm a settlement using their
-/// encryption keys. This allows them to audit the settlement without blocking it.
+/// A receiver that has affirmed a leg generates this proof to revert the affirmation. The
+/// receiver's balance is unchanged; the proof takes away the pending transaction counter that the
+/// affirmation added.
+///
+/// The chain accepts it only if the receiver has affirmed this leg, and only while the settlement
+/// is pending (the revert then **rejects the whole settlement**) or after it was rejected (it then
+/// releases the receiver's affirmation). Once the settlement has executed the chain refuses it
+/// (`SettlementAlreadyExecuted`), and the receiver claims the leg instead. The other refusals
+/// (`AlreadyFinalized`, `InvalidAffirmationStatusTransition`, `LegNotFound`, ...) are listed on
+/// `AccountAssetState.receiverRevertAffirmationProof()` and in the README's "Revert refusals".
+/// The library can't check the settlement's status, so a refused revert still builds a proof:
+/// discard its pending state if the chain refuses the transaction (README "Pending state").
+///
+/// Submit it with `PolymeshSigner.receiverRevert()`, or as the
+/// `confidentialAssets.receiverRevertAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
 ///
 /// # Example
 /// ```javascript
-/// // Decrypt and verify the settlement leg as mediator
-/// const decryptedLeg = encryptedLeg.decrypt(mediatorEncryptionKey);
+/// // Generate reversal proof
+/// const proof = investorAccountState.receiverRevertAffirmationProof(
+///   investorKeys,
+///   accountPath,
+///   { settlementRef, legId },
+///   encryptedLeg,
+///   { assetId, amount },
+/// );
 ///
-/// // Mediator generates affirmation proof (implementation dependent on use case)
-/// const proof = ...; // Generated through mediator-specific flow
+/// // Submit the revert
+/// const result = await investor.receiverRevert(proof);
+/// ```
+#[wasm_bindgen]
+pub struct ReceiverRevertAffirmationProof {
+    pub(crate) inner: NativeReceiverRevertAffirmationProof,
+}
+
+wasm_codec!(ReceiverRevertAffirmationProof, inner: NativeReceiverRevertAffirmationProof, "receiver revert affirmation proof");
+proof_accessors!(ReceiverRevertAffirmationProof, inner, leg);
+
+/// Zero-knowledge proof that the sender affirms a settlement leg and sends its amount at once.
+///
+/// Built by `AccountAssetState.instantSenderAffirmationProof()`. The sender's balance goes down by
+/// the leg amount and its pending transaction counter is unchanged: no
+/// `senderCounterUpdateProof()` follows.
+///
+/// The chain accepts it only as the settlement's **last pending affirmation**: every other party
+/// of every leg, mediators included, must have affirmed already, or it fails with
+/// `NotLastPendingAffirmation` (also the error for an unknown, executed or rejected settlement).
+/// The settlement then executes in the same transaction. If this account already affirmed the
+/// leg, it fails with `InvalidAffirmationStatusTransition`, and for a wrong `legId` with
+/// `LegNotFound`. A refused affirmation still pays the transaction fee, so check before building:
+/// `api.query.confidentialAssets.settlementPendingAffirmations(settlementRef)` must be `1`, and
+/// `legAffirmationStatus(settlementRef, legId, 'Sender')` must be `Pending`. The check is a
+/// snapshot: another party can still reject the settlement before the transaction is included.
+/// The library can't see the settlement, so a refused affirmation still builds a proof: discard
+/// its pending state if the chain refuses the transaction (README "Pending state"). See
+/// `AccountAssetState.instantSenderAffirmationProof()`.
+///
+/// Built with a `submitter`, it is instead one leg's sender affirmation in an
+/// `InstantSettlementProof` (`InstantSettlementProofBuilder.addSenderAffirmation()`), which
+/// creates and settles the settlement in one transaction, with none of the conditions above.
+///
+/// Submit it with `PolymeshSigner.instantSenderAffirmation()`, or as the
+/// `confidentialAssets.instantSenderAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
+///
+/// # Example
+/// ```javascript
+/// const proof = issuerAccountState.instantSenderAffirmationProof(
+///   issuerKeys,
+///   accountPath,
+///   { settlementRef, legId },
+///   encryptedLeg,
+///   { assetId, amount },
+/// );
 ///
 /// // Submit the affirmation
-/// const result = await mediator.mediatorAffirmation(proof);
+/// const result = await issuer.instantSenderAffirmation(proof);
+/// ```
+#[wasm_bindgen]
+pub struct InstantSenderAffirmationProof {
+    pub(crate) inner: NativeInstantSenderAffirmationProof,
+}
+
+wasm_codec!(InstantSenderAffirmationProof, inner: NativeInstantSenderAffirmationProof, "instant sender affirmation proof");
+proof_accessors!(InstantSenderAffirmationProof, inner, leg);
+
+/// Zero-knowledge proof that the receiver affirms a settlement leg and receives its amount at
+/// once.
+///
+/// Built by `AccountAssetState.instantReceiverAffirmationProof()`. The receiver's balance goes up
+/// by the leg amount and its pending transaction counter is unchanged: no `receiverClaimProof()`
+/// follows.
+///
+/// The chain accepts it only as the settlement's **last pending affirmation**: every other party
+/// of every leg, mediators included, must have affirmed already, or it fails with
+/// `NotLastPendingAffirmation` (also the error for an unknown, executed or rejected settlement).
+/// The settlement then executes in the same transaction. If this account already affirmed the
+/// leg, it fails with `InvalidAffirmationStatusTransition`, and for a wrong `legId` with
+/// `LegNotFound`. A refused affirmation still pays the transaction fee, so check before building:
+/// `api.query.confidentialAssets.settlementPendingAffirmations(settlementRef)` must be `1`, and
+/// `legAffirmationStatus(settlementRef, legId, 'Receiver')` must be `Pending`. The check is a
+/// snapshot: another party can still reject the settlement before the transaction is included.
+/// The library can't see the settlement, so a refused affirmation still builds a proof: discard
+/// its pending state if the chain refuses the transaction (README "Pending state"). See
+/// `AccountAssetState.instantReceiverAffirmationProof()`.
+///
+/// Built with a `submitter`, it is instead one leg's receiver affirmation in an
+/// `InstantSettlementProof` (`InstantSettlementProofBuilder.addReceiverAffirmation()`), which
+/// creates and settles the settlement in one transaction, with none of the conditions above.
+///
+/// Submit it with `PolymeshSigner.instantReceiverAffirmation()`, or as the
+/// `confidentialAssets.instantReceiverAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
+///
+/// # Example
+/// ```javascript
+/// const proof = investorAccountState.instantReceiverAffirmationProof(
+///   investorKeys,
+///   accountPath,
+///   { settlementRef, legId },
+///   encryptedLeg,
+///   { assetId, amount },
+/// );
+///
+/// // Submit the affirmation
+/// const result = await investor.instantReceiverAffirmation(proof);
+/// ```
+#[wasm_bindgen]
+pub struct InstantReceiverAffirmationProof {
+    pub(crate) inner: NativeInstantReceiverAffirmationProof,
+}
+
+wasm_codec!(InstantReceiverAffirmationProof, inner: NativeInstantReceiverAffirmationProof, "instant receiver affirmation proof");
+proof_accessors!(InstantReceiverAffirmationProof, inner, leg);
+
+/// Zero-knowledge proof that a mediator of a settlement leg accepts or rejects it.
+///
+/// A mediator is a party the asset names, whose affirmation every leg of the asset needs before
+/// the settlement executes; a rejection rejects the settlement. (An auditor only decrypts legs,
+/// and affirms nothing.) The mediator builds this proof with
+/// `AccountKeys.mediatorAffirmationProof()`, which decrypts the leg with its keys first.
+///
+/// # Example
+/// ```javascript
+/// const proof = mediatorKeys.mediatorAffirmationProof(
+///   { settlementRef, legId },
+///   encryptedLeg,
+///   true, // accept
+///   { assetId },
+/// );
+///
+/// // Submit the affirmation
+/// const blockHash = await mediator.mediatorAffirmation(proof);
 /// ```
 #[wasm_bindgen]
 pub struct MediatorAffirmationProof {
     pub(crate) inner: NativeMediatorAffirmationProof,
 }
 
+wasm_codec!(MediatorAffirmationProof, inner: NativeMediatorAffirmationProof, "mediator affirmation proof");
+
 #[wasm_bindgen]
 impl MediatorAffirmationProof {
-    /// Exports the proof as a SCALE-encoded byte array.
-    ///
-    /// # Returns
-    /// A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const bytes = proof.toBytes();
-    /// ```
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Imports a proof from a SCALE-encoded byte array.
-    ///
-    /// # Arguments
-    /// * `bytes` - A `Uint8Array` containing the SCALE-encoded proof.
-    ///
-    /// # Returns
-    /// A `MediatorAffirmationProof` instance.
+    /// Gets the settlement leg this proof affirms or rejects, `{ settlementRef, legId }`, as the
+    /// leg proofs' `legRef()` gives it: `settlementRef` is `0x` + the lowercase hex of the
+    /// 32-byte settlement reference, and `legId` the leg's index in the settlement. A host matches
+    /// it to the chain's mediator affirmation event, and the leg proof builders take it back as
+    /// their `legRef`. It is never `undefined`: a mediator affirmation is always for a leg.
     ///
     /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded mediator affirmation proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = MediatorAffirmationProof.fromBytes(bytes);
-    /// ```
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<MediatorAffirmationProof, JsValue> {
-        let inner = NativeMediatorAffirmationProof::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to decode mediator affirmation proof: {}",
-                e
-            ))
-        })?;
-        Ok(MediatorAffirmationProof { inner })
-    }
-
-    /// Exports the proof as a hex-encoded string.
-    ///
-    /// # Returns
-    /// A hex string (without "0x" prefix) representing the SCALE-encoded proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const hexString = proof.toHex();
-    /// ```
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Imports a proof from a hex-encoded string.
-    ///
-    /// # Arguments
-    /// * `hex_str` - A hex string representing the SCALE-encoded proof (with or without "0x" prefix).
-    ///
-    /// # Returns
-    /// A `MediatorAffirmationProof` instance.
-    ///
-    /// # Errors
-    /// * Throws an error if the string is not valid hex.
-    /// * Throws an error if the decoded bytes are not a valid mediator affirmation proof.
-    ///
-    /// # Example
-    /// ```javascript
-    /// const proof = MediatorAffirmationProof.fromHex("a1b2c3...");
-    /// ```
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<MediatorAffirmationProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-}
-
-/// Zero-knowledge proof that the sender affirms a leg of an instant settlement.
-///
-/// Generated by `AccountAssetState.senderInstantAffirmProof()` and bundled into an `InstantSettlementProof`
-/// with `InstantSettlementProofBuilder`.
-#[wasm_bindgen]
-pub struct InstantSenderAffirmationProof {
-    pub(crate) inner: NativeInstantSenderAffirmationProof,
-}
-
-#[wasm_bindgen]
-impl InstantSenderAffirmationProof {
-    /// Exports the proof as a SCALE-encoded byte array.
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Imports a proof from a SCALE-encoded byte array.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded proof.
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<InstantSenderAffirmationProof, JsValue> {
-        let inner = NativeInstantSenderAffirmationProof::decode(&mut &bytes[..]).map_err(|e| {
-            JsValue::from_str(&format!(
-                "Failed to decode instant sender affirmation proof: {}",
-                e
-            ))
-        })?;
-        Ok(InstantSenderAffirmationProof { inner })
-    }
-
-    /// Exports the proof as a hex string without a "0x" prefix.
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Imports a proof from a hex string, with or without a "0x"/"0X" prefix.
-    ///
-    /// # Errors
-    /// * Throws an error if the string is not valid hex or not a valid proof.
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<InstantSenderAffirmationProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
-    }
-}
-
-/// Zero-knowledge proof that the receiver affirms a leg of an instant settlement.
-///
-/// Generated by `AccountAssetState.receiverInstantAffirmProof()` and bundled into an `InstantSettlementProof`
-/// with `InstantSettlementProofBuilder`.
-#[wasm_bindgen]
-pub struct InstantReceiverAffirmationProof {
-    pub(crate) inner: NativeInstantReceiverAffirmationProof,
-}
-
-#[wasm_bindgen]
-impl InstantReceiverAffirmationProof {
-    /// Exports the proof as a SCALE-encoded byte array.
-    #[wasm_bindgen(js_name = toBytes)]
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.inner.encode()
-    }
-
-    /// Imports a proof from a SCALE-encoded byte array.
-    ///
-    /// # Errors
-    /// * Throws an error if the bytes are not a valid SCALE-encoded proof.
-    #[wasm_bindgen(js_name = fromBytes)]
-    pub fn from_bytes(bytes: &[u8]) -> Result<InstantReceiverAffirmationProof, JsValue> {
-        let inner =
-            NativeInstantReceiverAffirmationProof::decode(&mut &bytes[..]).map_err(|e| {
-                JsValue::from_str(&format!(
-                    "Failed to decode instant receiver affirmation proof: {}",
-                    e
-                ))
-            })?;
-        Ok(InstantReceiverAffirmationProof { inner })
-    }
-
-    /// Exports the proof as a hex string without a "0x" prefix.
-    #[wasm_bindgen(js_name = toHex)]
-    pub fn to_hex(&self) -> String {
-        hex::encode(self.to_bytes())
-    }
-
-    /// Imports a proof from a hex string, with or without a "0x"/"0X" prefix.
-    ///
-    /// # Errors
-    /// * Throws an error if the string is not valid hex or not a valid proof.
-    #[wasm_bindgen(js_name = fromHex)]
-    pub fn from_hex(hex_str: &str) -> Result<InstantReceiverAffirmationProof, JsValue> {
-        let bytes = crate::hex_to_bytes(hex_str)?;
-        Self::from_bytes(&bytes)
+    /// * `Internal` if the object can't be built.
+    #[wasm_bindgen(js_name = legRef, unchecked_return_type = "LegRef")]
+    pub fn leg_ref(&self) -> crate::WasmResult<JsValue> {
+        crate::proof_accessors::leg_ref_to_js(&self.inner.leg_ref)
     }
 }

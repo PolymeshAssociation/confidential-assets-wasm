@@ -1,0 +1,39 @@
+name: Commit messages
+
+# Lints the message of every commit a pull request adds (commitlint.config.js). It runs in CI only:
+# a commit-msg hook would stop the rebase that re-signs a branch before it is pushed.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: commitlint-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  commitlint:
+    runs-on: ubuntu-latest
+    steps:
+      # The whole history: the base, the head and b414b43 must all be present.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install commitlint
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      # The commits are base..head minus the ancestors of b414b43: the 5 pre-v1 commits at the
+      # start of release/v1 (b414b43 and its ancestors) aren't Conventional Commits, and they would
+      # otherwise be linted in a release/v1 -> main PR. scripts/pr-commits.sh gives the reasoning.
+      # Merge commits (`Merge ... into ...`) are skipped by the ignores in commitlint.config.js,
+      # which turns commitlint's default ignores off.
+      - name: Lint the pull request's commit messages
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/lint-commits.sh "$BASE_SHA" "$HEAD_SHA"

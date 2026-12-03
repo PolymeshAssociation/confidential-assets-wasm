@@ -1,18 +1,87 @@
-// Node.js example for using Polymesh DART WASM
-// Run with: node examples/node-example.js
+// Node.js example for using Polymesh DART WASM: a two-leg settlement with a mediator.
+// Run with: node examples/node-example-multi-leg.js
 
-//const WebSocket = require('ws');
+// The client connects over WebSocket, with the `ws` package (a devDependency).
 Object.assign(global, { WebSocket: require('ws') });
 
+// The Node.js build with PolymeshClient and the dev-chain helpers: `npm run build:node:client`.
 const {
-    AccountKeys,
-    generateRandomSeed,
-    AssetState,
+    MasterSeed,
     PolymeshClient,
-    PolymeshSigner,
     SettlementBuilder,
     LegBuilder,
-} = require('../pkg-node/polymesh_dart_wasm.js');
+} = require('../pkg-node-client/polymesh_dart_wasm.js');
+
+// Deterministic test keys, so re-runs reuse the accounts already registered on the dev chain.
+// This is the well-known BIP-39 test mnemonic: never use it for real funds.
+const TEST_MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+const testSeed = MasterSeed.fromMnemonic(TEST_MNEMONIC);
+// Account index of each test role.
+const ISSUER = 0, MEDIATOR = 1, INVESTOR1 = 3, INVESTOR2 = 4;
+
+/** @typedef {import('../pkg-node-client/polymesh_dart_wasm.js').AccountAssetState} AccountAssetState */
+/** @typedef {import('../pkg-node-client/polymesh_dart_wasm.js').AccountStateResult} AccountStateResult */
+
+/**
+ * Prints a decrypted settlement leg, or that the keys can't decrypt it.
+ * @param {import('../pkg-node-client/polymesh_dart_wasm.js').SettlementLeg | undefined} leg
+ */
+function printLeg(leg) {
+    if (leg === undefined) {
+        console.log('   ✗ Could not decrypt leg');
+    } else {
+        console.log('   ✓ Decrypted leg:');
+        console.log('     Role:', leg.role, leg.roleIndex === undefined ? '' : `(index ${leg.roleIndex})`);
+        console.log('     Sender encryption key:', leg.sender?.toHex() ?? '(hidden)');
+        console.log('     Receiver encryption key:', leg.receiver?.toHex() ?? '(hidden)');
+        console.log('     Asset ID:', leg.assetId);
+        console.log('     Amount:', leg.amount.toString());
+    }
+    console.log('');
+}
+
+/**
+ * Returns `value`, or throws if it is `null`: for a value the chain must have by this point,
+ * such as a signer's identity right after onboarding.
+ * @template T
+ * @param {T | null} value
+ * @param {string} what
+ * @returns {T}
+ */
+function required(value, what) {
+    if (value === null) throw new Error(`${what} is missing`);
+    return value;
+}
+
+/**
+ * The leaf index of a registered account state, set by `setLeafIndex` or `commitPendingState`.
+ * @param {AccountAssetState} state
+ */
+function leafIndexOf(state) {
+    const leaf = state.leafIndex();
+    if (leaf === undefined) throw new Error('The account state has no leaf index yet');
+    return leaf;
+}
+
+/**
+ * Submits the transaction of a proof just built from `state`, then commits the state's pending
+ * update at the leaf the transaction inserted, or discards it unless the outcome is unknown.
+ * @param {AccountAssetState} state
+ * @param {() => Promise<AccountStateResult>} submit
+ */
+async function submitAndCommit(state, submit) {
+    let results;
+    try {
+        results = await submit();
+    } catch (e) {
+        // Any code but `Chain` means nothing changed on chain (README "Pending state").
+        if (!(e instanceof Error && 'code' in e && e.code === 'Chain')) state.discardPendingState();
+        throw e;
+    }
+    // Commits only if the leaf the chain inserted is the pending state's commitment.
+    state.commitPendingState(results.leafIndex(), results.commitment());
+    return results;
+}
 
 console.log('=== Polymesh DART WASM Node.js Example ===\n');
 
@@ -36,7 +105,7 @@ async function main() {
         console.log('   No identity found for signer, onboarding account...');
         await client.onboardSigner(issuer);
 
-        issuer_did = await issuer.identity();
+        issuer_did = required(await issuer.identity(), 'The issuer identity');
         console.log('   ✓ Account onboarded DID:', issuer_did);
     } else {
         console.log('   Signer identity DID:', issuer_did);
@@ -51,7 +120,7 @@ async function main() {
         console.log('   No identity found for signer, onboarding account...');
         await client.onboardSigner(investor1);
 
-        investor1_did = await investor1.identity();
+        investor1_did = required(await investor1.identity(), 'The investor1 identity');
         console.log('   ✓ Account onboarded DID:', investor1_did);
     } else {
         console.log('   Signer identity DID:', investor1_did);
@@ -65,7 +134,7 @@ async function main() {
         console.log('   No identity found for signer, onboarding account...');
         await client.onboardSigner(investor2);
 
-        investor2_did = await investor2.identity();
+        investor2_did = required(await investor2.identity(), 'The investor2 identity');
         console.log('   ✓ Account onboarded DID:', investor2_did);
     } else {
         console.log('   Signer identity DID:', investor2_did);
@@ -80,7 +149,7 @@ async function main() {
         console.log('   No identity found for signer, onboarding account...');
         await client.onboardSigner(mediator);
 
-        mediator_did = await mediator.identity();
+        mediator_did = required(await mediator.identity(), 'The mediator identity');
         console.log('   ✓ Account onboarded DID:', mediator_did);
     } else {
         console.log('   Signer identity DID:', mediator_did);
@@ -94,9 +163,9 @@ async function main() {
     console.log('   ✓ Role claims granted');
     console.log('');
 
-    // Create account keys from seed
+    // Derive account keys from the test mnemonic
     console.log('Creating account keys for test issuer...');
-    const issuerKeys = AccountKeys.fromSeed("Test-Issuer-seed");
+    const issuerKeys = testSeed.deriveAccountKeys(ISSUER);
     const issuerPublicKeys = issuerKeys.publicKeys();
     console.log('   Public keys JSON:');
     console.log('  ', issuerPublicKeys.toJson());
@@ -106,7 +175,7 @@ async function main() {
     const issuerAccountDid = await client.getAccountIdentity(issuerPublicKeys.accountPublicKey());
     if (issuerAccountDid === null) {
         console.log('   No account identity found for issuer keys, registering account keys...');
-        const issuerRegistrationProof = issuerKeys.registerAccountProof(issuer_did);
+        const issuerRegistrationProof = issuerKeys.accountRegistrationProof(issuer_did);
         console.log('   Registration proof bytes length:', issuerRegistrationProof.toBytes().length);
         const txHash = await issuer.registerAccount(issuerRegistrationProof);
         console.log('   ✓ Account keys registered with tx hash:', txHash);
@@ -116,7 +185,7 @@ async function main() {
 
     // Create account keys for the investors.
     console.log('Creating account keys for test investor 1...');
-    const investor1Keys = AccountKeys.fromSeed("Test-Investor1-seed");
+    const investor1Keys = testSeed.deriveAccountKeys(INVESTOR1);
     const investor1PublicKeys = investor1Keys.publicKeys();
     console.log('   Public keys JSON:');
     console.log('  ', investor1PublicKeys.toJson());
@@ -126,7 +195,7 @@ async function main() {
     const investor1AccountDid = await client.getAccountIdentity(investor1PublicKeys.accountPublicKey());
     if (investor1AccountDid === null) {
         console.log('   No account identity found for investor keys, registering account keys...');
-        const investorRegistrationProof = investor1Keys.registerAccountProof(investor1_did);
+        const investorRegistrationProof = investor1Keys.accountRegistrationProof(investor1_did);
         console.log('   Registration proof bytes length:', investorRegistrationProof.toBytes().length);
         const txHash = await investor1.registerAccount(investorRegistrationProof);
         console.log('   ✓ Account keys registered with tx hash:', txHash);
@@ -136,7 +205,7 @@ async function main() {
     console.log('');
 
     console.log('Creating account keys for test investor 2...');
-    const investor2Keys = AccountKeys.fromSeed("Test-Investor2-seed");
+    const investor2Keys = testSeed.deriveAccountKeys(INVESTOR2);
     const investor2PublicKeys = investor2Keys.publicKeys();
     console.log('   Public keys JSON:');
     console.log('  ', investor2PublicKeys.toJson());
@@ -146,7 +215,7 @@ async function main() {
     const investor2AccountDid = await client.getAccountIdentity(investor2PublicKeys.accountPublicKey());
     if (investor2AccountDid === null) {
         console.log('   No account identity found for investor keys, registering account keys...');
-        const investorRegistrationProof = investor2Keys.registerAccountProof(investor2_did);
+        const investorRegistrationProof = investor2Keys.accountRegistrationProof(investor2_did);
         console.log('   Registration proof bytes length:', investorRegistrationProof.toBytes().length);
         const txHash = await investor2.registerAccount(investorRegistrationProof);
         console.log('   ✓ Account keys registered with tx hash:', txHash);
@@ -157,7 +226,7 @@ async function main() {
 
     // Create account keys for test mediator
     console.log('Creating account keys for test mediator...');
-    const mediatorKeys = AccountKeys.fromSeed("Test-Mediator-seed");
+    const mediatorKeys = testSeed.deriveAccountKeys(MEDIATOR);
     const mediatorEncryptionKey = mediatorKeys.encryptionKeyPair();
     const mediatorPublicKeys = mediatorKeys.publicKeys();
     const mediatorEncryptionPublicKey = mediatorPublicKeys.encryptionPublicKey();
@@ -169,7 +238,7 @@ async function main() {
     const mediatorAccountDid = await client.getAccountIdentity(mediatorPublicKeys.accountPublicKey());
     if (mediatorAccountDid === null) {
         console.log('   No account identity found for mediator keys, registering account keys...');
-        const mediatorRegistrationProof = mediatorKeys.registerAccountProof(mediator_did);
+        const mediatorRegistrationProof = mediatorKeys.accountRegistrationProof(mediator_did);
         console.log('   Registration proof bytes length:', mediatorRegistrationProof.toBytes().length);
         const txHash = await mediator.registerAccount(mediatorRegistrationProof);
         console.log('   ✓ Account keys registered with tx hash:', txHash);
@@ -180,10 +249,13 @@ async function main() {
 
     // Create the asset on-chain using the issuer signer.
     console.log('Creating confidential asset on-chain...');
-    var assetId = null;
+    /** @type {number} */
+    let assetId;
     try {
-        const mediators = [];
-        const auditors = [mediatorEncryptionPublicKey]; // Just use mediator as auditor for this example.
+        // The mediator affirms every leg of the asset's settlements; its encryption key is also
+        // the asset's auditor key.
+        const mediators = [mediatorPublicKeys];
+        const auditors = [mediatorEncryptionPublicKey];
         const results = await issuer.createAsset("Test name", "TST", 2, mediators, auditors, "Test Confidential Asset metadata");
         const assetState = results.assetState();
         assetId = assetState.assetId();
@@ -191,7 +263,7 @@ async function main() {
         console.log('   ✓ Asset state created block hash:', results.blockHash());
         console.log('   Asset ID:', assetState.assetId());
         console.log('   Mediators:', assetState.mediatorCount());
-        console.log('   Auditors:', assetState.auditorCount());
+        console.log('   Encryption keys (auditors and mediators):', assetState.encryptionKeyCount());
         console.log('');
     } catch (e) {
         console.error('   ✗ Error creating confidential asset:', e);
@@ -200,15 +272,15 @@ async function main() {
 
     // Register the issuer's account with the new asset.
     console.log('Registering issuer account with the new asset...');
-    const assetRegistration = issuerKeys.registerAccountAssetProof(assetId, issuer_did);
-    var issuerAccountState = assetRegistration.getAccountAssetState();
-    console.log('   Account asset registration proof bytes length:', assetRegistration.getProofBytes().length);
+    const assetRegistration = issuerKeys.accountAssetRegistration(assetId, issuer_did);
+    var issuerAccountState = assetRegistration.accountAssetState();
+    console.log('   Account asset registration proof bytes length:', assetRegistration.proof().toBytes().length);
     try {
-        const results = await issuer.registerAccountAsset(assetRegistration.getProof());
-        // commit pending state to account state
+        const results = await issuer.registerAccountAsset(assetRegistration.proof());
+        // a registration has no pending state: just record the leaf index
         const leaf = results.leafIndex();
         console.log('  Account leaf index from tx results:', leaf);
-        issuerAccountState.commitPendingState(leaf);
+        issuerAccountState.setLeafIndex(leaf);
         console.log('   ✓ Issuer account registered with asset with tx hash:', results.blockHash());
         console.log('   Account Asset State:', issuerAccountState.toJson());
         console.log('   Issuer Account Leaf Index:', leaf);
@@ -226,9 +298,9 @@ async function main() {
     console.log('');
 
     // Mint some asset to the into the issuer's account.
-    const mintAmount = 1000;
+    const mintAmount = 1000n;
     try {
-        const leaf = issuerAccountState.leafIndex();
+        const leaf = leafIndexOf(issuerAccountState);
         console.log('Get the path to the issuer account leaf: ', leaf);
         const issuerAccountLeafPath = await accountCurveTree.getLeafPathAndRoot(leaf);
 
@@ -240,7 +312,7 @@ async function main() {
         const mintingProof = issuerAccountState.assetMintingProof(
             issuerKeys,
             issuerAccountLeafPath,
-						issuer_did,
+            issuer_did,
             mintAmount
         );
         console.log('   ✓ Generated asset minting proof');
@@ -248,11 +320,8 @@ async function main() {
 
         // Mint the asset
         console.log('Minting asset to issuer account...');
-        const results = await issuer.mintAsset(mintingProof);
-        // Commit pending state to account state
-        const newLeaf = results.leafIndex();
-        console.log('  New Account leaf index from tx results:', newLeaf);
-        issuerAccountState.commitPendingState(newLeaf);
+        const results = await submitAndCommit(issuerAccountState, () => issuer.mintAsset(mintingProof));
+        console.log('  New Account leaf index from tx results:', results.leafIndex());
 
         // The issuer's account balance after minting
         console.log('   Issuer Account Asset Balance after minting:', issuerAccountState.balance());
@@ -267,15 +336,15 @@ async function main() {
 
     // Register the investor 1 account with the new asset.
     console.log('Registering investor 1 account with the new asset...');
-    const investorAssetRegistration = investor1Keys.registerAccountAssetProof(assetId, investor1_did);
-    var investorAccountState = investorAssetRegistration.getAccountAssetState();
-    console.log('   Account asset registration proof bytes length:', investorAssetRegistration.getProofBytes().length);
+    const investorAssetRegistration = investor1Keys.accountAssetRegistration(assetId, investor1_did);
+    var investorAccountState = investorAssetRegistration.accountAssetState();
+    console.log('   Account asset registration proof bytes length:', investorAssetRegistration.proof().toBytes().length);
     try {
-        const results = await investor1.registerAccountAsset(investorAssetRegistration.getProof());
-        // commit pending state to account state
+        const results = await investor1.registerAccountAsset(investorAssetRegistration.proof());
+        // a registration has no pending state: just record the leaf index
         const leaf = results.leafIndex();
         console.log('  Account leaf index from tx results:', leaf);
-        investorAccountState.commitPendingState(leaf);
+        investorAccountState.setLeafIndex(leaf);
         console.log('   ✓ Investor account registered with asset with tx hash:', results.blockHash());
         console.log('   Account Asset State:', investorAccountState.toJson());
         console.log('');
@@ -286,15 +355,15 @@ async function main() {
 
     // Register the investor 2 account with the new asset.
     console.log('Registering investor 2 account with the new asset...');
-    const investor2AssetRegistration = investor2Keys.registerAccountAssetProof(assetId, investor2_did);
-    var investor2AccountState = investor2AssetRegistration.getAccountAssetState();
-    console.log('   Account asset registration proof bytes length:', investor2AssetRegistration.getProofBytes().length);
+    const investor2AssetRegistration = investor2Keys.accountAssetRegistration(assetId, investor2_did);
+    var investor2AccountState = investor2AssetRegistration.accountAssetState();
+    console.log('   Account asset registration proof bytes length:', investor2AssetRegistration.proof().toBytes().length);
     try {
-        const results = await investor2.registerAccountAsset(investor2AssetRegistration.getProof());
-        // commit pending state to account state
+        const results = await investor2.registerAccountAsset(investor2AssetRegistration.proof());
+        // a registration has no pending state: just record the leaf index
         const leaf = results.leafIndex();
         console.log('  Account leaf index from tx results:', leaf);
-        investor2AccountState.commitPendingState(leaf);
+        investor2AccountState.setLeafIndex(leaf);
         console.log('   ✓ Investor 2 account registered with asset with tx hash:', results.blockHash());
         console.log('   Account Asset State:', investor2AccountState.toJson());
         console.log('');
@@ -310,34 +379,33 @@ async function main() {
     console.log('   Asset Curve Tree:', assetCurveTree);
     console.log('');
 
-    // Get the last block number and root from the asset curve tree.
-    const blockNumber = await assetCurveTree.getLastBlockNumber();
-    const assetTreeRoot = await assetCurveTree.getRoot(blockNumber);
-
-    // Get the asset state and asset path.
+    // Get the asset state, then the asset path and the tree root, both at one block.
     const assetState = await client.getAssetState(assetId); // Using the Rust client here to create the `AssetState` object from on-chain data.
-    // The `AssetState` object can be recreated from the asset keys on-chain.
+    // With Polkadot.js, build the `AssetState` from the chain's asset keys and frozen flag instead:
     // const assetKeys = await api.query.confidentialAssets.keys(assetId);
-    // const assetState = new AssetState(assetId, assetKeys.unwrap().toU8a());
+    // const frozen = await api.query.confidentialAssets.assetFrozen(assetId);
+    // const assetState = new AssetState(assetId, assetKeys.unwrap().toU8a(), frozen.isSome);
     const assetLeafIndex = assetState.leafIndex();
-    const assetPath = await assetCurveTree.getLeafPath(assetLeafIndex);
+    // With no block number, the path is read at the tree's last update; a settlement with several
+    // assets passes one `getLastBlockNumber()` to each asset's `getLeafPathAndRoot` instead.
+    const assetPath = await assetCurveTree.getLeafPathAndRoot(assetLeafIndex);
 
     // Build a settlement proof to transfer some asset from issuer to investor.
     console.log('Building settlement proof to transfer asset from issuer to investor...');
 
     // Create a settlement builder
-    const settlementBuilder = new SettlementBuilder("Test memo", blockNumber, assetTreeRoot);
+    const settlementBuilder = new SettlementBuilder("Test memo", assetPath.rootBlock(), assetPath.root());
 
     // Add the asset path to the settlement builder
-    settlementBuilder.addAssetPath(assetId, assetPath); // If the same asset is used in multiple legs, only need to add the asset path once.
+    settlementBuilder.addAssetPath(assetId, assetPath.path()); // If the same asset is used in multiple legs, only need to add the asset path once.
 
     // Add a leg to transfer 250 units from issuer to investor 1
-    const transferAmount = BigInt(250);
+    const transferAmount = 250n;
     const issuerLegBuilder = new LegBuilder(issuerPublicKeys, investor1PublicKeys, assetState, transferAmount);
     settlementBuilder.addLeg(issuerLegBuilder);
 
     // Add a leg to transfer 150 units from issuer to investor 2
-    const transferAmount2 = BigInt(150);
+    const transferAmount2 = 150n;
     const issuerLegBuilder2 = new LegBuilder(issuerPublicKeys, investor2PublicKeys, assetState, transferAmount2);
     settlementBuilder.addLeg(issuerLegBuilder2);
 
@@ -349,7 +417,8 @@ async function main() {
 
     // Create the settlement on-chain using the issuer signer.
     console.log('Creating settlement on-chain...');
-    var settlementRef = null;
+    /** @type {string} */
+    let settlementRef;
     try {
         const results = await issuer.createSettlement(settlementProof);
         settlementRef = results.settlementRef();
@@ -366,79 +435,62 @@ async function main() {
         const settlement_legs = await client.getSettlementLegs(settlementRef);
         console.log('   ✓ Retrieved settlement with', settlement_legs.legCount(), 'legs');
 
-        // Try to decrypt legs with issuer keys
-        console.log('   Trying to decrypt legs with issuer keys...');
-        const decrypted_legs_issuer = settlement_legs.tryDecrypt(issuerKeys);
-        for (let i = 0; i < decrypted_legs_issuer.legCount(); i++) {
-            const leg = decrypted_legs_issuer.getLeg(i);
-            if (leg) {
-                console.log(`   ✓ Decrypted leg ${i}:`);
-                console.log('     Sender Public Key:', leg.sender?.toJson());
-                console.log('     Receiver Public Key:', leg.receiver?.toJson());
-                console.log('     Asset ID:', leg.assetId);
-                console.log('     Amount:', leg.amount.toString());
-            } else {
-                console.log(`   ✗ Could not decrypt leg ${i}`);
+        // The sender and the receivers decrypt the legs with their account keys: each leg
+        // decrypts only for its own parties.
+        const parties = [
+            { name: 'issuer', keys: issuerKeys },
+            { name: 'investor 1', keys: investor1Keys },
+            { name: 'investor 2', keys: investor2Keys },
+        ];
+        for (const { name, keys } of parties) {
+            console.log(`   Trying to decrypt legs with ${name} keys...`);
+            const legs = settlement_legs.tryDecrypt(keys);
+            for (let i = 0; i < legs.legCount(); i++) {
+                console.log(`   Leg ${i}:`);
+                printLeg(legs.getLeg(i));
             }
         }
 
-        // Try to decrypt legs with investor 1
-        console.log('   Trying to decrypt legs with investor 1...');
-        const decrypted_legs_investor = settlement_legs.tryDecrypt(investor1Keys);
-        for (let i = 0; i < decrypted_legs_investor.legCount(); i++) {
-            const leg = decrypted_legs_investor.getLeg(i);
-            if (leg) {
-                console.log(`   ✓ Decrypted leg ${i}:`);
-                console.log('     Sender Public Key:', leg.sender?.toJson());
-                console.log('     Receiver Public Key:', leg.receiver?.toJson());
-                console.log('     Asset ID:', leg.assetId);
-                console.log('     Amount:', leg.amount.toString());
-            } else {
-                console.log(`   ✗ Could not decrypt leg ${i}`);
-            }
+        // The mediator decrypts with its encryption key pair and passes its account public key
+        // as `affirmationKey`, so each leg's role is `Mediator`, with `roleIndex` the index the
+        // chain records its affirmation under. Without `affirmationKey` the role is `Auditor`.
+        console.log('   Trying to decrypt legs with mediator keys...');
+        const mediatorLegs = settlement_legs.tryDecryptAsMediatorOrAuditor(mediatorEncryptionKey, {
+            affirmationKey: mediatorPublicKeys.accountPublicKey(),
+            // The amount search is bounded by maxAmount: pass the smallest bound you know is safe
+            // (here the minted supply, which no leg can exceed). A larger bound decrypts slower.
+            maxAmount: mintAmount,
+        });
+        for (let i = 0; i < mediatorLegs.legCount(); i++) {
+            console.log(`   Leg ${i}:`);
+            printLeg(mediatorLegs.getLeg(i));
         }
-        console.log('');
 
-        // Try to decrypt legs with investor 2
-        console.log('   Trying to decrypt legs with investor 2...');
-        const decrypted_legs_investor2 = settlement_legs.tryDecrypt(investor2Keys);
-        for (let i = 0; i < decrypted_legs_investor2.legCount(); i++) {
-            const leg = decrypted_legs_investor2.getLeg(i);
-            if (leg) {
-                console.log(`   ✓ Decrypted leg ${i}:`);
-                console.log('     Sender Public Key:', leg.sender?.toJson());
-                console.log('     Receiver Public Key:', leg.receiver?.toJson());
-                console.log('     Asset ID:', leg.assetId);
-                console.log('     Amount:', leg.amount.toString());
-            } else {
-                console.log(`   ✗ Could not decrypt leg ${i}`);
-            }
-        }
-        console.log('');
-
-        // Try to decrypt legs with mediator encryption key.
-        console.log('   Trying to decrypt legs with mediator encryption key...');
-        const decrypted_legs_mediator = settlement_legs.tryDecryptAsMediatorOrAuditor(mediatorEncryptionKey);
-        for (let i = 0; i < decrypted_legs_mediator.legCount(); i++) {
-            const leg = decrypted_legs_mediator.getLeg(i);
-            if (leg) {
-                console.log(`   ✓ Decrypted leg ${i}:`);
-                console.log('     Sender Public Key:', leg.sender?.toJson());
-                console.log('     Receiver Public Key:', leg.receiver?.toJson());
-                console.log('     Asset ID:', leg.assetId);
-                console.log('     Amount:', leg.amount.toString());
-            } else {
-                console.log(`   ✗ Could not decrypt leg ${i}`);
-            }
+        // The mediator affirms (accepts) every leg. A mediator proof updates no account state.
+        for (let legId = 0; legId < settlement_legs.legCount(); legId++) {
+            const encryptedLeg = settlement_legs.getLeg(legId);
+            if (encryptedLeg === undefined) throw new Error(`The settlement has no leg ${legId}`);
+            const proof = mediatorKeys.mediatorAffirmationProof({ settlementRef, legId }, encryptedLeg, true, { assetId });
+            await mediator.mediatorAffirmation(proof);
+            console.log(`   ✓ Mediator affirmed leg ${legId}`);
         }
         console.log('');
     } catch (e) {
-        console.error('   ✗ Error retrieving or decrypting settlement:', e);
+        console.error('   ✗ Error decrypting or affirming the settlement legs:', e);
         process.exit(1);
     }
 
+    // This example stops at the mediator's affirmations: the settlement stays pending until the
+    // issuer affirms both legs as sender and each investor affirms its leg as receiver. Once it
+    // executes, each party that affirmed the ordinary way finishes its side, as node-example.js
+    // shows: each receiver claims (`receiverClaimProof`) and the sender updates its counter once
+    // per leg (`senderCounterUpdateProof`). The chain finalizes the settlement, and prunes its
+    // storage, only when every party has finished.
     console.log('=== Example Complete ===');
     process.exit(0);
 }
 
-main();
+main().catch((e) => {
+    console.error('   ✗ Error:', e);
+    process.exit(1);
+});

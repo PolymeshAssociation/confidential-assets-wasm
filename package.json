@@ -2,23 +2,44 @@
     "name": "@polymesh/dart-wasm",
     "version": "0.1.0",
     "description": "WebAssembly bindings for Polymesh DART (Decentralized, Anonymous and Regulation-Friendly Tokenization)",
-    "main": "index.js",
-    "types": "index.d.ts",
-    "files": [
-        "polymesh_dart_wasm_bg.wasm",
-        "polymesh_dart_wasm.js",
-        "polymesh_dart_wasm.d.ts",
-        "index.js",
-        "index.d.ts"
-    ],
+    "private": true,
     "scripts": {
         "build": "./build.sh",
-        "test": "wasm-pack test --headless --firefox",
-        "clean": "rm -rf pkg pkg-web pkg-node target"
+        "assemble": "node scripts/assemble-package.mjs",
+        "package": "./build.sh --locked && npm run assemble",
+        "smoke:package": "node scripts/smoke-package.mjs",
+        "test": "npm run test:native && npm run test:wasm",
+        "test:native": "cargo test --lib",
+        "test:native:client": "cargo test --locked --lib --features polymesh-client",
+        "test:wasm": "wasm-pack test --node --release",
+        "test:wasm:client": "wasm-pack test --node --release --features polymesh-client --lib --test wasm_client",
+        "test:browser": "WASM_BINDGEN_USE_BROWSER=1 WASM_BINDGEN_TEST_TIMEOUT=600 wasm-pack test --headless --firefox --release",
+        "test:scripts": "node scripts/check-binding-coverage.test.mjs",
+        "test:release": "node --test scripts/check-changelog.test.mjs scripts/bump-version.test.mjs scripts/check-tag.test.mjs scripts/changelog-section.test.mjs scripts/check-release-range.test.mjs scripts/check-commit-signatures.test.mjs",
+        "release:prepare": "node scripts/bump-version.mjs",
+        "coverage": "cargo llvm-cov clean --workspace && cargo llvm-cov --lib --no-report && cargo llvm-cov report && npm run coverage:core",
+        "coverage:core": "cargo llvm-cov report --fail-under-lines 90 --ignore-filename-regex '/src/([^/]+\\.rs$|recovery/bindings\\.rs$|(client|settlement|test_support)/)'",
+        "test:js": "node scripts/usable-after-error.mjs",
+        "types-check": "scripts/types-check.sh",
+        "examples:check": "for f in examples/*.js examples/web/*.js; do node --check \"$f\" || exit 1; done && tsc -p scripts/tsconfig.examples-check.json",
+        "lint": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo clippy --all-targets --features polymesh-client -- -D warnings",
+        "check:bindings": "node scripts/check-binding-coverage.mjs pkg-node/polymesh_dart_wasm.d.ts",
+        "api:check": "node scripts/api-snapshot.mjs --check",
+        "api:snapshot": "node scripts/api-snapshot.mjs --update",
+        "build:node:client": "wasm-pack build --release --target nodejs --out-dir pkg-node-client --scope polymesh -- --locked --features dev-helpers",
+        "check:bindings:client": "node scripts/check-binding-coverage.mjs --allow scripts/binding-coverage-allow.json --allow scripts/binding-coverage-allow-client.json pkg-node-client/polymesh_dart_wasm.d.ts",
+        "clean": "rm -rf pkg pkg-web pkg-node pkg-node-client target dist *.tgz"
+    },
+    "devDependencies": {
+        "@commitlint/cli": "21.2.4",
+        "@commitlint/config-conventional": "21.2.4",
+        "git-cliff": "2.14.2",
+        "typescript": "7.0.2",
+        "ws": "^8.18.0"
     },
     "repository": {
         "type": "git",
-        "url": "https://github.com/PolymeshAssociation/polymesh-dart.git"
+        "url": "https://github.com/PolymeshAssociation/confidential-assets-wasm.git"
     },
     "keywords": [
         "polymesh",
@@ -32,7 +53,7 @@
     "author": "Polymesh Labs",
     "license": "GPL-3.0",
     "bugs": {
-        "url": "https://github.com/PolymeshAssociation/polymesh-dart/issues"
+        "url": "https://github.com/PolymeshAssociation/confidential-assets-wasm/issues"
     },
-    "homepage": "https://github.com/PolymeshAssociation/polymesh-dart#readme"
+    "homepage": "https://github.com/PolymeshAssociation/confidential-assets-wasm#readme"
 }

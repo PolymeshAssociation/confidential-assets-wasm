@@ -1,0 +1,15 @@
+{
+    "compilerOptions": {
+        "allowJs": true,
+        "checkJs": true,
+        "noEmit": true,
+        "strict": true,
+        "noImplicitAny": false,
+        "target": "es2022",
+        "module": "nodenext",
+        "moduleResolution": "nodenext",
+        "lib": ["esnext", "dom"],
+        "types": []
+    },
+    "include": ["../examples/*.js", "../examples/*.ts", "../examples/web/*.js", "examples-env.d.ts"]
+}
