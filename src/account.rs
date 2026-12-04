@@ -25,7 +25,7 @@ use crate::convert::{
     parse_string, parse_submitter, parse_u64,
 };
 use crate::core::codec::hex_encode;
-use crate::core::decrypt::decrypt_as_sender_or_receiver;
+use crate::core::decrypt::decrypt_as_role;
 use crate::core::state_format::{decode_state, encode_state};
 use crate::recovery::commitment_from_hex;
 use crate::{
@@ -424,7 +424,8 @@ const INSTANT_RECEIVER_AFFIRMATION: LegProofKind = LegProofKind {
 /// Decrypts `leg_enc` with `keys`, then checks it against `check` with `kind`'s messages:
 /// `DecodeFailed` if the leg doesn't decode, `DecryptFailed` if `keys` aren't the leg's party in
 /// `kind`'s role or the leg doesn't decrypt, then as [`check_leg`] fails. A leg that hides the
-/// counterparty from this role decrypts.
+/// counterparty from this role decrypts, and so does a leg whose sender and receiver are both
+/// `keys`, in either role.
 fn prepare_leg(
     keys: &NativeAccountKeys,
     leg_enc: &NativeLegEncrypted,
@@ -432,15 +433,9 @@ fn prepare_leg(
     kind: &LegProofKind,
 ) -> WasmResult<NativeDecryptedLeg> {
     let expected = (kind.role)().kind;
-    let leg = match decrypt_as_sender_or_receiver(leg_enc, keys)? {
-        Some((leg, role)) if role.kind == expected => leg,
-        _ => {
-            return Err(WasmError::decrypt_failed(format!(
-                "The keys are not the leg's {:?}",
-                expected
-            )))
-        }
-    };
+    let leg = decrypt_as_role(leg_enc, keys, expected)?.ok_or_else(|| {
+        WasmError::decrypt_failed(format!("The keys are not the leg's {:?}", expected))
+    })?;
     check_leg_with(leg.asset_id, leg.amount, check, kind.mismatch)?;
     Ok(leg)
 }
@@ -449,6 +444,15 @@ fn prepare_leg(
 /// then, if `check.amount` is given, `AmountMismatch` if the leg's amount differs.
 pub(crate) fn check_leg(leg: &NativeLeg, check: LegCheck) -> WasmResult<()> {
     check_leg_with(leg.asset_id, leg.amount, check, &LEG_MISMATCH)
+}
+
+/// Checks the public asset ID of a leg whose asset ID is revealed: `AssetMismatch` if it is not
+/// `check.asset_id`.
+pub(crate) fn check_revealed_asset_id(asset_id: AssetId, check: LegCheck) -> WasmResult<()> {
+    if asset_id != check.asset_id {
+        return Err(WasmError::asset_mismatch(LEG_MISMATCH.asset));
+    }
+    Ok(())
 }
 
 fn check_leg_with(
@@ -2234,6 +2238,74 @@ mod tests {
         commit(&mut ledger, &mut sender, proof.account_state_commitment());
         assert_eq!(sender.inner.current_state.balance, 600);
         assert_eq!(sender.counter().expect("counter"), 0);
+    }
+
+    /// A leg whose sender and receiver are the same account settles through the leg proofs: the
+    /// account affirms as the sender, then as the receiver, claims and updates its counter, each
+    /// proof verifying, and its balance ends where it began.
+    #[test]
+    fn same_account_leg_proofs_verify() {
+        let (mut ledger, asset, mut issuer, _) = setup("issuer", "investor");
+        let minting = mint(&ledger, &mut issuer, 1000);
+        issuer.commit(&mut ledger, &minting);
+        let (leg_ref, leg_enc) = settle(&ledger, &issuer, &issuer, &asset, 400);
+        let check = LegCheck {
+            asset_id: asset.asset_id,
+            amount: Some(400),
+        };
+        let mut state = AccountAssetState::new(issuer.state.clone());
+        state.set_leaf_index(issuer.leaf_index);
+        let keys = &issuer.keys;
+        let commit = |ledger: &mut TestLedger,
+                      state: &mut AccountAssetState,
+                      commitment: AccountStateCommitment| {
+            let leaf_index = ledger.insert_account_leaf(&commitment);
+            state
+                .commit_pending_state(leaf_index, &commitment)
+                .expect("commit");
+        };
+        let path = |ledger: &TestLedger, state: &AccountAssetState| {
+            ledger.account_path(state.leaf_index().expect("a leaf"))
+        };
+
+        let p = path(&ledger, &state);
+        let proof = state
+            .sender_affirmation(keys, &p, &leg_ref, &leg_enc, check)
+            .expect("sender affirmation proof");
+        ledger
+            .verify_sender_affirmation(&proof, &leg_enc)
+            .expect("sender affirmation verifies");
+        commit(&mut ledger, &mut state, proof.account_state_commitment());
+        assert_eq!(state.inner.current_state.balance, 600);
+
+        let p = path(&ledger, &state);
+        let proof = state
+            .receiver_affirmation(keys, &p, &leg_ref, &leg_enc, check)
+            .expect("receiver affirmation proof");
+        ledger
+            .verify_receiver_affirmation(&proof, &leg_enc)
+            .expect("receiver affirmation verifies");
+        commit(&mut ledger, &mut state, proof.account_state_commitment());
+
+        let p = path(&ledger, &state);
+        let proof = state
+            .receiver_claim(keys, &p, &leg_ref, &leg_enc, check)
+            .expect("receiver claim proof");
+        ledger
+            .verify_claim(&proof, &leg_enc)
+            .expect("receiver claim verifies");
+        commit(&mut ledger, &mut state, proof.account_state_commitment());
+
+        let p = path(&ledger, &state);
+        let proof = state
+            .sender_counter_update(keys, &p, &leg_ref, &leg_enc, check)
+            .expect("sender counter update proof");
+        ledger
+            .verify_counter_update(&proof, &leg_enc)
+            .expect("sender counter update verifies");
+        commit(&mut ledger, &mut state, proof.account_state_commitment());
+        assert_eq!(state.inner.current_state.balance, 1000);
+        assert_eq!(state.counter().expect("counter"), 0);
     }
 
     /// A proof DART refuses to build is `ProofFailed`, worded with the proof kind's name, and

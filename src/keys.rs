@@ -10,6 +10,7 @@ use polymesh_dart::{
     EncryptionKeyPair as NativeEncryptionKeyPair, EncryptionPublicKey as NativeEncryptionPublicKey,
     LegEncrypted as NativeLegEncrypted, LegRef, LegRole, LegRoleKind,
     MasterSeed as NativeMasterSeed, MediatorAffirmationProof as NativeMediatorAffirmationProof,
+    MediatorId,
 };
 use rand::RngCore as _;
 use serde::Serialize;
@@ -18,13 +19,14 @@ use wasm_bindgen::prelude::*;
 
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::account::check_leg;
+use crate::account::{check_leg, check_revealed_asset_id};
 use crate::convert::{
     optional, parse_account_public_key, parse_account_public_keys, parse_bool, parse_did,
     parse_encryption_public_key, parse_leg_check, parse_leg_ref, parse_one_of, parse_submitter,
-    parse_u16, parse_u32, parse_uint,
+    parse_u16, parse_u32, parse_u8, parse_uint,
 };
 use crate::core::codec::{decode_exact, decode_exact_with, hex_decode_with};
+use crate::core::decrypt::decrypt_as_mediator_or_auditor;
 use crate::core::parse::{uint_error, ACCOUNT_RANGE, MNEMONIC_WORDS};
 use crate::{
     AccountAssetRegistration, AccountAssetState, DidLike, LegCheck, MediatorAffirmationProof,
@@ -405,9 +407,11 @@ impl AccountKeys {
     /// Builds a mediator affirmation (`accept`) or rejection of the leg `leg_ref`, encrypted as
     /// `leg_enc`, as JavaScript's `mediatorAffirmationProof` does once its arguments are parsed.
     ///
-    /// The mediator's role is only known once the leg is decrypted, so it decrypts with its own
-    /// key search instead of a fixed role, then checks the leg as the account proofs do
-    /// ([`check_leg`]). `ctx` is the proof context, from [`crate::settlement::proof_context`].
+    /// A leg whose asset ID is revealed holds no mediator entries, so it is `NotMediator` before
+    /// any decryption. Otherwise the leg is decrypted with the account's affirmation key, which
+    /// finds its mediator entry and index, and keys that aren't one of its mediators are
+    /// `NotMediator`. The leg is then checked as the account proofs do ([`check_leg`]). `ctx` is
+    /// the proof context, from [`crate::settlement::proof_context`].
     pub(crate) fn mediator_affirmation(
         &self,
         leg_ref: &LegRef,
@@ -416,29 +420,33 @@ impl AccountKeys {
         check: LegCheck,
         ctx: &[u8],
     ) -> WasmResult<NativeMediatorAffirmationProof> {
-        let (leg, leg_role) = leg_enc
-            .try_decrypt_with_key(
-                &self.inner.enc,
-                None,
-                Some(&self.inner.acct.public),
-                None,
-                None,
-            )
-            .map_err(crate::core::decrypt::leg_decrypt_error)?;
-        check_leg(&leg, check)?;
-
-        // Only mediators can affirm or reject.
+        if leg_enc
+            .is_asset_id_revealed()
+            .map_err(crate::core::decrypt::leg_decrypt_error)?
+        {
+            return Err(WasmError::not_mediator(
+                "The leg's asset ID is revealed, so the leg holds no mediator entries: affirm it \
+                 with revealedAssetMediatorAffirmationProof",
+            ));
+        }
+        let not_mediator =
+            || WasmError::not_mediator("Only mediators can affirm or reject settlement legs");
+        let (leg, leg_role) = decrypt_as_mediator_or_auditor(
+            leg_enc,
+            &self.inner.enc,
+            Some(&self.inner.acct.public),
+            None,
+            None,
+        )?
+        .ok_or_else(not_mediator)?;
         let key_index = match leg_role {
             LegRole {
                 kind: LegRoleKind::Mediator,
                 index: Some(idx),
             } => idx,
-            _ => {
-                return Err(WasmError::not_mediator(
-                    "Only mediators can affirm or reject settlement legs",
-                ))
-            }
+            _ => return Err(not_mediator()),
         };
+        check_leg(&leg, check)?;
 
         let med_enc = leg_enc.mediator_encryption(key_index).map_err(|e| {
             WasmError::decrypt_failed(format!("Failed to get mediator encryption: {}", e))
@@ -450,6 +458,69 @@ impl AccountKeys {
             &med_enc,
             &self.inner,
             key_index,
+            accept,
+        )
+        .map_err(|e| {
+            WasmError::proof_failed(format!(
+                "Failed to generate mediator affirmation proof: {}",
+                e
+            ))
+        })
+    }
+
+    /// Builds a mediator affirmation (`accept`) or rejection of the leg `leg_ref`, encrypted as
+    /// `leg_enc` with its asset ID revealed, as JavaScript's
+    /// `revealedAssetMediatorAffirmationProof` does once its arguments are parsed.
+    ///
+    /// A leg whose asset ID is hidden is `InvalidInput`. `mediator_index` is the mediator's
+    /// position in the leg's mediators, which the chain holds and the leg doesn't. With
+    /// `check.amount` the leg is decrypted with the encryption key the asset's mediators and
+    /// auditors share, its amount search bounded by `check.amount`, and checked as the account
+    /// proofs do ([`check_leg`]). Without it only the leg's public asset ID is checked. `ctx` is
+    /// the proof context, from [`crate::settlement::proof_context`].
+    pub(crate) fn revealed_asset_mediator_affirmation(
+        &self,
+        leg_ref: &LegRef,
+        leg_enc: &NativeLegEncrypted,
+        mediator_index: MediatorId,
+        accept: bool,
+        check: LegCheck,
+        ctx: &[u8],
+    ) -> WasmResult<NativeMediatorAffirmationProof> {
+        let asset_id = leg_enc
+            .asset_id()
+            .map_err(crate::core::decrypt::leg_decrypt_error)?
+            .ok_or_else(|| {
+                WasmError::invalid_input(
+                    "The leg's asset ID is hidden: affirm it with mediatorAffirmationProof",
+                )
+            })?;
+        match check.amount {
+            // Only the amount identifies the key on such a leg, so the search is bounded by it.
+            Some(amount) => {
+                let (leg, _) = decrypt_as_mediator_or_auditor(
+                    leg_enc,
+                    &self.inner.enc,
+                    None,
+                    None,
+                    Some(amount),
+                )?
+                .ok_or_else(|| {
+                    WasmError::amount_mismatch(
+                        "No encryption key of these keys decrypts the leg's amount as at most \
+                         check.amount: the amount differs, or the keys aren't the asset's",
+                    )
+                })?;
+                check_leg(&leg, check)?;
+            }
+            None => check_revealed_asset_id(asset_id, check)?,
+        }
+        NativeMediatorAffirmationProof::new_revealed_with_context(
+            &mut rand::rngs::OsRng,
+            leg_ref,
+            ctx,
+            &self.inner,
+            mediator_index,
             accept,
         )
         .map_err(|e| {
@@ -671,9 +742,14 @@ impl AccountKeys {
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, if one of their fields
     ///   is invalid, if `accept` is not a boolean, or if `submitter` isn't an `AccountIdLike`. The
     ///   arguments are checked in order, before the leg is decrypted.
-    /// * Throws `DecryptFailed` if decryption fails.
+    /// * Throws `DecodeFailed` if the leg is malformed.
+    /// * Throws `NotMediator` if the account is not one of the leg's mediators, whether it can't
+    ///   decrypt the leg or decrypts it as an auditor, or if the leg's asset ID is revealed: such
+    ///   a leg holds no mediator entries, and its mediators affirm with
+    ///   `revealedAssetMediatorAffirmationProof`.
+    /// * Throws `DecryptFailed` if the account is a mediator but the leg doesn't decrypt, which a
+    ///   leg the chain accepted can't cause.
     /// * Throws `AssetMismatch` or `AmountMismatch` if the asset ID or amount does not match.
-    /// * Throws `NotMediator` if the account is not a mediator for the leg.
     /// * Throws `ProofFailed` if proof generation fails.
     ///
     /// # Example
@@ -701,6 +777,86 @@ impl AccountKeys {
         let check = parse_leg_check(&check)?;
         let ctx = proof_context(parse_submitter(submitter)?);
         let inner = self.mediator_affirmation(&leg_ref, &leg_enc.inner, accept, check, &ctx)?;
+        Ok(MediatorAffirmationProof { inner })
+    }
+
+    /// Generates a mediator's affirmation, or rejection, of a settlement leg whose asset ID is
+    /// revealed.
+    ///
+    /// Such a leg holds no mediator entries: the chain stores the asset's mediators for it when
+    /// the settlement is created, and checks the proof against the account key at
+    /// `mediatorIndex` among them. A leg whose asset ID is hidden is affirmed with
+    /// `mediatorAffirmationProof`.
+    ///
+    /// # Arguments
+    /// * `legRef` - The leg, `{ settlementRef, legId }`, as `mediatorAffirmationProof` takes it.
+    /// * `legEnc` - The encrypted settlement leg.
+    /// * `mediatorIndex` - The mediator's position in the leg's mediators, an integer from 0 to
+    ///   255. For a settlement on chain it is `PolymeshClient.getLegMediatorIndex()`. For an
+    ///   instant settlement, whose legs take the asset's mediators when it executes, it is
+    ///   `AssetState.mediatorIndex()` of the asset's current state.
+    /// * `accept` - `true` to accept the leg, `false` to reject it. Only a boolean.
+    /// * `check` - What the leg must hold, `{ assetId, amount? }`, as `mediatorAffirmationProof`
+    ///   takes it. `assetId` is checked against the leg's public asset ID. `amount`, if given,
+    ///   is checked by decrypting the leg with the account's encryption key, one of the asset's,
+    ///   with the amount search bounded by `amount`: on such a leg only the amount identifies
+    ///   the key, and an unbounded search with each key that isn't the account's runs over every
+    ///   possible amount.
+    /// * `submitter` - The account that signs the bundle's `executeInstantSettlement`, an
+    ///   `AccountIdLike`. Leave it out for an affirmation submitted on its own.
+    ///
+    /// # Errors
+    /// * Throws `InvalidInput` if `legRef` isn't a `LegRefLike`, `mediatorIndex` isn't an integer
+    ///   from 0 to 255, `accept` is not a boolean, `check` isn't a `LegCheck`, or `submitter`
+    ///   isn't an `AccountIdLike`, checked in that order, before the leg is read. Also if the
+    ///   leg's asset ID is hidden.
+    /// * Throws `DecodeFailed` if the leg is malformed.
+    /// * Throws `AmountMismatch` if `check.amount` is given and the account's encryption key
+    ///   doesn't decrypt the leg's amount as `check.amount`: the amount differs, or the key isn't
+    ///   one of the asset's.
+    /// * Throws `AssetMismatch` if the leg's asset ID is not `check.assetId`.
+    /// * Throws `ProofFailed` if proof generation fails.
+    ///
+    /// The account and its index are checked only by the chain: a proof from an account that
+    /// isn't the leg's mediator at `mediatorIndex` fails verification there.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const legRef = { settlementRef, legId: 0 };
+    /// const mediatorIndex = await client.getLegMediatorIndex(
+    ///   legRef, mediatorKeys.publicKeys().accountPublicKey());
+    /// if (mediatorIndex !== undefined) {
+    ///   const proof = mediatorKeys.revealedAssetMediatorAffirmationProof(
+    ///     legRef, encryptedLeg, mediatorIndex, true, { assetId });
+    ///   await mediator.mediatorAffirmation(proof);
+    /// }
+    /// ```
+    #[wasm_bindgen(js_name = revealedAssetMediatorAffirmationProof)]
+    pub fn revealed_asset_mediator_affirmation_proof(
+        &self,
+        #[wasm_bindgen(js_name = legRef, unchecked_param_type = "LegRefLike")] leg_ref: JsValue,
+        #[wasm_bindgen(js_name = legEnc)] leg_enc: &SettlementLegEncrypted,
+        #[wasm_bindgen(js_name = mediatorIndex, unchecked_param_type = "number")]
+        mediator_index: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] accept: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "LegCheck")] check: JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "AccountIdLike | null")] submitter: Option<
+            JsValue,
+        >,
+    ) -> Result<MediatorAffirmationProof, JsValue> {
+        let leg_ref = parse_leg_ref(&leg_ref)?;
+        let mediator_index = parse_u8(&mediator_index, "mediatorIndex")?;
+        let accept = parse_bool(&accept, "accept")?;
+        let check = parse_leg_check(&check)?;
+        let ctx = proof_context(parse_submitter(submitter)?);
+        let inner = self.revealed_asset_mediator_affirmation(
+            &leg_ref,
+            &leg_enc.inner,
+            mediator_index,
+            accept,
+            check,
+            &ctx,
+        )?;
         Ok(MediatorAffirmationProof { inner })
     }
 

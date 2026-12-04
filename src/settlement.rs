@@ -689,7 +689,9 @@ impl SettlementLegEncrypted {
     /// # Returns
     /// The decrypted leg, or `undefined` if the keys are neither its sender nor its receiver. A
     /// leg can hide the counterparty from the sender or the receiver (DART's `PartyVisibility`);
-    /// the hidden side's `sender` or `receiver` is then `undefined`.
+    /// the hidden side's `sender` or `receiver` is then `undefined`. A leg whose sender and
+    /// receiver are both the account has the role `Sender`, and the account's encryption key as
+    /// both `sender` and `receiver`, whatever it hides.
     ///
     /// # Errors
     /// * `DecodeFailed` if the leg is malformed.
@@ -724,7 +726,9 @@ impl SettlementLegEncrypted {
     ///   - `affirmationKey` - The mediator's account (affirmation) public key, as an
     ///     `AccountPublicKeyLike` (any form `new AccountPublicKey()` accepts). With it a leg the
     ///     account mediates reports the `Mediator` role and the mediator's index; without it a
-    ///     decrypted leg reports `Auditor`.
+    ///     decrypted leg reports `Auditor`. A leg whose asset ID is revealed holds no mediator
+    ///     entries, so its mediators decrypt it as `Auditor` either way; the chain holds their
+    ///     index (`PolymeshClient.getLegMediatorIndex`).
     ///   - `maxAssetId` - The largest asset ID to search for: a `number`, an integer from 0 to
     ///     2^32 - 1, such as the largest asset ID on chain. It bounds the search for a hidden
     ///     asset ID (a leg whose asset ID is public needs none). A bound below the leg's asset
@@ -790,7 +794,9 @@ impl SettlementLegEncrypted {
     /// # Returns
     /// The index the chain records the mediator's affirmation under
     /// (`legAffirmationStatus(settlementRef, legId, Mediator(index))`), or `undefined` when the
-    /// account is not a mediator of the leg.
+    /// account is not a mediator of the leg. A leg whose asset ID is revealed holds no mediator
+    /// entries, so it is always `undefined` there: the chain holds the index
+    /// (`PolymeshClient.getLegMediatorIndex`).
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `affirmationKey` is not an account public key form, such as an
@@ -849,14 +855,15 @@ impl SettlementLegEncrypted {
     /// the account is neither. A mediator or auditor of the leg is neither (see
     /// `mediatorIndex` and `tryDecryptAsMediatorOrAuditor`).
     ///
-    /// If the account is also the leg's sender, for example in a self-transfer or as a mediator
-    /// who is also the sender, it returns `"Sender"`: DART checks the sender first. On a
-    /// self-transfer, don't conclude from `"Sender"` alone that no receiver action is owed.
+    /// An account that is both the leg's sender and its receiver gets `"Sender"`: DART checks the
+    /// sender first. `tryDecrypt` then gives the account's encryption key as both `sender` and
+    /// `receiver`, and the receiver's proofs build for the leg too, so a receiver action is
+    /// owed as well. A mediator who is also the sender gets `"Sender"` the same way.
     ///
     /// # Errors
-    /// * `DecodeFailed` if the leg's payload is not a valid encrypted leg, unlike `tryDecrypt`,
-    ///   which returns `undefined`. Catch errors per leg when scanning indexer legs, so one
-    ///   malformed leg doesn't stop the scan.
+    /// * `DecodeFailed` if the leg's payload is not a valid encrypted leg, as `tryDecrypt` throws.
+    ///   Catch errors per leg when scanning indexer legs, so one malformed leg doesn't stop the
+    ///   scan.
     /// * `Internal` for any other failure, which valid account keys can't cause.
     ///
     /// # Example
@@ -925,7 +932,8 @@ pub struct SettlementLeg {
     /// `mediatorAffirmationProof` affirms with. It is the mediator's position in the leg's own
     /// mediator list, fixed when the settlement is created, so it does not change if the asset's
     /// mediators are updated later. For an auditor it is the index of the encryption key the
-    /// leg was decrypted with.
+    /// leg was decrypted with, which is also what a mediator of a leg whose asset ID is revealed
+    /// gets, as such a leg holds no mediator entries.
     #[wasm_bindgen(readonly, js_name = "roleIndex")]
     pub role_index: Option<u8>,
     /// The sender's encryption public key, or `undefined` when the leg hides it from the
@@ -1490,6 +1498,258 @@ mod tests {
             )
             .unwrap();
         assert_eq!(index, Some(0));
+    }
+
+    /// A leg of `amount` of `asset` with its asset ID revealed, which `LegBuilder` doesn't build.
+    fn encrypt_revealed_leg(asset: &AssetState, amount: u64) -> SettlementLegEncrypted {
+        let mut leg = LegBuilder::new(
+            &new_keys().public_keys(),
+            &new_keys().public_keys(),
+            asset,
+            JsValue::from_f64(amount as f64).unchecked_into(),
+        )
+        .unwrap()
+        .to_native();
+        leg.config.reveal_asset_id = true;
+        let inner = leg
+            .encrypt::<_, polymesh_dart::PolymeshLimits>(&mut rand::rngs::OsRng)
+            .unwrap()
+            .leg_enc()
+            .unwrap();
+        SettlementLegEncrypted { inner }
+    }
+
+    fn some_leg_ref() -> JsValue {
+        object(&[
+            (
+                "settlementRef",
+                JsValue::from_str(&format!("0x{}", "11".repeat(32))),
+            ),
+            ("legId", JsValue::from(0)),
+        ])
+    }
+
+    /// `{ assetId, amount? }`.
+    fn leg_check(asset_id: u32, amount: Option<u64>) -> JsValue {
+        let mut fields = vec![("assetId", JsValue::from(asset_id))];
+        if let Some(amount) = amount {
+            fields.push(("amount", bigint(amount)));
+        }
+        object(&fields)
+    }
+
+    /// Each mediator of a leg whose asset ID is revealed affirms at its `AssetState.mediatorIndex`,
+    /// with and without a `submitter` and an amount to check: the proof is DART's revealed kind,
+    /// carries the index and verifies against the mediator key at that index only.
+    #[wasm_bindgen_test]
+    fn revealed_asset_mediator_affirmation_verifies_at_its_index() {
+        let first = new_keys();
+        let second = new_keys();
+        let asset = asset_with_mediators(&[&first, &second]);
+        let leg = encrypt_revealed_leg(&asset, 100);
+        let mediators: Vec<_> = asset.inner.keys.mediators.iter().cloned().collect();
+        let submitter = [5u8; 32];
+
+        for mediator in [&first, &second] {
+            let index = asset
+                .mediator_index(mediator.public_keys().account_public_key().into())
+                .unwrap()
+                .unwrap();
+            assert_eq!(mediators[index as usize], mediator.inner.acct.public);
+            let other = &mediators[1 - index as usize];
+            for (amount, submitter) in [(None, None), (Some(100), Some(submitter))] {
+                for accept in [true, false] {
+                    let proof = mediator
+                        .revealed_asset_mediator_affirmation_proof(
+                            some_leg_ref(),
+                            &leg,
+                            JsValue::from(index),
+                            JsValue::from(accept),
+                            leg_check(7, amount),
+                            submitter.map(|s| JsValue::from_str(&format!("0x{}", hex::encode(s)))),
+                        )
+                        .unwrap();
+                    assert!(proof.inner.is_asset_id_revealed());
+                    assert_eq!((proof.inner.key_index, proof.inner.accept), (index, accept));
+                    let ctx = proof_context(submitter);
+                    proof
+                        .inner
+                        .verify_revealed_with_context(&ctx, &mediators[index as usize])
+                        .expect("the proof verifies against the mediator at its index");
+                    assert!(proof
+                        .inner
+                        .verify_revealed_with_context(&ctx, other)
+                        .is_err());
+                }
+            }
+        }
+    }
+
+    /// On a leg whose asset ID is hidden, `mediatorAffirmationProof` is `NotMediator` for an
+    /// account that can't decrypt the leg and for an auditor that can, and builds for the
+    /// mediator.
+    #[wasm_bindgen_test]
+    fn mediator_affirmation_of_a_non_mediator() {
+        let mediator = new_keys();
+        let auditor = new_keys();
+        let hex = |bytes: Vec<u8>| JsValue::from_str(&format!("0x{}", hex::encode(bytes)));
+        let public = mediator.public_keys();
+        let keys = object(&[
+            (
+                "encKeys",
+                js_sys::Array::of2(
+                    &hex(public.encryption_public_key().to_bytes()),
+                    &hex(auditor.public_keys().encryption_public_key().to_bytes()),
+                )
+                .into(),
+            ),
+            (
+                "mediators",
+                js_sys::Array::of1(&hex(public.account_public_key().to_bytes())).into(),
+            ),
+        ]);
+        let asset = AssetState::new(JsValue::from(7), keys, None).unwrap();
+        let leg = encrypt_leg(&new_keys(), &new_keys(), &asset, 100);
+        let affirm = |keys: &AccountKeys| {
+            keys.mediator_affirmation_proof(
+                some_leg_ref(),
+                &leg,
+                JsValue::TRUE,
+                leg_check(7, Some(100)),
+                None,
+            )
+        };
+
+        for keys in [&new_keys(), &auditor] {
+            assert_eq!(dart_error(affirm(keys).err().unwrap()).0, "NotMediator");
+        }
+        assert!(affirm(&mediator).is_ok());
+    }
+
+    /// A leg whose asset ID is revealed holds no mediator entries: `mediatorAffirmationProof` is
+    /// `NotMediator` there, `mediatorIndex` is `undefined`, and the mediator decrypts it as an
+    /// `Auditor`, also with its `affirmationKey`.
+    #[wasm_bindgen_test]
+    fn revealed_asset_leg_has_no_mediator_entries() {
+        let mediator = new_keys();
+        let leg = encrypt_revealed_leg(&asset_with_mediator(&mediator), 100);
+        let affirmation_key: JsValue = mediator.public_keys().account_public_key().into();
+
+        let err = mediator
+            .mediator_affirmation_proof(
+                some_leg_ref(),
+                &leg,
+                JsValue::TRUE,
+                leg_check(7, None),
+                None,
+            )
+            .err()
+            .unwrap();
+        assert_eq!(dart_error(err).0, "NotMediator");
+        assert_eq!(
+            leg.mediator_index(&mediator.encryption_key_pair(), affirmation_key.clone())
+                .unwrap(),
+            None
+        );
+        let decrypted = leg
+            .try_decrypt_as_mediator_or_auditor(
+                &mediator.encryption_key_pair(),
+                options(&[("affirmationKey", affirmation_key)]),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(decrypted.role(), "Auditor");
+    }
+
+    /// `revealedAssetMediatorAffirmationProof` checks the leg's public asset ID, and an amount
+    /// only by decrypting it with the account's key, bounded by the amount. A hidden asset ID is
+    /// `InvalidInput`, and so is a `mediatorIndex` over 255. The account itself is the chain's
+    /// to check.
+    #[wasm_bindgen_test]
+    fn revealed_asset_mediator_affirmation_checks() {
+        let mediator = new_keys();
+        let stranger = new_keys();
+        let asset = asset_with_mediator(&mediator);
+        let leg = encrypt_revealed_leg(&asset, 100);
+        let build = |keys: &AccountKeys, leg: &SettlementLegEncrypted, index: JsValue, check| {
+            keys.revealed_asset_mediator_affirmation_proof(
+                some_leg_ref(),
+                leg,
+                index,
+                JsValue::TRUE,
+                check,
+                None,
+            )
+        };
+        let code =
+            |result: Result<MediatorAffirmationProof, JsValue>| dart_error(result.err().unwrap()).0;
+
+        let check = leg_check;
+        let zero = || JsValue::from(0);
+        assert_eq!(
+            code(build(&mediator, &leg, zero(), check(8, None))),
+            "AssetMismatch"
+        );
+        for amount in [99, 101] {
+            assert_eq!(
+                code(build(&mediator, &leg, zero(), check(7, Some(amount)))),
+                "AmountMismatch",
+                "amount {amount}"
+            );
+        }
+        assert_eq!(
+            code(build(&stranger, &leg, zero(), check(7, Some(100)))),
+            "AmountMismatch"
+        );
+        let hidden = encrypt_leg(&new_keys(), &new_keys(), &asset, 100);
+        assert_eq!(
+            code(build(&mediator, &hidden, zero(), check(7, None))),
+            "InvalidInput"
+        );
+        let (code, message) = dart_error(
+            build(&mediator, &leg, JsValue::from(256), check(7, None))
+                .err()
+                .unwrap(),
+        );
+        assert_eq!(code, "InvalidInput");
+        assert!(message.starts_with("Invalid mediatorIndex: "), "{message}");
+
+        // Without an amount the leg isn't decrypted, so a stranger's proof builds, and fails
+        // against the mediator's key.
+        let proof = build(&stranger, &leg, zero(), check(7, None)).unwrap();
+        let mediator_key = asset.inner.keys.mediators.iter().next().unwrap();
+        assert!(proof
+            .inner
+            .verify_revealed_with_context(&[], mediator_key)
+            .is_err());
+    }
+
+    /// `AssetState.mediatorIndex` is each mediator's position in the asset's mediator set, and
+    /// `undefined` for another account.
+    #[wasm_bindgen_test]
+    fn asset_state_mediator_index() {
+        let first = new_keys();
+        let second = new_keys();
+        let asset = asset_with_mediators(&[&first, &second]);
+        let index = |keys: &AccountKeys| {
+            asset
+                .mediator_index(keys.public_keys().account_public_key().into())
+                .unwrap()
+        };
+        let mut indexes = [index(&first), index(&second)];
+        indexes.sort();
+        assert_eq!(indexes, [Some(0), Some(1)]);
+        assert_eq!(index(&new_keys()), None);
+
+        let hex = JsValue::from_str(&first.public_keys().account_public_key().to_hex());
+        assert_eq!(asset.mediator_index(hex).unwrap(), index(&first));
+        let (code, message) = dart_error(
+            asset
+                .mediator_index(first.public_keys().into())
+                .unwrap_err(),
+        );
+        assert_eq!(code, "InvalidInput");
+        assert!(message.starts_with("Invalid affirmationKey: "), "{message}");
     }
 
     #[wasm_bindgen_test]
