@@ -27,6 +27,7 @@
   "PolymeshClient.getAssetTreeHeight": "needs a live node: a PolymeshClient exists only after connect() reaches one; its blockNumber parse (strict, before any RPC) is the shared parse_optional_u32, covered in tests/wasm_client.rs; run live by the leaf-path examples",
   "PolymeshClient.getAssetTreeRoot": "needs a live node: a PolymeshClient exists only after connect() reaches one; its blockNumber parse (strict, before any RPC) is parse_u32, covered in tests/wasm_convert.rs",
   "PolymeshClient.getFeeAccountCurveTree": "needs a live node: a PolymeshClient exists only after connect() reaches one",
+  "PolymeshClient.getLegMediatorIndex": "needs a live node: a PolymeshClient exists only after connect() reaches one; its mediator position is mediator_position, covered by the AssetState.mediatorIndex tests in src/settlement.rs",
   "PolymeshClient.getSettlementLegs": "needs a live node: a PolymeshClient exists only after connect() reaches one; its settlement-reference parser is covered in tests/wasm_convert.rs and its legs guard by the native client::tests",
   "PolymeshClient.newSigner": "needs a live node: a PolymeshClient exists only after connect() reaches one, though newSigner's own input check (InvalidInput for a non-string seed, via parse_string) needs no I/O",
   "PolymeshClient.onboardConfidentialRoles": "needs a live dev node (dev-helpers): Alice signs, on a PolymeshClient that exists only after connect() reaches one; its roles parser is covered in src/client/signer.rs",
