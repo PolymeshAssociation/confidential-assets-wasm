@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Prepares a release: sets the version in the four version files and writes the new CHANGELOG.md
-// section from the Conventional Commits since the last release tag: RELEASING.md, 3.1 step 2
+// section from the Conventional Commits since the last release tag: RELEASING.md, 2.1 step 2
 // (a beta) and 4 step 1 (a stable release).
 //
 // Usage, from anywhere:

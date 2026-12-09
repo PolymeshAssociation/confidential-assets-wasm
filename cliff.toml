@@ -6,7 +6,7 @@
 # section without blank lines around it, so the inserter adds one after the header and one before
 # the previous release. The section is then edited by hand in the release commit.
 # scripts/check-changelog.mjs checks that this config keeps every Conventional Commit and
-# nothing else. See RELEASING.md, 3.1 steps 2 and 3.
+# nothing else. See RELEASING.md, 2.1 steps 2 and 3.
 
 [changelog]
 header = """

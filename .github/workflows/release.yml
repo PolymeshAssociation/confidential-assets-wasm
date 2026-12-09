@@ -1,7 +1,7 @@
 name: Release
 
 # Publishes @polymesh/dart-wasm to npm, and creates its GitHub release, when a maintainer pushes a
-# signed release tag. The procedure is in RELEASING.md, 3.4, and the design in
+# signed release tag. The procedure is in RELEASING.md, 2.4, and the design in
 # docs/RELEASE_DESIGN.md.
 #
 #   verify          checks the tag, the version, the branch, a green ci.yml run, and the changelog

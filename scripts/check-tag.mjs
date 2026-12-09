@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The release workflow's tag checks (.github/workflows/release.yml, verify job; RELEASING.md, 3.4
+// The release workflow's tag checks (.github/workflows/release.yml, verify job; RELEASING.md, 2.4
 // step 10), except the changelog section, which scripts/changelog-section.mjs checks.
 //
 // Usage, in a clone with the full history, the remote branches and the tag object (actions/checkout

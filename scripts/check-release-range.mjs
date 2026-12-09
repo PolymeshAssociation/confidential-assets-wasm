@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The release range check: every commit a release adds must be signed by an allowed key and
 // covered by another writer's approval. The rules are in docs/RELEASE_DESIGN.md, "The range
-// check"; RELEASING.md (3.1 step 1 and 3.4 step 11) says when to run it and what to do when it
+// check"; RELEASING.md (2.1 step 1 and 2.4 step 11) says when to run it and what to do when it
 // fails.
 //
 // Usage, in a clone with the history of both commits:
@@ -361,7 +361,7 @@ function run(args, env) {
 
   if (problems.length > 0) {
     process.stderr.write(`${problems.join('\n')}\n`);
-    process.stderr.write(`The check failed for the ${commits.length} commits of ${range}. Stop: see RELEASING.md, 3.1 step 1.\n`);
+    process.stderr.write(`The check failed for the ${commits.length} commits of ${range}. Stop: see RELEASING.md, 2.1 step 1.\n`);
     return 1;
   }
   process.stdout.write(

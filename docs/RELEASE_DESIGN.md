@@ -38,8 +38,8 @@ outside the repository are.
 
 | Control | Enforced by | What it stops |
 | --- | --- | --- |
-| Tag ruleset on `v*`: creation, update and deletion restricted, with the `release-maintainers` team as the only bypass actor | GitHub | Anyone else starting a release, or moving or deleting a release tag |
-| `release` environment: deploys only from `v*` tags; required reviewers are the `release-maintainers` team, self-review prevented, admin bypass off. The reviewer checks the commit, the version, the release notes and the commits since the last release. | GitHub | A single compromised maintainer account publishing on its own (a FIDO-signed tag doesn't protect a `git push`) |
+| Tag ruleset on `v*`: creation, update and deletion restricted, with the release maintainers, named one by one, as the only bypass actors | GitHub | Anyone else starting a release, or moving or deleting a release tag |
+| `release` environment: deploys only from `v*` tags; required reviewers are the release maintainers, self-review prevented, admin bypass off. The reviewer checks the commit, the version, the release notes and the commits since the last release. | GitHub | A single compromised maintainer account publishing on its own (a FIDO-signed tag doesn't protect a `git push`) |
 | npm trusted publisher bound to this repository, `release.yml` and the `release` environment; then npm's "require two-factor authentication and disallow tokens" | npm | Publishing from any other workflow, branch or environment, and long-lived tokens |
 | `build` job with no secrets and no caches, built `--locked`; `publish` builds nothing | workflow | Third-party build code reading publishing credentials, and dependency drift |
 | Provenance (`npm publish --provenance`, on a public repository) | npm and Sigstore | Lets users check that a tarball came from this repository, workflow and commit |
@@ -55,7 +55,7 @@ release is the tag ruleset, the `release` environment and the npm trusted publis
 `scripts/check-release-range.mjs` checks the code a release adds. The maintainer who tags a
 release runs it, and the maintainer who approves the deployment runs it again, each on their own
 machine, with their own copy of the commit-signer list (`ALLOWED_COMMIT_SIGNERS`) and their own gh
-login. [RELEASING.md](../RELEASING.md), 3.1 step 1, gives the commands.
+login. [RELEASING.md](../RELEASING.md), 2.1 step 1, gives the commands.
 
 Every commit in `<prev>..<sha>`, merge commits included, must:
 
@@ -77,9 +77,7 @@ It fails closed. A pull request with 100 or more commits or reviews, more than g
 read in part: it covers nothing. An approval whose commit isn't in the clone covers nothing (the
 check prints the `git fetch` command), and a failed or malformed GitHub look-up stops the check.
 
-`<prev>` is the last published release tag. The first beta has no earlier release, so its range
-starts after `6ca5358`, the tip of `main` before v1: the last code merged through a reviewed pull
-request. Every commit that ships in v1 is then checked.
+`<prev>` is the last published release tag.
 
 `main` doesn't count as a release branch: the `release/v1` → `main` pull request contains every
 commit, and its approval would cover them all. A hotfix merged into `main` first is covered by the
@@ -87,9 +85,7 @@ reviewed pull request that brings it into `release/v1`.
 
 CI's commit checks run a pull request's own scripts, so a pull request can change them. The range
 check is run instead from the last release's tree, so a pull request since then can't change it: a
-change to the check takes effect one release later, after it has itself been checked. The first
-beta's `<prev>` has no copy, so the first beta runs the copy at the commit being released, after
-the maintainer has read it in full.
+change to the check takes effect one release later, after it has itself been checked.
 
 What it doesn't prove: that anyone read each commit. An approval shows only that a writer other
 than the authors approved a head containing the commit, and one approval of a large pull request
@@ -97,12 +93,13 @@ covers all its commits.
 
 ## Trusted parties
 
-Beyond the `release-maintainers` team, the repository's admins and the organisation's owners can
+Beyond the release maintainers, the repository's admins and the organisation's owners can
 change the tag ruleset and the `release` environment, and then publish alone. They are part of the
 trusted set whatever the settings say, so that set is kept small: no account holds the admin role
-on the repository unless a documented job needs it, and the npm package's owners are exactly the
-release maintainers. GitHub (its runners and its OIDC tokens), npm and Sigstore are trusted to
-run the workflow, publish the tarball and record its provenance.
+on the repository unless a documented job needs it. Whoever holds the login and 2FA of the
+shared `polymesh` npm account, the package's only maintainer, can also publish by hand, so that
+login is trusted the same way. GitHub (its runners and its OIDC tokens), npm and Sigstore are
+trusted to run the workflow, publish the tarball and record its provenance.
 
 ## Why signed tags, and not semantic-release
 
@@ -125,4 +122,4 @@ run the workflow, publish the tarball and record its provenance.
   tarball published is the one that was smoke-tested.
 
 The trade-off: nothing can be released while only one release maintainer is available. The fix is
-a third member of the team, not an admin bypass.
+a third release maintainer, not an admin bypass.

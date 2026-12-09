@@ -15,30 +15,26 @@ In short:
    approve. Then it publishes to npm, with provenance, and creates the GitHub release.
 
 Some steps need a release maintainer in person: anything signed with their key (commits and tags,
-a FIDO touch), anything on npm that needs their 2FA, and approving a deployment. They are marked
+a FIDO touch), anything on npm done by hand, and approving a deployment. They are marked
 **(maintainer)**. Anyone following the runbook for a maintainer can run every other step, and
 must stop and hand over at those.
 
 ## Contents
 
 1. [Preconditions](#1-preconditions)
-2. [The first publish: a 0.0.0 placeholder, by hand](#2-the-first-publish-a-000-placeholder-by-hand)
-3. [A beta release](#3-a-beta-release)
-4. [A stable release](#4-a-stable-release)
-5. [Checks after publishing](#5-checks-after-publishing)
-6. [When a release fails](#6-when-a-release-fails)
-7. [Unsigned local commits: reword and re-sign](#7-unsigned-local-commits-reword-and-re-sign)
-8. [Admin checklist](#8-admin-checklist)
+2. [A beta release](#2-a-beta-release)
+3. [A stable release](#3-a-stable-release)
+4. [Checks after publishing](#4-checks-after-publishing)
+5. [When a release fails](#5-when-a-release-fails)
+6. [Unsigned local commits: reword and re-sign](#6-unsigned-local-commits-reword-and-re-sign)
 
 ## 1. Preconditions
 
 Check all of these before a release. If one isn't true, stop and fix it first.
 
-- **The admin checklist is done** ([section 8](#8-admin-checklist)): steps 1 to 9 before the
-  first publish (the `0.0.0` placeholder), and steps 10 to 12 after it, before the first tagged
-  release (`1.0.0-beta.1`). Without the tag ruleset, the `release` environment and the npm trusted
-  publisher, a release is not safe to run.
-- **You are in the `release-maintainers` team** on GitHub. Only that team can push `v*` tags.
+- **You are a release maintainer**: on the bypass list of the `v*` tag ruleset, so you can push
+  release tags, and a required reviewer of the `release` environment. Both are repository
+  settings, kept by the repository's admins.
 - **Your SSH signing key is in the `ALLOWED_SIGNERS` repository variable** (for tags) and in
   `ALLOWED_COMMIT_SIGNERS` (for commits). git signs with it:
 
@@ -95,96 +91,19 @@ Check all of these before a release. If one isn't true, stop and fix it first.
   verify`) means stop: the `verify` job would refuse the tag.
 - **Tools**: git, Node.js 22 or later with npm, and the GitHub CLI (`gh`), logged in. Releases
   build in CI.
-- **npm**: you have your own npm account with 2FA turned on for login and for writes
-  (npmjs.com → your avatar → *Account* → *Two-Factor Authentication*).
-- **The npm scope `@polymesh`.** The scope belongs to the npm account `polymesh`. Check which kind
-  of account it is on npmjs.com.
-  - If it is an npm organisation (admin checklist, step 9, done): each maintainer publishes and
-    manages the package with their own account.
-  - If it is still a *user* account, used as a shared login: the first publish is done while
-    logged in as `polymesh`, with its 2FA. Then add each release maintainer as an owner (admin
-    checklist, step 10), so that later work uses their own accounts.
-  - The package name is `@polymesh/dart-wasm` either way.
+- **npm**: nothing to set up. The workflow publishes through npm trusted publishing, with no
+  token. The package's only npm maintainer is the `polymesh` account, so the npm steps done by
+  hand (deprecating a version, moving a dist-tag, in [section 5](#5-when-a-release-fails)) are
+  done logged in as `polymesh`, with its 2FA.
 
-## 2. The first publish: a 0.0.0 placeholder, by hand
-
-npm can only configure trusted publishing for a package that already exists. So a maintainer with
-2FA creates the package by hand, as the version `0.0.0`: a placeholder with no code, which holds
-only a README that points to the betas. It isn't built from the repository. Tagged releases, built
-in CI, begin at `1.0.0-beta.1`. No npm token is ever created or stored.
-
-**When:** once admin checklist steps 1 to 9 are done.
-
-1. Make the placeholder in an empty directory outside the repository:
-
-   ```bash
-   mkdir dart-wasm-placeholder && cd dart-wasm-placeholder
-   cat > package.json <<'EOF'
-   {
-     "name": "@polymesh/dart-wasm",
-     "version": "0.0.0",
-     "description": "Placeholder with no code. Install @polymesh/dart-wasm@beta until 1.0.0.",
-     "license": "GPL-3.0",
-     "repository": {
-       "type": "git",
-       "url": "git+https://github.com/PolymeshAssociation/confidential-assets-wasm.git"
-     }
-   }
-   EOF
-   cat > README.md <<'EOF'
-   # @polymesh/dart-wasm
-
-   This version is a placeholder with no code. Until 1.0.0, install the latest beta:
-
-       npm install @polymesh/dart-wasm@beta
-
-   https://github.com/PolymeshAssociation/confidential-assets-wasm
-   EOF
-   ```
-
-2. Check what will be published:
-
-   ```bash
-   npm publish --dry-run --access public --tag latest
-   ```
-
-   Expect `name: @polymesh/dart-wasm`, `version: 0.0.0`, `total files: 2`, and
-   `+ @polymesh/dart-wasm@0.0.0`. A warning that you aren't logged in is fine in a dry run.
-
-3. **(maintainer)** Log in, publish, and deprecate the placeholder, so that installing it prints
-   where to go. npm asks for your 2FA code.
-
-   ```bash
-   npm login                  # your own account, or `polymesh` while the scope is a user's
-   npm whoami
-   npm publish --access public --tag latest
-   npm deprecate @polymesh/dart-wasm@0.0.0 "Placeholder with no code. Install @polymesh/dart-wasm@beta."
-   ```
-
-   Don't pass `--provenance`: it only works inside CI. If npm refuses with a 403 or a scope error,
-   the account can't publish under `@polymesh`. Stop, and sort out the scope (see
-   [Preconditions](#1-preconditions)).
-
-4. Check it:
-
-   ```bash
-   npm view @polymesh/dart-wasm dist-tags     # expect: { latest: '0.0.0' }
-   ```
-
-   There is no git tag or GitHub release for `0.0.0`, and nothing to record: the first beta's range
-   check doesn't depend on it ([3.1](#31-prepare-the-release-commit), step 1).
-
-5. **(maintainer)** Now that the package exists, finish npm's settings: admin checklist steps 10
-   to 12 (owners, the trusted publisher, then "require 2FA and disallow tokens").
-
-## 3. A beta release
+## 2. A beta release
 
 Betas are released from `release/v1` and get the npm dist-tag `beta`. The example is
 `1.0.0-beta.1`; for the next beta, use `1.0.0-beta.2`, and so on. A version is `X.Y.Z` or
 `X.Y.Z-beta.N` with no leading zeros. Anything else (`-rc.1`, `-beta1`) is refused by both
 `release:prepare` and the workflow.
 
-### 3.1 Prepare the release commit
+### 2.1 Prepare the release commit
 
 1. Start a branch from the current `release/v1`:
 
@@ -208,13 +127,6 @@ Betas are released from `release/v1` and get the npm dist-tag `beta`. The exampl
    prev=$(git describe --tags --abbrev=0 --match 'v*' "$sha")   # the last release tag
    ```
 
-   For the first beta, `git describe` finds no tag (`fatal: No names found`). The range then starts
-   after the tip of `main` before v1, so that every commit that ships in v1 is checked:
-
-   ```bash
-   prev=6ca5358afc4dfcefecbd0dc0e1b3d370c8c1e46f   # the first beta only
-   ```
-
    Every commit in the range must have come through a reviewed pull request merged into
    `release/v1`. One that didn't fails the check, and takes the manual-review path under "No
    approval covers a commit" below.
@@ -231,22 +143,15 @@ Betas are released from `release/v1` and get the npm dist-tag `beta`. The exampl
 
    Expect `prev tag verified` and `prev is published`, and check that `prev` is the release you
    know was published last. If `prev is published` is missing, `prev` is a release that never
-   reached npm (a rejected or failed deployment, see [section 6](#6-when-a-release-fails)). Step
+   reached npm (a rejected or failed deployment, see [section 5](#5-when-a-release-fails)). Step
    back to the tag before it, and run step b again:
 
    ```bash
    prev=$(git describe --tags --abbrev=0 --match 'v*' "$prev^")
    ```
 
-   Repeat until both lines print. If `git describe` finds no tag, no beta has been published yet:
-   set `prev` as for the first beta. For the first beta, check instead:
-
-   ```bash
-   echo "prev=$prev sha=$sha"                  # expect: prev=6ca5358afc4dfcefecbd0dc0e1b3d370c8c1e46f
-   npm view @polymesh/dart-wasm dist-tags      # expect: { latest: '0.0.0' }, with no beta
-   ```
-
-   If anything here doesn't match, stop: the range below would start at the wrong commit.
+   Repeat until both lines print. If anything here doesn't match, stop: the range below would
+   start at the wrong commit.
 
    **c. Run the range check:**
 
@@ -263,10 +168,7 @@ Betas are released from `release/v1` and get the npm dist-tag `beta`. The exampl
    fourth argument; the copy at `$prev` takes it from the first release whose script does.
 
    This runs `scripts/check-release-range.mjs` as it was at the last release, not as it is on
-   `release/v1`, so a pull request since then can't change it. For the first beta, `$prev` has no
-   copy: read the copy at `$sha` in full (`git show "$sha:scripts/check-release-range.mjs"`), then
-   run the block above with `"$sha:scripts/check-release-range.mjs"` in place of
-   `"$prev:scripts/check-release-range.mjs"`.
+   `release/v1`, so a pull request since then can't change it.
 
    For each commit in `$prev..$sha` it prints git's `%G?` letter, the short SHA and the subject,
    then each pull request merged into `release/v1` that the search finds, with its author and each
@@ -294,9 +196,9 @@ Betas are released from `release/v1` and get the npm dist-tag `beta`. The exampl
      commit on `release/v1` means `validate` was bypassed or changed. Tell the other maintainers.
      Look at the pull request that brought the commit in, and at whether it changed
      `scripts/check-commit-signatures.sh`, `scripts/pr-commits.sh` or `.github/workflows/`. Go on
-     only when the team has reviewed the commit's diff (`git show <sha>`) and agreed it is genuine,
-     and say so in the release pull request. Otherwise revert it through a reviewed pull request,
-     then start again.
+     only when the maintainers have reviewed the commit's diff (`git show <sha>`) and agreed it is
+     genuine, and say so in the release pull request. Otherwise revert it through a reviewed pull
+     request, then start again.
    - **No approval covers a commit** (no merged pull request, no approval by a writer other than
      its authors, or only an approval of an older head): stop. The commit reached `release/v1`
      without review. Get a second maintainer to review its diff (`git show <sha>`) now. If it is
@@ -350,7 +252,7 @@ Betas are released from `release/v1` and get the npm dist-tag `beta`. The exampl
      log -1 --format='%h %G? %s'      # expect: <sha> G chore(release): v1.0.0-beta.1
    ```
 
-### 3.2 Pull request, then fast-forward
+### 2.2 Pull request, then fast-forward
 
 5. Push the branch and open a pull request into `release/v1`:
 
@@ -369,7 +271,7 @@ Betas are released from `release/v1` and get the npm dist-tag `beta`. The exampl
    The checks are the `CI` workflow's jobs (`lint`, `native-tests`, `wasm-tests`,
    `browser-tests`, `interop`, `build`, `changelog`, `package`), `commitlint` and `validate`
    (`Authenticate commits`). If one fails, fix it on the branch, re-sign
-   ([section 7](#7-unsigned-local-commits-reword-and-re-sign)), and push the rewritten branch
+   ([section 6](#6-unsigned-local-commits-reword-and-re-sign)), and push the rewritten branch
    with `git push --force-with-lease origin release-1.0.0-beta.1`. Then wait again.
    Don't tag a commit that isn't green: the workflow's `verify` job refuses it anyway (`No
    successful .github/workflows/ci.yml run on <sha>`).
@@ -389,10 +291,10 @@ Betas are released from `release/v1` and get the npm dist-tag `beta`. The exampl
    its changelog section was generated before the new commits landed, so it would miss them.
    Close the pull request, delete the branch (`git push origin --delete release-1.0.0-beta.1`,
    then `git switch --detach origin/release/v1 && git branch -D release-1.0.0-beta.1`), and start
-   again from [3.1](#31-prepare-the-release-commit). If it is refused because of required status
+   again from [2.1](#21-prepare-the-release-commit). If it is refused because of required status
    checks, the checks haven't passed on this exact commit yet: wait.
 
-### 3.3 Tag
+### 2.3 Tag
 
 8. Check that the head of `release/v1` is your release commit, and that `ci.yml` passed on it:
 
@@ -420,10 +322,10 @@ Betas are released from `release/v1` and get the npm dist-tag `beta`. The exampl
    check your signing key (see [Preconditions](#1-preconditions)).
 
    Push one tag per `git push`. GitHub sends no push event when more than three tags are pushed
-   at once, and then no release starts. If the push is refused by a rule, you aren't in the
-   `release-maintainers` team, or the tag ruleset is wrong (admin checklist, step 4).
+   at once, and then no release starts. If the push is refused by a rule, you aren't on the
+   tag ruleset's bypass list.
 
-### 3.4 The release workflow
+### 2.4 The release workflow
 
 10. The tag push starts the `Release` workflow. Follow it:
 
@@ -460,8 +362,7 @@ Betas are released from `release/v1` and get the npm dist-tag `beta`. The exampl
       prev=$(git describe --tags --abbrev=0 --match 'v*' "$sha^")   # the last release tag
       ```
 
-      For the first beta, set `prev` as in step a of [3.1](#31-prepare-the-release-commit),
-      step 1. Then run steps b and c there, unchanged. Check
+      Then run steps b and c of [2.1](#21-prepare-the-release-commit), step 1, unchanged. Check
       that `prev` is the release you know was published last, and that the last line is
       `range check exit status: 0`; anything else means reject. Don't rely on the pull request's
       checks for this: a pull request can change them.
@@ -471,21 +372,21 @@ Betas are released from `release/v1` and get the npm dist-tag `beta`. The exampl
     build's. Check that the two match, and, after publishing, that
     `npm view @polymesh/dart-wasm@1.0.0-beta.1 dist.integrity` prints the same value.
 
-    If anything is wrong, choose *Reject*, and see [section 6](#6-when-a-release-fails).
+    If anything is wrong, choose *Reject*, and see [section 5](#5-when-a-release-fails).
 
 12. `publish` checks that the tarball is `@polymesh/dart-wasm@1.0.0-beta.1`, then runs
     `npm publish <tarball> --provenance --access public --tag beta`. `github-release` then
     creates the release `v1.0.0-beta.1`, marked as a pre-release, with the notes and the tarball.
 
-Then do the [checks after publishing](#5-checks-after-publishing).
+Then do the [checks after publishing](#4-checks-after-publishing).
 
-## 4. A stable release
+## 3. A stable release
 
 A stable release, such as `1.0.0`, comes after a beta has been tried. It is prepared on
 `release/v1`, then `main` is fast-forwarded to it, and the tag goes on `main`. It gets the npm
 dist-tag `latest`.
 
-1. As in 3.1, step 1, start a branch from `origin/release/v1` and run that step's checks,
+1. As in 2.1, step 1, start a branch from `origin/release/v1` and run that step's checks,
    including the range check, before going on: a stable release is checked the same way. Then
    run:
 
@@ -501,10 +402,10 @@ dist-tag `latest`.
    have the edits you made to the beta sections. Copy them over by hand: the rewording, the moves
    into **Breaking changes**, anything dropped. The beta sections stay in the file below it.
 
-3. Review, check and commit as in 3.1, steps 3 and 4, with the message
+3. Review, check and commit as in 2.1, steps 3 and 4, with the message
    `chore(release): v1.0.0`.
 
-4. Pull request into `release/v1`, wait for green, and fast-forward `release/v1`, as in 3.2.
+4. Pull request into `release/v1`, wait for green, and fast-forward `release/v1`, as in 2.2.
 
 5. Fast-forward `main` to `release/v1`. Use the pull request from `release/v1` into `main`
    (open one if there is none). Wait until its checks are green on the release commit, then push:
@@ -519,7 +420,7 @@ dist-tag `latest`.
    Bring them into `release/v1` first through a pull request with a signed merge commit, then
    start this step again.
 
-6. Tag `main`, as in 3.3, with `main` in place of `release/v1`:
+6. Tag `main`, as in 2.3, with `main` in place of `release/v1`:
 
    ```bash
    git fetch origin
@@ -533,10 +434,10 @@ dist-tag `latest`.
    git push origin v1.0.0
    ```
 
-7. Follow the workflow and approve it, as in 3.4. `publish` uses the dist-tag `latest`, and the
+7. Follow the workflow and approve it, as in 2.4. `publish` uses the dist-tag `latest`, and the
    GitHub release isn't marked as a pre-release.
 
-## 5. Checks after publishing
+## 4. Checks after publishing
 
 Run these after every release. Replace `1.0.0-beta.1` with the version.
 
@@ -563,7 +464,7 @@ Run these after every release. Replace `1.0.0-beta.1` with the version.
 
    Expect `1 package has a verified registry signature` and
    `1 package has a verified attestation`. Any `invalid` or `missing` line is a problem: see
-   case (iii) in section 6.
+   case (iii) in section 5.
 
 3. The published tarball works. From the repository:
 
@@ -584,7 +485,7 @@ Run these after every release. Replace `1.0.0-beta.1` with the version.
    Expect the notes to be the changelog section, the tarball as an asset, and, for a beta, the
    pre-release flag.
 
-## 6. When a release fails
+## 5. When a release fails
 
 What to do depends on where it failed.
 
@@ -595,14 +496,14 @@ is on npm, and the version isn't used up.
   variable, a wrong environment rule): fix the setting if needed, then choose *Re-run failed jobs*
   on the run. Use *Re-run failed jobs*, not *Re-run all jobs*.
 - **A fault in the code, the version or the changelog**: fix it in a new commit, through a pull
-  request and a fast-forward as in 3.2. Then move the tag to the new commit. Only the
-  `release-maintainers` team can do this, because of the tag ruleset. **(maintainer)**
+  request and a fast-forward as in 2.2. Then move the tag to the new commit. Only the
+  people on the tag ruleset's bypass list can do this. **(maintainer)**
 
   **First, reject or cancel the old run**, if it is still running or waiting for approval
   (`gh run cancel <run id>`, or *Reject* in *Review deployments*). The workflow's concurrency
   group (`release-<tag ref>`, not cancelled in progress) lets only one run per tag go ahead, so
   the old run would hold the new tag's run back. Worse, approving the old run would publish the
-  old commit's tarball. Then move the tag, checking the new commit as in 3.3:
+  old commit's tarball. Then move the tag, checking the new commit as in 2.3:
 
   ```bash
   git push origin --delete v1.0.0-beta.1
@@ -631,20 +532,20 @@ integrity ..., not ...`. That is safe, but it is a dead end: re-run only the fai
 original run.
 
 **(iii) Published, and the package is broken.** npm versions can't be replaced or reused.
-**(maintainer)**
+**(maintainer)**, logged in as `polymesh`:
 
 ```bash
 npm deprecate @polymesh/dart-wasm@1.0.0-beta.1 "Broken: <why>. Use <next version>."
 ```
 
 Then fix the problem and release the next version (`1.0.0-beta.2`, or `1.0.1`). If only the
-dist-tag is wrong, a maintainer moves it with 2FA:
+dist-tag is wrong, move it, logged in as `polymesh`:
 
 ```bash
 npm dist-tag add @polymesh/dart-wasm@<good version> latest     # or beta
 ```
 
-## 7. Unsigned local commits: reword and re-sign
+## 6. Unsigned local commits: reword and re-sign
 
 Commits may be made locally **unsigned**, for example by anyone working for a maintainer, because a
 signed commit needs a FIDO touch. Before anything is pushed, the maintainer re-signs every commit
@@ -697,110 +598,3 @@ GitHub's merge buttons, and pull requests from Dependabot. Dependabot pull reque
 repository variables, so `ALLOWED_COMMIT_SIGNERS` is empty for them and the check fails with
 `missing or has no keys`. To take such a change, make it again as your own signed commit, in your
 own pull request.
-
-## 8. Admin checklist
-
-A GitHub organisation admin and an npm owner apply these settings once. Steps 1 to 8
-are on GitHub, and steps 9 to 12 on npm. Steps 1 to 9 come before the first publish (the `0.0.0`
-placeholder, [section 2](#2-the-first-publish-a-000-placeholder-by-hand)); steps 10 to 12 need the
-package to exist, so they come after it, and before the first tagged release (`1.0.0-beta.1`). Do
-them in this order: the variables (step 2) must exist before the checks that read them are made
-required (step 8), or every pull request fails.
-
-1. **The `release-maintainers` team.** Page: GitHub → organisation
-   `PolymeshAssociation` → *Teams* → *New team*. Name it `release-maintainers` and add exactly
-   F-OBrien, Neopallium and Lovesh (`lovesh`). Then, in the repository's *Settings* →
-   *Collaborators and teams*, give the team the *Write* role, so its members can push tags and
-   fast-forward branches. There must be at least two members, for the approval rule in step 5.
-
-2. **The signer variables.** Page: repository *Settings* → *Secrets and variables* → *Actions* →
-   *Variables* tab → *New repository variable*. Create two variables, in ssh-keygen's
-   allowed-signers format, one line per key: `<email> namespaces="git" <key type> <key>`. Get each
-   person's signing keys with `gh api users/<login>/ssh_signing_keys`.
-   - `ALLOWED_SIGNERS`: the SSH signing keys of the `release-maintainers` team's members. The
-     `Release` workflow's `verify` job checks tags against it.
-   - `ALLOWED_COMMIT_SIGNERS`: the signing keys of everyone whose commits are merged. The
-     `Authenticate commits` workflow checks every pull request's commits against it. It is a
-     separate list from `ALLOWED_SIGNERS`: only release maintainers sign tags.
-
-   They are variables, not secrets: public keys aren't secret, and no workflow uses a secret.
-
-3. **Read-only workflow token.** Page: repository *Settings* → *Actions* → *General* → *Workflow
-   permissions*. Choose *Read repository contents and packages permissions*. Each workflow asks
-   for any extra permission it needs itself.
-
-4. **The `v*` tag ruleset.** Page: repository *Settings* → *Rules* → *Rulesets* → *New ruleset* →
-   *New tag ruleset*. Set:
-   - name: `release tags`; enforcement: *Active*;
-   - target tags: *Include by pattern* `v*`;
-   - rules: *Restrict creations*, *Restrict updates* and *Restrict deletions*;
-   - bypass list: only the `release-maintainers` team, set to *Always allow*.
-
-   Then only that team can create, move or delete a release tag.
-
-5. **The `release` environment.** Page: repository *Settings* → *Environments* →
-   *New environment*, named `release`. Set:
-   - *Required reviewers*: the `release-maintainers` team;
-   - *Prevent self-review*: on;
-   - *Allow administrators to bypass configured protection rules*: off;
-   - *Deployment branches and tags*: *Selected branches and tags*, with one tag rule, `v*`.
-
-   Add no secrets and no variables to it. The `publish` job needs none.
-
-6. **Drop `polymesh-bot`'s admin role.** Page: repository *Settings* → *Collaborators and teams*.
-   Lower `polymesh-bot` from *Admin* to the lowest role it needs, or remove it. No workflow in this
-   repository uses it. If a job elsewhere needs the role, write down which job and why. Repository
-   admins can change the ruleset and the environment, so keep that set small.
-
-7. **Merge settings.** Nothing to change, but note: on this repository "Rebase and merge" is the
-   only merge method enabled (repository *Settings* → *General* → *Pull Requests*). Maintainers
-   never press it. They fast-forward by pushing the pull request's head.
-
-8. **Branch rules on `main` and `release/v1`.** Page: repository *Settings* → *Rules* →
-   *Rulesets* → *New ruleset* → *New branch ruleset*. Do this step last. Set:
-   - name: `release branches`; enforcement: *Active*;
-   - target branches: `main` and `release/v1`;
-   - rules: *Restrict deletions*, *Block force pushes*, and *Require status checks to pass* with
-     these checks: `lint`, `native-tests`, `wasm-tests`, `browser-tests`, `interop`, `build`,
-     `changelog` and `package` (the `CI` workflow), `commitlint` (the `Commit messages`
-     workflow) and `validate` (the `Authenticate commits` workflow);
-   - bypass list: empty.
-
-   The release maintainers fast-forward these branches by pushing a pull request's head, which
-   passes the status-check rule once the checks are green on that commit. So don't add *Require a
-   pull request before merging* to this ruleset. If the team wants it, put it in a second ruleset
-   with the `release-maintainers` team as its only bypass actor.
-
-9. **Convert the npm account `polymesh` to an organisation**, if the team has agreed to it.
-   Page: npmjs.com, logged in as `polymesh` → the account's settings → *Convert to
-   organization* (npm docs: "Converting your personal account to an organization"). Then invite
-   each release maintainer's own npm account. If the team hasn't agreed, skip this step: the scope
-   stays the `polymesh` user's, and step 10 adds the owners directly.
-
-10. **npm package owners = the release maintainers.** Do this after the first publish. Page:
-    npmjs.com → package `@polymesh/dart-wasm` → *Settings* (with an organisation, its *Members*
-    and *Teams* pages). Or, from the command line, with 2FA:
-
-    ```bash
-    npm owner ls @polymesh/dart-wasm
-    npm owner add <npm user> @polymesh/dart-wasm     # each release maintainer
-    npm owner rm <npm user> @polymesh/dart-wasm      # anyone else
-    ```
-
-    The owners must be exactly the own npm accounts of the `release-maintainers` team's members.
-    If the scope is still the `polymesh` user's (step 9 skipped), that shared login stays an owner,
-    because it owns the scope.
-
-11. **The npm trusted publisher.** Page: npmjs.com → package `@polymesh/dart-wasm` → *Settings* →
-    *Trusted publishing* → *GitHub Actions*. Set:
-    - organisation or user: `PolymeshAssociation`;
-    - repository: `confidential-assets-wasm`;
-    - workflow filename: `release.yml`;
-    - environment name: `release`.
-
-    Then only the `publish` job of that workflow, in that environment, can publish.
-
-12. **Require 2FA and disallow tokens.** Page: npmjs.com → package `@polymesh/dart-wasm` →
-    *Settings* → *Publishing access*. Choose *Require two-factor authentication and disallow
-    tokens*. Do this after step 11: trusted publishing still works, and maintainers can still
-    deprecate versions and move dist-tags with 2FA, but no npm token can publish.

@@ -7,7 +7,7 @@
 //   #1 (emails and names replaced), and the permission look-up's real output.
 // - The end-to-end tests run the script in throwaway git repositories in the system temp
 //   directory, with commits signed by throwaway SSH keys and a stub `gh` on PATH that serves
-//   fixture JSON. Three of them run the runbook's own command (RELEASING.md, 3.1 step 1c).
+//   fixture JSON. Three of them run the runbook's own command (RELEASING.md, 2.1 step 1c).
 //
 //   node --test scripts/check-release-range.test.mjs     (or: npm run test:release)
 //
@@ -549,7 +549,7 @@ test('bad arguments fail with the usage', () => {
   }
 });
 
-// The runbook's range check (RELEASING.md, 3.1 step 1c): the first code block after "c. Run the
+// The runbook's range check (RELEASING.md, 2.1 step 1c): the first code block after "c. Run the
 // range check". It runs the script as `git show <prev>:scripts/check-release-range.mjs` writes
 // it, from a temporary directory outside the repository, with the signer file under $HOME.
 const runbookCheck = (() => {
