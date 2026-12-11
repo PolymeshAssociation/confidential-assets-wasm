@@ -1,9 +1,14 @@
 use crate::{WasmError, WasmResult};
 use codec::{Decode, Encode};
-use polymesh_dart::{AssetId, AssetState as NativeAssetState};
+use polymesh_dart::{
+    AccountPublicKey as NativeAccountPublicKey, AssetId, AssetState as NativeAssetState, MediatorId,
+};
+use std::collections::BTreeSet;
 use wasm_bindgen::prelude::*;
 
-use crate::convert::{parse_asset_keys, parse_optional_bool, parse_u32};
+use crate::convert::{
+    name_field, parse_account_public_key, parse_asset_keys, parse_optional_bool, parse_u32,
+};
 use crate::core::codec::decode_exact;
 use crate::keys::check_asset_keys;
 
@@ -135,6 +140,44 @@ impl AssetState {
         self.inner.keys.mediators.len()
     }
 
+    /// Returns the position of the mediator account key `affirmationKey` among the asset's
+    /// mediators, or `undefined` if it isn't one of them.
+    ///
+    /// The mediators are a set, in the chain's order, so this is the index the chain checks a
+    /// mediator affirmation against on a leg of this asset whose asset ID is revealed, while
+    /// the asset's mediators are these. An instant settlement's legs take the asset's mediators
+    /// when it executes: pass this index of the asset's current state to
+    /// `AccountKeys.revealedAssetMediatorAffirmationProof`. A settlement on chain keeps the
+    /// mediators it was created with: use `PolymeshClient.getLegMediatorIndex` for it.
+    ///
+    /// # Arguments
+    /// * `affirmationKey` - The mediator's account public key, as an `AccountPublicKeyLike`.
+    ///
+    /// # Errors
+    /// * `InvalidInput` if `affirmationKey` is not an account public key form, the message
+    ///   prefixed `Invalid affirmationKey: `, or if its position is over 255, the largest
+    ///   mediator index.
+    /// * `DecodeFailed` if `affirmationKey` is not a valid key.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const assetState = await client.getAssetState(assetId);
+    /// const mediatorIndex = assetState.mediatorIndex(mediatorKeys.publicKeys().accountPublicKey());
+    /// ```
+    #[wasm_bindgen(js_name = mediatorIndex)]
+    pub fn mediator_index(
+        &self,
+        #[wasm_bindgen(js_name = affirmationKey, unchecked_param_type = "AccountPublicKeyLike")]
+        affirmation_key: JsValue,
+    ) -> Result<Option<u8>, JsValue> {
+        let affirmation_key = parse_account_public_key(&affirmation_key)
+            .map_err(|e| name_field("affirmationKey", e))?;
+        Ok(mediator_position(
+            &self.inner.keys.mediators,
+            &affirmation_key,
+        )?)
+    }
+
     /// Returns `true` if the asset is frozen. The chain rejects new settlements for a frozen asset.
     ///
     /// # Example
@@ -178,4 +221,24 @@ impl AssetState {
             .map_err(|e| WasmError::internal(format!("Failed to serialize to JSON: {}", e)))
             .map_err(JsValue::from)
     }
+}
+
+/// The position of `key` in `mediators`, a mediator set in the chain's order, as a leg's mediator
+/// index: `None` if it isn't in the set, and `InvalidInput` if its position is over 255.
+pub(crate) fn mediator_position(
+    mediators: &BTreeSet<NativeAccountPublicKey>,
+    key: &NativeAccountPublicKey,
+) -> WasmResult<Option<MediatorId>> {
+    mediators
+        .iter()
+        .position(|m| m == key)
+        .map(|index| {
+            MediatorId::try_from(index).map_err(|_| {
+                WasmError::invalid_input(format!(
+                    "The mediator's position {} is over 255, the largest mediator index",
+                    index
+                ))
+            })
+        })
+        .transpose()
 }

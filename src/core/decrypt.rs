@@ -1,9 +1,10 @@
 //! Decrypting a leg with DART, with DART's errors as error codes: as its sender or receiver, and
 //! as a mediator or an auditor, with errors for the caller's bounds.
 
+use ark_ec::{AffineRepr as _, CurveGroup as _};
 use polymesh_dart::{
-    AccountKeys, AccountPublicKey, AssetId, Balance, DecryptedLeg, EncryptionKeyPair,
-    Error as DartError, Leg, LegEncrypted, LegRole, MAX_BALANCE,
+    dart_gens, AccountKeys, AccountPublicKey, AssetId, Balance, DecryptedLeg, EncryptionKeyPair,
+    Error as DartError, Leg, LegEncrypted, LegRole, LegRoleKind, PallasScalar, MAX_BALANCE,
 };
 
 use crate::{WasmError, WasmResult};
@@ -77,12 +78,55 @@ pub(crate) fn leg_decrypt_error(e: DartError) -> WasmError {
     }
 }
 
+/// Decrypts `leg` with `keys` in the sender's or the receiver's role, `role`: `None` if `keys`
+/// aren't the leg's party in that role. A leg whose sender and receiver are both `keys` decrypts
+/// in either role: DART's `try_decrypt_partial` reports it as the sender's, with `keys`'
+/// encryption public key as both its sender and its receiver.
+///
+/// # Errors
+/// As [`decrypt_as_sender_or_receiver`].
+pub fn decrypt_as_role(
+    leg: &LegEncrypted,
+    keys: &AccountKeys,
+    role: LegRoleKind,
+) -> WasmResult<Option<DecryptedLeg>> {
+    Ok(match decrypt_as_sender_or_receiver(leg, keys)? {
+        Some((leg, found)) if found.kind == role => Some(leg),
+        Some((leg, found))
+            if found.kind == LegRoleKind::Sender && leg.receiver == Some(keys.enc.public) =>
+        {
+            Some(leg)
+        }
+        _ => None,
+    })
+}
+
+/// Returns whether `keys` is one of the leg's asset encryption keys and the leg's amount is
+/// `amount`: whether `sk * (ct_amount - amount * G_v)` equals a key entry's ephemeral key
+/// `r_3 * pk_i`, one scalar multiplication whatever the amount.
+///
+/// # Errors
+/// `DecodeFailed` when the leg doesn't decode.
+pub fn decrypts_amount_as(
+    leg: &LegEncrypted,
+    keys: &EncryptionKeyPair,
+    amount: Balance,
+) -> WasmResult<bool> {
+    let leg = leg.decode().map_err(leg_decrypt_error)?;
+    let amount_point = dart_gens().leg_asset_value_gen() * PallasScalar::from(amount);
+    let eph_r3 =
+        ((leg.ct_amount().into_group() - amount_point) * keys.secret.inner().0).into_affine();
+    Ok(leg.eph_pk_enc_keys.iter().any(|eph| eph.r3 == eph_r3))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::fixed_keys;
     use crate::ErrorCode;
-    use polymesh_dart::{AssetState, LegBuilder, LegConfig, LegRoleKind, PolymeshLimits};
+    use polymesh_dart::{
+        AssetState, LegBuilder, LegConfig, LegRoleKind, PartyVisibility, PolymeshLimits,
+    };
 
     /// Asset 7 with `mediator` as its mediator (whose encryption key is the asset's only key).
     fn asset(mediator: &AccountKeys) -> AssetState {
@@ -239,5 +283,88 @@ mod tests {
             outcome(&broken, &mediator, false, None, None),
             Err(ErrorCode::DecryptFailed)
         );
+    }
+
+    /// A leg of 100 of `asset` from `sender` to `receiver`, with `config`.
+    fn encrypt_between(
+        sender: &AccountKeys,
+        receiver: &AccountKeys,
+        asset: &AssetState,
+        config: LegConfig,
+    ) -> LegEncrypted {
+        LegBuilder {
+            sender: sender.public_keys(),
+            receiver: receiver.public_keys(),
+            asset: asset.clone(),
+            amount: 100,
+            config,
+            public_enc_keys: vec![],
+        }
+        .encrypt::<_, PolymeshLimits>(&mut rand::rngs::OsRng)
+        .unwrap()
+        .leg_enc()
+        .unwrap()
+    }
+
+    /// The asset's encryption key finds a leg's exact amount, revealed asset ID or hidden, and no
+    /// other amount; another key finds none.
+    #[test]
+    fn decrypts_amount_as_only_the_amount() {
+        let mediator = fixed_keys("mediator");
+        let asset = asset(&mediator);
+        let (sender, receiver) = (fixed_keys("sender"), fixed_keys("receiver"));
+        for reveal_asset_id in [false, true] {
+            let config = LegConfig {
+                reveal_asset_id,
+                visibility: PartyVisibility::FullVisibility,
+            };
+            let leg = encrypt_between(&sender, &receiver, &asset, config);
+            let decrypts =
+                |keys: &AccountKeys, amount| decrypts_amount_as(&leg, &keys.enc, amount).unwrap();
+            assert!(decrypts(&mediator, 100), "{config:?}");
+            for amount in [0, 99, 101, MAX_BALANCE] {
+                assert!(!decrypts(&mediator, amount), "{config:?}, {amount}");
+            }
+            assert!(!decrypts(&sender, 100), "{config:?}");
+        }
+    }
+
+    /// An account that is both a leg's sender and its receiver decrypts it in either role, with
+    /// its own key on both sides, whatever the leg hides; a party of another leg decrypts it only
+    /// in its own role.
+    #[test]
+    fn decrypt_as_role_of_each_party() {
+        use LegRoleKind::{Receiver, Sender};
+        let asset = asset(&fixed_keys("mediator"));
+        let account = fixed_keys("account");
+        let other = fixed_keys("other");
+        for reveal_asset_id in [false, true] {
+            for visibility in [
+                PartyVisibility::FullVisibility,
+                PartyVisibility::NoVisibility,
+            ] {
+                let config = LegConfig {
+                    reveal_asset_id,
+                    visibility,
+                };
+                let both = encrypt_between(&account, &account, &asset, config);
+                for role in [Sender, Receiver] {
+                    let leg = decrypt_as_role(&both, &account, role).unwrap().unwrap();
+                    assert_eq!(
+                        (leg.sender, leg.receiver, leg.amount),
+                        (Some(account.enc.public), Some(account.enc.public), 100),
+                        "{config:?}, {role:?}"
+                    );
+                    assert_eq!(decrypt_as_role(&both, &other, role).unwrap(), None);
+                }
+
+                let leg = encrypt_between(&account, &other, &asset, config);
+                let decrypts = |keys, role| decrypt_as_role(&leg, keys, role).unwrap().is_some();
+                assert!(decrypts(&account, Sender), "{config:?}");
+                assert!(!decrypts(&account, Receiver), "{config:?}");
+                assert!(decrypts(&other, Receiver), "{config:?}");
+                assert!(!decrypts(&other, Sender), "{config:?}");
+            }
+        }
     }
 }

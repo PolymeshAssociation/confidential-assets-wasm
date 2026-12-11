@@ -155,7 +155,8 @@ impl InstantSettlementProofBuilder {
     /// A leg with a hidden asset ID must have an affirmation from each of its mediators. A leg
     /// whose asset ID is revealed takes its mediators from the asset on chain, which the builder
     /// can't see: the chain refuses the bundle (`BatchedSettlementInvalidLegRefs`) unless it has
-    /// one from each of them.
+    /// one from each of them. Its mediators affirm with `revealedAssetMediatorAffirmationProof`,
+    /// each at its `AssetState.mediatorIndex` in the asset's current state.
     ///
     /// # Errors
     /// * `InvalidInput` if a leg's sender or receiver affirmation isn't added, a mediator
