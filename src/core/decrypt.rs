@@ -1,9 +1,10 @@
 //! Decrypting a leg with DART, with DART's errors as error codes: as its sender or receiver, and
 //! as a mediator or an auditor, with errors for the caller's bounds.
 
+use ark_ec::{AffineRepr as _, CurveGroup as _};
 use polymesh_dart::{
-    AccountKeys, AccountPublicKey, AssetId, Balance, DecryptedLeg, EncryptionKeyPair,
-    Error as DartError, Leg, LegEncrypted, LegRole, MAX_BALANCE,
+    dart_gens, AccountKeys, AccountPublicKey, AssetId, Balance, DecryptedLeg, EncryptionKeyPair,
+    Error as DartError, Leg, LegEncrypted, LegRole, PallasScalar, MAX_BALANCE,
 };
 
 use crate::{WasmError, WasmResult};
@@ -77,12 +78,32 @@ pub(crate) fn leg_decrypt_error(e: DartError) -> WasmError {
     }
 }
 
+/// Returns whether `keys` is one of the leg's asset encryption keys and the leg's amount is
+/// `amount`: whether `sk * (ct_amount - amount * G_v)` equals a key entry's ephemeral key
+/// `r_3 * pk_i`, one scalar multiplication whatever the amount.
+///
+/// # Errors
+/// `DecodeFailed` when the leg doesn't decode.
+pub fn decrypts_amount_as(
+    leg: &LegEncrypted,
+    keys: &EncryptionKeyPair,
+    amount: Balance,
+) -> WasmResult<bool> {
+    let leg = leg.decode().map_err(leg_decrypt_error)?;
+    let amount_point = dart_gens().leg_asset_value_gen() * PallasScalar::from(amount);
+    let eph_r3 =
+        ((leg.ct_amount().into_group() - amount_point) * keys.secret.inner().0).into_affine();
+    Ok(leg.eph_pk_enc_keys.iter().any(|eph| eph.r3 == eph_r3))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::fixed_keys;
     use crate::ErrorCode;
-    use polymesh_dart::{AssetState, LegBuilder, LegConfig, LegRoleKind, PolymeshLimits};
+    use polymesh_dart::{
+        AssetState, LegBuilder, LegConfig, LegRoleKind, PartyVisibility, PolymeshLimits,
+    };
 
     /// Asset 7 with `mediator` as its mediator (whose encryption key is the asset's only key).
     fn asset(mediator: &AccountKeys) -> AssetState {
@@ -239,5 +260,49 @@ mod tests {
             outcome(&broken, &mediator, false, None, None),
             Err(ErrorCode::DecryptFailed)
         );
+    }
+
+    /// A leg of 100 of `asset` from `sender` to `receiver`, with `config`.
+    fn encrypt_between(
+        sender: &AccountKeys,
+        receiver: &AccountKeys,
+        asset: &AssetState,
+        config: LegConfig,
+    ) -> LegEncrypted {
+        LegBuilder {
+            sender: sender.public_keys(),
+            receiver: receiver.public_keys(),
+            asset: asset.clone(),
+            amount: 100,
+            config,
+            public_enc_keys: vec![],
+        }
+        .encrypt::<_, PolymeshLimits>(&mut rand::rngs::OsRng)
+        .unwrap()
+        .leg_enc()
+        .unwrap()
+    }
+
+    /// The asset's encryption key finds a leg's exact amount, revealed asset ID or hidden, and no
+    /// other amount; another key finds none.
+    #[test]
+    fn decrypts_amount_as_only_the_amount() {
+        let mediator = fixed_keys("mediator");
+        let asset = asset(&mediator);
+        let (sender, receiver) = (fixed_keys("sender"), fixed_keys("receiver"));
+        for reveal_asset_id in [false, true] {
+            let config = LegConfig {
+                reveal_asset_id,
+                visibility: PartyVisibility::FullVisibility,
+            };
+            let leg = encrypt_between(&sender, &receiver, &asset, config);
+            let decrypts =
+                |keys: &AccountKeys, amount| decrypts_amount_as(&leg, &keys.enc, amount).unwrap();
+            assert!(decrypts(&mediator, 100), "{config:?}");
+            for amount in [0, 99, 101, MAX_BALANCE] {
+                assert!(!decrypts(&mediator, amount), "{config:?}, {amount}");
+            }
+            assert!(!decrypts(&sender, 100), "{config:?}");
+        }
     }
 }

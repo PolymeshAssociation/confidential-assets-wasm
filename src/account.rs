@@ -451,6 +451,15 @@ pub(crate) fn check_leg(leg: &NativeLeg, check: LegCheck) -> WasmResult<()> {
     check_leg_with(leg.asset_id, leg.amount, check, &LEG_MISMATCH)
 }
 
+/// Checks the public asset ID of a leg whose asset ID is revealed: `AssetMismatch` if it is not
+/// `check.asset_id`.
+pub(crate) fn check_revealed_asset_id(asset_id: AssetId, check: LegCheck) -> WasmResult<()> {
+    if asset_id != check.asset_id {
+        return Err(WasmError::asset_mismatch(LEG_MISMATCH.asset));
+    }
+    Ok(())
+}
+
 fn check_leg_with(
     asset_id: AssetId,
     amount: Balance,
