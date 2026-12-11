@@ -182,6 +182,19 @@ test('passes: a v* tag starts the range and chore(release) commits are skipped',
   assert.equal(r.stdout, 'changelog check: 1 entries, 0 breaking, range v0.1.0..main\n');
 });
 
+test('passes: a release tag on another branch does not end the range', { skip }, (t) => {
+  const repo = makeRepo(t);
+  repo.commit('feat: on both branches');
+  repo.git('checkout', '-q', '-b', 'release/v1');
+  repo.commit('chore(release): v1.0.0-beta.1');
+  repo.git('tag', '-a', '-m', 'v1.0.0-beta.1', 'v1.0.0-beta.1');
+  repo.git('checkout', '-q', 'main');
+  repo.commit('fix: on main only');
+  const r = check(repo.dir, 'main');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'changelog check: 2 entries, 0 breaking, range main\n');
+});
+
 // With log.showSignature, git log prints verification lines for signed commits into its output.
 const sshKeygen = spawnSync('ssh-keygen', ['-?'], { encoding: 'utf8' }).error ? 'ssh-keygen is not available' : false;
 

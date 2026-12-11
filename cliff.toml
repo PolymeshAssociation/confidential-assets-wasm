@@ -42,6 +42,10 @@ filter_unconventional = true
 filter_commits = true              # drop anything no parser below matches
 protect_breaking_commits = true
 tag_pattern = "^v[0-9]"            # the remote also has dart-v* branches
+# Only tags reachable from the commit being described. Without this, a branch behind a release tag
+# (main, between a beta on release/v1 and the next stable release) has all its commits counted as
+# released by that tag, and --unreleased finds none of them.
+use_branch_tags = true
 commit_parsers = [
   # Merges are left out, as the changelog check leaves them out: a merge adds no change of its own.
   { field = "merge_commit", pattern = "true", skip = true },
