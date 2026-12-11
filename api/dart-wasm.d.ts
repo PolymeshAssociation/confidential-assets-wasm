@@ -1453,9 +1453,14 @@ export class AccountKeys {
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, if one of their fields
      *   is invalid, if `accept` is not a boolean, or if `submitter` isn't an `AccountIdLike`. The
      *   arguments are checked in order, before the leg is decrypted.
-     * * Throws `DecryptFailed` if decryption fails.
+     * * Throws `DecodeFailed` if the leg is malformed.
+     * * Throws `NotMediator` if the account is not one of the leg's mediators, whether it can't
+     *   decrypt the leg or decrypts it as an auditor, or if the leg's asset ID is revealed: such
+     *   a leg holds no mediator entries, and its mediators affirm with
+     *   `revealedAssetMediatorAffirmationProof`.
+     * * Throws `DecryptFailed` if the account is a mediator but the leg doesn't decrypt, which a
+     *   leg the chain accepted can't cause.
      * * Throws `AssetMismatch` or `AmountMismatch` if the asset ID or amount does not match.
-     * * Throws `NotMediator` if the account is not a mediator for the leg.
      * * Throws `ProofFailed` if proof generation fails.
      *
      * # Example
@@ -1483,6 +1488,58 @@ export class AccountKeys {
      * ```
      */
     publicKeys(): AccountPublicKeys;
+    /**
+     * Generates a mediator's affirmation, or rejection, of a settlement leg whose asset ID is
+     * revealed.
+     *
+     * Such a leg holds no mediator entries: the chain stores the asset's mediators for it when
+     * the settlement is created, and checks the proof against the account key at
+     * `mediatorIndex` among them. A leg whose asset ID is hidden is affirmed with
+     * `mediatorAffirmationProof`.
+     *
+     * # Arguments
+     * * `legRef` - The leg, `{ settlementRef, legId }`, as `mediatorAffirmationProof` takes it.
+     * * `legEnc` - The encrypted settlement leg.
+     * * `mediatorIndex` - The mediator's position in the leg's mediators, an integer from 0 to
+     *   255. For a settlement on chain it is `PolymeshClient.getLegMediatorIndex()`. For an
+     *   instant settlement, whose legs take the asset's mediators when it executes, it is
+     *   `AssetState.mediatorIndex()` of the asset's current state.
+     * * `accept` - `true` to accept the leg, `false` to reject it. Only a boolean.
+     * * `check` - What the leg must hold, `{ assetId, amount? }`, as `mediatorAffirmationProof`
+     *   takes it. `assetId` is checked against the leg's public asset ID. `amount`, if given,
+     *   is checked against the leg's amount under the account's encryption key, one of the
+     *   asset's, in the same time whatever the amount.
+     * * `submitter` - The account that signs the bundle's `executeInstantSettlement`, an
+     *   `AccountIdLike`. Leave it out for an affirmation submitted on its own.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if `legRef` isn't a `LegRefLike`, `mediatorIndex` isn't an integer
+     *   from 0 to 255, `accept` is not a boolean, `check` isn't a `LegCheck`, or `submitter`
+     *   isn't an `AccountIdLike`, checked in that order, before the leg is read. Also if the
+     *   leg's asset ID is hidden.
+     * * Throws `DecodeFailed` if the leg is malformed.
+     * * Throws `AssetMismatch` if the leg's asset ID is not `check.assetId`.
+     * * Throws `AmountMismatch` if `check.amount` is given and the account's encryption key
+     *   doesn't decrypt the leg's amount as `check.amount`: the amount differs, or the key isn't
+     *   one of the asset's.
+     * * Throws `ProofFailed` if proof generation fails.
+     *
+     * The account and its index are checked only by the chain: a proof from an account that
+     * isn't the leg's mediator at `mediatorIndex` fails verification there.
+     *
+     * # Example
+     * ```javascript
+     * const legRef = { settlementRef, legId: 0 };
+     * const mediatorIndex = await client.getLegMediatorIndex(
+     *   legRef, mediatorKeys.publicKeys().accountPublicKey());
+     * if (mediatorIndex !== undefined) {
+     *   const proof = mediatorKeys.revealedAssetMediatorAffirmationProof(
+     *     legRef, encryptedLeg, mediatorIndex, true, { assetId });
+     *   await mediator.mediatorAffirmation(proof);
+     * }
+     * ```
+     */
+    revealedAssetMediatorAffirmationProof(legRef: LegRefLike, legEnc: SettlementLegEncrypted, mediatorIndex: number, accept: boolean, check: LegCheck, submitter?: AccountIdLike | null): MediatorAffirmationProof;
     /**
      * Returns the private key: `0x` + the SCALE encoding of these `AccountKeys`.
      *
@@ -2684,6 +2741,33 @@ export class AssetState {
      */
     mediatorCount(): number;
     /**
+     * Returns the position of the mediator account key `affirmationKey` among the asset's
+     * mediators, or `undefined` if it isn't one of them.
+     *
+     * The mediators are a set, in the chain's order, so this is the index the chain checks a
+     * mediator affirmation against on a leg of this asset whose asset ID is revealed, while
+     * the asset's mediators are these. An instant settlement's legs take the asset's mediators
+     * when it executes: pass this index of the asset's current state to
+     * `AccountKeys.revealedAssetMediatorAffirmationProof`. A settlement on chain keeps the
+     * mediators it was created with: use `PolymeshClient.getLegMediatorIndex` for it.
+     *
+     * # Arguments
+     * * `affirmationKey` - The mediator's account public key, as an `AccountPublicKeyLike`.
+     *
+     * # Errors
+     * * `InvalidInput` if `affirmationKey` is not an account public key form, the message
+     *   prefixed `Invalid affirmationKey: `, or if its position is over 255, the largest
+     *   mediator index.
+     * * `DecodeFailed` if `affirmationKey` is not a valid key.
+     *
+     * # Example
+     * ```javascript
+     * const assetState = await client.getAssetState(assetId);
+     * const mediatorIndex = assetState.mediatorIndex(mediatorKeys.publicKeys().accountPublicKey());
+     * ```
+     */
+    mediatorIndex(affirmationKey: AccountPublicKeyLike): number | undefined;
+    /**
      * Creates a new asset state from the chain's `confidentialAssets.keys(assetId)` and
      * `confidentialAssets.assetFrozen(assetId)` values.
      *
@@ -3410,7 +3494,8 @@ export class InstantSettlementProofBuilder {
      * A leg with a hidden asset ID must have an affirmation from each of its mediators. A leg
      * whose asset ID is revealed takes its mediators from the asset on chain, which the builder
      * can't see: the chain refuses the bundle (`BatchedSettlementInvalidLegRefs`) unless it has
-     * one from each of them.
+     * one from each of them. Its mediators affirm with `revealedAssetMediatorAffirmationProof`,
+     * each at its `AssetState.mediatorIndex` in the asset's current state.
      *
      * # Errors
      * * `InvalidInput` if a leg's sender or receiver affirmation isn't added, a mediator
@@ -4422,7 +4507,8 @@ export class SettlementLeg {
      * `mediatorAffirmationProof` affirms with. It is the mediator's position in the leg's own
      * mediator list, fixed when the settlement is created, so it does not change if the asset's
      * mediators are updated later. For an auditor it is the index of the encryption key the
-     * leg was decrypted with.
+     * leg was decrypted with, which is also what a mediator of a leg whose asset ID is revealed
+     * gets, as such a leg holds no mediator entries.
      */
     readonly roleIndex: number | undefined;
     /**
@@ -4560,7 +4646,9 @@ export class SettlementLegEncrypted {
      * # Returns
      * The index the chain records the mediator's affirmation under
      * (`legAffirmationStatus(settlementRef, legId, Mediator(index))`), or `undefined` when the
-     * account is not a mediator of the leg.
+     * account is not a mediator of the leg. A leg whose asset ID is revealed holds no mediator
+     * entries, so it is always `undefined` there: the chain holds the index
+     * (`PolymeshClient.getLegMediatorIndex`).
      *
      * # Errors
      * * Throws `InvalidInput` if `affirmationKey` is not an account public key form, such as an
@@ -4629,7 +4717,9 @@ export class SettlementLegEncrypted {
      *   - `affirmationKey` - The mediator's account (affirmation) public key, as an
      *     `AccountPublicKeyLike` (any form `new AccountPublicKey()` accepts). With it a leg the
      *     account mediates reports the `Mediator` role and the mediator's index; without it a
-     *     decrypted leg reports `Auditor`.
+     *     decrypted leg reports `Auditor`. A leg whose asset ID is revealed holds no mediator
+     *     entries, so its mediators decrypt it as `Auditor` either way; the chain holds their
+     *     index (`PolymeshClient.getLegMediatorIndex`).
      *   - `maxAssetId` - The largest asset ID to search for: a `number`, an integer from 0 to
      *     2^32 - 1, such as the largest asset ID on chain. It bounds the search for a hidden
      *     asset ID (a leg whose asset ID is public needs none). A bound below the leg's asset

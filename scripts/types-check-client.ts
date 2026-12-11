@@ -86,6 +86,14 @@ async function asyncReturns() {
     // @ts-expect-error the block hash is a string
     const affirmedNumber: number = await signer.mediatorAffirmation(mediatorProof);
 
+    // A mediator's index on a leg whose asset ID is revealed, or undefined.
+    const legMediatorIndex: number | undefined = await client.getLegMediatorIndex(
+        { settlementRef, legId: 0 }, key);
+    // @ts-expect-error the index may be undefined
+    const legMediatorIndexSet: number = await client.getLegMediatorIndex({ settlementRef, legId: 0 }, key);
+    // @ts-expect-error an AccountPublicKeys is not an affirmation key: pass its accountPublicKey()
+    await client.getLegMediatorIndex({ settlementRef, legId: 0 }, signerKeys);
+
     // Tree heights: numbers, at an optional block.
     const accountHeight: number = await client.getAccountTreeHeight();
     const assetHeight: number = await client.getAssetTreeHeight(12);

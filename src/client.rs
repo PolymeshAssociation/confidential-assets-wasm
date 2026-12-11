@@ -7,16 +7,18 @@ use codec::Encode;
 use polymesh_api_client::DefaultSigner;
 use polymesh_dart::curve_tree::ValidateCurveTreeRoot as _;
 use polymesh_dart::{
-    AssetId, AssetKeysLookup as NativeAssetKeysLookup, AssetState as NativeAssetState,
-    BatchCompressedCurveTreeRoots, BlockNumber,
+    AccountPublicKey as NativeAccountPublicKey, AssetId, AssetKeysLookup as NativeAssetKeysLookup,
+    AssetState as NativeAssetState, BatchCompressedCurveTreeRoots, BlockNumber,
     InstantSettlementProof as NativeInstantSettlementProof, LeafIndex,
 };
+use std::collections::BTreeSet;
 use wasm_bindgen::prelude::*;
 
 use self::curve_tree::{AccountTreeRoot, AssetTreeRoot};
+use crate::asset::mediator_position;
 use crate::convert::{
-    did_to_js, parse_bool, parse_optional_u32, parse_settlement_ref, parse_string, parse_u32,
-    parse_u64,
+    did_to_js, name_field, parse_account_public_key, parse_bool, parse_leg_ref, parse_optional_u32,
+    parse_settlement_ref, parse_string, parse_u32, parse_u64,
 };
 use crate::core::codec::{decode_exact, decode_exact_with};
 use crate::curve_tree::{AccountLeafPathAndRoot, AssetLeafPathAndRoot, FeeAccountLeafPathAndRoot};
@@ -534,6 +536,66 @@ impl PolymeshClient {
         Ok(SettlementLegsEncrypted {
             inner: legs_or_pruned(count, legs)?,
         })
+    }
+
+    /// Get a mediator's index on a settlement leg whose asset ID is revealed.
+    ///
+    /// The chain stores the asset's mediators for such a leg when the settlement is created
+    /// (`confidentialAssets.legMediators`), and checks a mediator affirmation of the leg against
+    /// the account key at the proof's index among them. Pass the index to
+    /// `AccountKeys.revealedAssetMediatorAffirmationProof`.
+    ///
+    /// # Arguments
+    /// * `legRef` - The leg, `{ settlementRef, legId }`, as the leg proof builders take it.
+    /// * `affirmationKey` - The mediator's account public key, as an `AccountPublicKeyLike`.
+    ///
+    /// # Returns
+    /// The index, or `undefined` if the chain stores no mediators for the leg (its asset ID is
+    /// hidden, or the settlement is unknown or finalized) or `affirmationKey` isn't one of them.
+    /// A leg whose asset ID is hidden gives its mediator's index with
+    /// `SettlementLegEncrypted.mediatorIndex`.
+    ///
+    /// # Errors
+    /// * Rejects with `InvalidInput` if `legRef` isn't a `LegRefLike` or `affirmationKey` is not
+    ///   an account public key form, and `DecodeFailed` if `affirmationKey` is not a valid key,
+    ///   before any request to the node.
+    /// * Rejects with `Chain` if the query fails, and `DecodeFailed` if a stored key doesn't
+    ///   decode.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const legRef = { settlementRef, legId: 0 };
+    /// const mediatorIndex = await client.getLegMediatorIndex(
+    ///     legRef, mediatorKeys.publicKeys().accountPublicKey());
+    /// ```
+    #[wasm_bindgen(js_name = getLegMediatorIndex, unchecked_return_type = "number | undefined")]
+    pub async fn get_leg_mediator_index(
+        &self,
+        #[wasm_bindgen(js_name = legRef, unchecked_param_type = "LegRefLike")] leg_ref: JsValue,
+        #[wasm_bindgen(js_name = affirmationKey, unchecked_param_type = "AccountPublicKeyLike")]
+        affirmation_key: JsValue,
+    ) -> Result<JsValue, JsValue> {
+        let leg_ref = parse_leg_ref(&leg_ref)?;
+        let affirmation_key = parse_account_public_key(&affirmation_key)
+            .map_err(|e| name_field("affirmationKey", e))?;
+        let mediators = self
+            .api
+            .query()
+            .confidential_assets()
+            .leg_mediators(to_chain(&leg_ref.settlement)?, leg_ref.leg_id)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!(
+                    "Failed to query the mediators of leg {} of settlement ID {:?}: {}",
+                    leg_ref.leg_id, leg_ref.settlement, e
+                ))
+            })?;
+        let Some(mediators) = mediators else {
+            return Ok(JsValue::UNDEFINED);
+        };
+        let mediators: BTreeSet<NativeAccountPublicKey> = from_chain(&mediators)?;
+        Ok(mediator_position(&mediators, &affirmation_key)?
+            .map_or(JsValue::UNDEFINED, JsValue::from))
     }
 
     /// Get an account leaf at the given index for a specific block number.

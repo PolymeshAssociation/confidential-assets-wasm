@@ -63,6 +63,10 @@ const b = seed.deriveAccountKeys(1).publicKeys();
 const asset = new AssetState(1, { encKeys: [], mediators: [] });
 // The auditors' and mediators' encryption keys together.
 const encryptionKeyCount: number = asset.encryptionKeyCount();
+// A mediator's position among the asset's mediators, or undefined.
+const assetMediatorIndex: number | undefined = asset.mediatorIndex(a.accountPublicKey());
+// @ts-expect-error the index may be undefined
+const assetMediatorIndexSet: number = asset.mediatorIndex(a.accountPublicKey());
 
 // Keys come only from a mnemonic or seed bytes, with an optional passphrase.
 MasterSeed.fromMnemonic(generateMnemonic(), 'passphrase');
@@ -356,6 +360,12 @@ const bundledRef: string = bundled.settlementRef();
 derived.instantSenderAffirmationProof(keys, accountPath, legRef, leg, legCheck, submitter);
 derived.instantReceiverAffirmationProof(keys, accountPath, legRef, leg, legCheck, '0x' + '05'.repeat(32));
 keys.mediatorAffirmationProof(legRef, leg, true, legCheck, undefined);
+// A leg whose asset ID is revealed takes the mediator's index.
+const revealedMediatorProof = keys.revealedAssetMediatorAffirmationProof(legRef, leg, 0, true, legCheck);
+const revealedMediatorLeg: LegRef = revealedMediatorProof.legRef();
+keys.revealedAssetMediatorAffirmationProof(legRef, leg, 0, true, legCheck, submitter);
+// @ts-expect-error the mediator index is a number
+keys.revealedAssetMediatorAffirmationProof(legRef, leg, 0n, true, legCheck);
 const instantBuilder = new InstantSettlementProofBuilder(bundled);
 instantBuilder.addSenderAffirmation(instantSend);
 instantBuilder.addReceiverAffirmation(instantReceive);

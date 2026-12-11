@@ -1083,8 +1083,8 @@ fn leg_args_are_parsed_strictly() {
 }
 
 /// `mediatorAffirmationProof` parses its arguments in order, before decrypting: `legRef`, then
-/// `accept`, then `check`. Keys that can't decrypt the leg as its mediator are `DecryptFailed`
-/// only once the arguments are valid.
+/// `accept`, then `check`. Keys that aren't the leg's mediator are `NotMediator` only once the
+/// arguments are valid.
 #[wasm_bindgen_test]
 fn mediator_checks_arguments_before_decrypting() {
     let run = |account: u32, leg_ref: JsValue, accept: JsValue, check: JsValue| {
@@ -1106,7 +1106,7 @@ fn mediator_checks_arguments_before_decrypting() {
     assert_eq!(code, "InvalidInput");
     assert!(message.starts_with("Invalid amount: "), "{message}");
     let (code, _) = run(1, affirmed_leg_ref(), JsValue::TRUE, check(ASSET_ID, None));
-    assert_eq!(code, "DecryptFailed");
+    assert_eq!(code, "NotMediator");
     let (code, message) = run(
         2,
         affirmed_leg_ref(),
