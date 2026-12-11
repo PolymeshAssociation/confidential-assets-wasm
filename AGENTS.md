@@ -64,3 +64,17 @@ make the code look like that.
   ([Integration tests](DEVELOPMENT.md#integration-tests-against-a-local-chain)).
 - Commits follow Conventional Commits, with a scope from `commitlint.config.js`. They are signed,
   and they don't credit tools or AI assistants.
+
+## Branches and pull requests
+
+- **Pull requests go into `release/v1`.** It holds the v1 work, and betas are tagged on it.
+- **`main` is the last stable release.** It moves only when a stable release fast-forwards it to
+  `release/v1` ([RELEASING.md, section 3](RELEASING.md#3-a-stable-release)). Don't open a pull
+  request into it, except for a fix to a stable release, which then reaches `release/v1` through
+  its own reviewed pull request.
+- **One change per commit.** The changelog has one entry per commit, from its subject, so a
+  commit that does three things gets one entry for all three and can't be reverted in part.
+- **Reviewers approve; they don't merge.** A maintainer merges by pushing the reviewed head
+  (`git push origin <branch>:release/v1`), so that every commit keeps its author's signature.
+  GitHub's merge buttons rewrite the commits and sign them with GitHub's key, which the release
+  range check doesn't accept.
