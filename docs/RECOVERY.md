@@ -129,7 +129,7 @@ for (const row of await indexer.openLegs(assetId)) {
 }
 ```
 
-`identifyRole` returns `"Sender"` when the account is both sender and receiver (a self-transfer), because DART checks the sender first, so don't conclude from `"Sender"` alone that no receiver action is owed. A mediator finds its legs with `tryDecryptAsMediatorOrAuditor(keys.encryptionKeyPair(), { affirmationKey })` or `mediatorIndex`.
+`identifyRole` returns `"Sender"` when the account is both sender and receiver, because DART checks the sender first. Such a leg owes the receiver's actions too: `tryDecrypt` gives the account's encryption key as both `leg.sender` and `leg.receiver`. A mediator finds its legs with `tryDecryptAsMediatorOrAuditor(keys.encryptionKeyPair(), { affirmationKey })` or `mediatorIndex`.
 
 ## Resyncing a pending state
 

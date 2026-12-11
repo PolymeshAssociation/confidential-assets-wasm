@@ -4612,14 +4612,15 @@ export class SettlementLegEncrypted {
      * the account is neither. A mediator or auditor of the leg is neither (see
      * `mediatorIndex` and `tryDecryptAsMediatorOrAuditor`).
      *
-     * If the account is also the leg's sender, for example in a self-transfer or as a mediator
-     * who is also the sender, it returns `"Sender"`: DART checks the sender first. On a
-     * self-transfer, don't conclude from `"Sender"` alone that no receiver action is owed.
+     * An account that is both the leg's sender and its receiver gets `"Sender"`: DART checks the
+     * sender first. `tryDecrypt` then gives the account's encryption key as both `sender` and
+     * `receiver`, and the receiver's proofs build for the leg too, so a receiver action is
+     * owed as well. A mediator who is also the sender gets `"Sender"` the same way.
      *
      * # Errors
-     * * `DecodeFailed` if the leg's payload is not a valid encrypted leg, unlike `tryDecrypt`,
-     *   which returns `undefined`. Catch errors per leg when scanning indexer legs, so one
-     *   malformed leg doesn't stop the scan.
+     * * `DecodeFailed` if the leg's payload is not a valid encrypted leg, as `tryDecrypt` throws.
+     *   Catch errors per leg when scanning indexer legs, so one malformed leg doesn't stop the
+     *   scan.
      * * `Internal` for any other failure, which valid account keys can't cause.
      *
      * # Example
@@ -4685,7 +4686,9 @@ export class SettlementLegEncrypted {
      * # Returns
      * The decrypted leg, or `undefined` if the keys are neither its sender nor its receiver. A
      * leg can hide the counterparty from the sender or the receiver (DART's `PartyVisibility`);
-     * the hidden side's `sender` or `receiver` is then `undefined`.
+     * the hidden side's `sender` or `receiver` is then `undefined`. A leg whose sender and
+     * receiver are both the account has the role `Sender`, and the account's encryption key as
+     * both `sender` and `receiver`, whatever it hides.
      *
      * # Errors
      * * `DecodeFailed` if the leg is malformed.

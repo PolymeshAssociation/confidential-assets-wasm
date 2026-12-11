@@ -397,9 +397,9 @@ impl From<LegRoleKind> for Role {
 /// the amount (up to `MAX_BALANCE`) and the asset ID. A mediator or auditor of the leg is
 /// neither. Errors are mapped by [`is_party_error`].
 ///
-/// If `keys` are the leg's sender and also its receiver (a self-transfer) or one of its
-/// mediators, it returns [`Role::Sender`], because DART checks the sender first. A host shouldn't
-/// conclude from that alone that no receiver action is owed on a self-transfer.
+/// If `keys` are the leg's sender and also its receiver, or one of its mediators, it returns
+/// [`Role::Sender`], because DART checks the sender first. A leg whose sender and receiver are
+/// both `keys` needs receiver actions too: decrypted, it has `keys`' encryption key on both sides.
 pub fn identify_role(
     leg: &NativeLegEncrypted,
     keys: &NativeAccountKeys,
