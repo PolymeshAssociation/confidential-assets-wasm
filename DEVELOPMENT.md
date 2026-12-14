@@ -39,7 +39,7 @@ confidential-assets-wasm/
 │   ├── recovery/          # Account state recovery (derive, upcoming nullifiers, replay)
 │   ├── client.rs          # Optional PolymeshClient (polymesh-client feature)
 │   ├── client/            # PolymeshSigner and the client's curve trees
-│   ├── polymesh_api.rs    # The chain API, generated from metadata/polymesh-v8.2.1.scale
+│   ├── polymesh_api.rs    # The chain API, generated from metadata/polymesh-v8.2.2.scale
 │   └── test_support/      # Native test ledger and fixture generation
 ├── api/                   # The API snapshot, api/dart-wasm.d.ts (see The API snapshot)
 ├── examples/              # Browser and Node.js examples, checked by `npm run examples:check`
@@ -47,7 +47,7 @@ confidential-assets-wasm/
 ├── docs/                  # Browser applications, key file format, state recovery walkthrough
 ├── schemas/               # JSON Schema of the encrypted key file
 ├── scripts/               # Packaging, binding coverage, type, example and release checks
-├── metadata/              # Checked-in Polymesh v8.2.1 runtime metadata
+├── metadata/              # Checked-in Polymesh v8.2.2 runtime metadata
 ├── Cargo.toml             # Rust dependencies and features
 ├── package.json           # npm scripts
 └── build.sh               # Build script for all targets
@@ -85,7 +85,7 @@ polymesh-client = ["serde", "polymesh-api-client", "polymesh-api-codegen-macro",
 dev-helpers = ["polymesh-client"]  # onboardSigner, onboardConfidentialRoles
 ```
 
-The client build generates its chain API from the checked-in Polymesh v8.2.1 metadata ([`metadata/`](metadata/README.md)), so it needs no node. To generate it from a running node's metadata instead, add the `download_metadata` feature (`FEATURES=polymesh-client,download_metadata ./build_with_rust_client.sh`), which reads `POLYMESH_NODE_URL` (default `ws://localhost:9944`).
+The client build generates its chain API from the checked-in Polymesh v8.2.2 metadata ([`metadata/`](metadata/README.md)), so it needs no node. To generate it from a running node's metadata instead, add the `download_metadata` feature (`FEATURES=polymesh-client,download_metadata ./build_with_rust_client.sh`), which reads `POLYMESH_NODE_URL` (default `ws://localhost:9944`).
 
 The integrator's view of the two builds (what each holds, their sizes, which to use) is in [Chain clients](README.md#chain-clients).
 
@@ -288,7 +288,7 @@ Without `--headless`, `wasm-pack test` serves the tests at a printed URL to open
 
 The Node.js examples in `examples/` run full flows (account and asset registration, minting, settlement, affirmations, claims) against a local development chain.
 
-1. Build and start a Polymesh node from the [`v8.2.1`](https://github.com/PolymeshAssociation/Polymesh/tree/v8.2.1) tag (spec `8002010`), the runtime the client's checked-in metadata is from:
+1. Build and start a Polymesh node from the `dart-patch28` branch of the Polymesh repository (spec `8002020`), the runtime the client's checked-in metadata is from:
 
    ```bash
    cargo build --release
@@ -326,6 +326,10 @@ The Node.js examples in `examples/` run full flows (account and asset registrati
    node examples/node-example-instant-settlement.js
    ```
 
+   ```bash
+   node examples/node-example-fee-relayer.js
+   ```
+
 The examples onboard their own identities and role claims, using Alice as the trusted claim issuer. `examples/node-example-keys.js` needs no chain, only `pkg-node/` from `./build.sh`.
 
 ## Checking the Examples
@@ -344,9 +348,9 @@ The client examples are the main type check of the `PolymeshClient` and `Polymes
 
 When `Cargo.toml` moves to a new `polymesh-dart` tag:
 
-- Re-check the code that maps DART's errors to error codes against DART's `Error` and `KeyPairInconsistency`: both are `#[non_exhaustive]`, so a new variant falls into a wildcard arm without a compiler error. The mappings are `leg_decrypt_error` and `decrypt_as_mediator_or_auditor` (`src/core/decrypt.rs`), `bundle_error` (`src/settlement/instant.rs`) and `is_key_mismatch` (`src/keys.rs`).
+- Re-check the code that maps DART's errors to error codes against DART's `Error` and `KeyPairInconsistency`: both are `#[non_exhaustive]`, so a new variant falls into a wildcard arm without a compiler error. The mappings are `leg_decrypt_error` and `decrypt_as_mediator_or_auditor` (`src/core/decrypt.rs`), `bundle_error` (`src/settlement/instant.rs`), `is_key_mismatch` (`src/keys.rs`) and `trustee_error` (`src/trustee.rs`).
 - Regenerate the fixtures ([Test fixtures](#test-fixtures)) and the test vectors in `tests/vectors/` only for a deliberate format change, and record it in MIGRATION.md.
-- Check the chain's runtime: the client's API is generated from `metadata/polymesh-v8.2.1.scale` (see [`metadata/README.md`](metadata/README.md)).
+- Check the chain's runtime: the client's API is generated from `metadata/polymesh-v8.2.2.scale` (see [`metadata/README.md`](metadata/README.md)).
 
 ## Additional Resources
 

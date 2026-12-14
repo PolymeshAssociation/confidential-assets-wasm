@@ -10,12 +10,13 @@
 //! in [`bindings`].
 
 pub mod bindings;
+pub mod fee;
 #[cfg(test)]
 mod walkthrough_tests;
 
 use core::str::FromStr;
 
-use codec::Encode;
+use codec::{Decode, Encode};
 use polymesh_dart::{
     AccountAssetState as NativeAccountAssetState, AccountKeys as NativeAccountKeys,
     AccountState as NativeAccountState, AccountStateCommitment, AccountStateNullifier, AssetId,
@@ -62,6 +63,7 @@ pub const MAX_UPCOMING_NULLIFIERS: usize = 256;
 pub const COUNT_RANGE: RangeInclusive<u32> = 1..=MAX_UPCOMING_NULLIFIERS as u32;
 
 /// The length of a SCALE-encoded `AccountStateNullifier` (a compressed Pallas point).
+#[cfg(test)]
 pub const NULLIFIER_LEN: usize = 32;
 
 /// The nullifiers of `state` and of the next `count - 1` states after it: entry `i` is the
@@ -113,36 +115,31 @@ pub fn nullifier_prefix(n: &AccountStateNullifier) -> u16 {
     })
 }
 
-/// A nullifier from its hex: `0x`, `0X` or no prefix, digits in either case, and exactly 32
-/// bytes. Bad hex is `InvalidInput`; hex of another length is `DecodeFailed`.
-pub fn nullifier_from_hex(s: &str) -> WasmResult<AccountStateNullifier> {
+/// A 32-byte value from its hex: `0x`, `0X` or no prefix, digits in either case. Bad hex is
+/// `InvalidInput`; hex of another length is `DecodeFailed`. `what` names the value in the errors
+/// (e.g. `commitment`, `nullifier`).
+pub(crate) fn decode_32_bytes<T: Decode>(s: &str, what: &'static str) -> WasmResult<T> {
     let bytes = hex_decode(s)?;
-    if bytes.len() != NULLIFIER_LEN {
+    if bytes.len() != 32 {
         return Err(WasmError::decode_failed(format!(
-            "Failed to decode nullifier: expected {} bytes, got {}",
-            NULLIFIER_LEN,
+            "Failed to decode {}: expected 32 bytes, got {}",
+            what,
             bytes.len()
         )));
     }
-    decode_exact(&bytes, "nullifier")
+    decode_exact(&bytes, what)
 }
 
-/// The length of a SCALE-encoded `AccountStateCommitment` (a compressed Pallas point).
-pub const COMMITMENT_LEN: usize = 32;
+/// A nullifier from its hex, as [`decode_32_bytes`] reads one.
+pub fn nullifier_from_hex(s: &str) -> WasmResult<AccountStateNullifier> {
+    decode_32_bytes(s, "nullifier")
+}
 
 /// An account state commitment from its hex, as [`nullifier_from_hex`] reads a nullifier: `0x`,
 /// `0X` or no prefix, digits in either case, and exactly 32 bytes. Bad hex is `InvalidInput`; hex
 /// of another length is `DecodeFailed`.
 pub fn commitment_from_hex(s: &str) -> WasmResult<AccountStateCommitment> {
-    let bytes = hex_decode(s)?;
-    if bytes.len() != COMMITMENT_LEN {
-        return Err(WasmError::decode_failed(format!(
-            "Failed to decode commitment: expected {} bytes, got {}",
-            COMMITMENT_LEN,
-            bytes.len()
-        )));
-    }
-    decode_exact(&bytes, "commitment")
+    decode_32_bytes(s, "commitment")
 }
 
 string_enum! {

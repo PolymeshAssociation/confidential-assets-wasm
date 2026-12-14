@@ -37,8 +37,8 @@ impl Included {
     /// counts.
     ///
     /// Without such an event it is `Chain` `Failed to process {what} transaction: No {event}
-    /// event in the transaction's events, which a Polymesh v8.2.1 node emits (the transaction was
-    /// included in block {hash})`. The transaction is in a block, and only `Chain` and
+    /// event in the transaction's events (the transaction was included in block {hash})`. The
+    /// transaction is in a block, and only `Chain` and
     /// `TransactionRefused` tell a caller that something was submitted.
     pub(crate) fn last_event<T>(
         &self,
@@ -47,8 +47,7 @@ impl Included {
     ) -> WasmResult<T> {
         self.events.iter().rev().find_map(f).ok_or_else(|| {
             WasmError::chain(format!(
-                "{}: No {} event in the transaction's events, which a Polymesh v8.2.1 node emits \
-                 (the transaction was included in block {})",
+                "{}: No {} event in the transaction's events (the transaction was included in block {})",
                 process_context(self.what),
                 event,
                 hex_encode(&self.block_hash.0)
@@ -57,7 +56,7 @@ impl Included {
     }
 }
 
-fn process_context(what: &str) -> String {
+pub(crate) fn process_context(what: &str) -> String {
     format!("Failed to process {} transaction", what)
 }
 

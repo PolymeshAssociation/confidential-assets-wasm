@@ -1,18 +1,19 @@
 //! The results of `PolymeshSigner` transactions, each read from an [`Included`] transaction's
 //! events. A missing expected event is `Chain`, naming the block the transaction is in.
 
-use crate::polymesh_api::types::polymesh_dart::bp::account::AccountStateUpdateAction;
+use crate::account::{instant_account_update, last_account_update, DecodedAccountStateUpdate};
 use crate::polymesh_api::types::runtime::{events::ConfidentialAssetsEvent, RuntimeEvent};
 use crate::{asset::AssetState, WasmError, WasmResult};
 use codec::Encode;
 use polymesh_api_client::BlockHash;
 use polymesh_dart::{
-    AssetKeys as NativeAssetKeys, AssetState as NativeAssetState,
+    AssetKeys as NativeAssetKeys, AssetState as NativeAssetState, FeeAccountStateCommitment,
     InstantSettlementProof as NativeInstantSettlementProof, LegRef, LegRoleKind, SettlementRef,
 };
 use wasm_bindgen::prelude::*;
 
-use super::submit::Included;
+use super::from_chain;
+use super::submit::{process_context, Included};
 use crate::convert::{block_hash_to_js, parse_u8, settlement_ref_to_js};
 use crate::core::codec::hex_encode;
 
@@ -219,31 +220,13 @@ impl AccountStateResult {
     /// encoding (as `AccountAssetState.commitment()`). No such event is `Chain`. The deprecated
     /// `AccountStateLeafInserted` event is not read.
     pub(crate) fn from_included(tx: &Included) -> WasmResult<Self> {
-        Self::last_update(tx, "AccountStateUpdated", |_| true)
-    }
-
-    /// The account state of the transaction's last `AccountStateUpdated` event whose update
-    /// action `pick` accepts, read as [`Self::from_included`] reads one. No such event is
-    /// `Chain`, naming the event `event`.
-    fn last_update(
-        tx: &Included,
-        event: &str,
-        pick: impl Fn(&AccountStateUpdateAction) -> bool,
-    ) -> WasmResult<Self> {
-        let (leaf_index, commitment) = tx.last_event(event, |e| match e {
-            RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::AccountStateUpdated {
-                leaf_index,
-                account_commitment,
-                update_action,
-            }) if pick(update_action) => {
-                Some((*leaf_index, hex_encode(&account_commitment.encode())))
-            }
-            _ => None,
-        })?;
+        let updates = decoded_updates(tx)?;
+        let (leaf_index, commitment) = last_account_update(&updates, |_| true)
+            .ok_or_else(|| missing(tx, "AccountStateUpdated"))?;
         Ok(AccountStateResult {
             block_hash: tx.block_hash,
             leaf_index,
-            commitment,
+            commitment: hex_encode(&commitment.encode()),
         })
     }
 }
@@ -308,20 +291,194 @@ impl AccountStateResult {
     }
 }
 
-/// The party and the leg of an instant affirmation's account state update: `None` for any other
-/// update.
-fn instant_party(action: &AccountStateUpdateAction) -> Option<(LegRoleKind, LegRef)> {
-    let (party, leg_ref) = match action {
-        AccountStateUpdateAction::InstantSenderAffirmation { leg_ref, .. } => {
-            (LegRoleKind::Sender, leg_ref)
+/// Every new account state in the transaction, in event order. A transaction whose batch holds
+/// no account state update (a mediator affirmation alone) gives an empty list.
+impl AccountStateResult {
+    pub(crate) fn list_from_included(tx: &Included) -> WasmResult<Vec<Self>> {
+        Ok(decoded_updates(tx)?
+            .into_iter()
+            .map(|update| AccountStateResult {
+                block_hash: tx.block_hash,
+                leaf_index: update.leaf_index,
+                commitment: hex_encode(&update.commitment.encode()),
+            })
+            .collect())
+    }
+}
+
+/// Fee account state transaction results: where a fee registration, top-up or payment inserted
+/// its new fee state.
+///
+/// # Example
+/// ```javascript
+/// const results = await signer.registerFeeAccounts(batch);
+/// feeState.setLeafIndex(results[0].leafIndex());
+/// const toppedUp = (await signer.topupFeeAccounts(topupBatch))[0];
+/// feeState.commitPendingState(toppedUp.leafIndex(), toppedUp.commitment());
+/// ```
+#[wasm_bindgen]
+#[derive(Clone, Debug)]
+pub struct FeeAccountStateResult {
+    pub(crate) block_hash: BlockHash,
+    pub(crate) leaf_index: u64,
+    pub(crate) commitment: String,
+}
+
+impl FeeAccountStateResult {
+    /// The fee state of the transaction's last `ConfidentialAssets.FeeAccountStateUpdated`
+    /// event. No such event is `Chain`.
+    pub(crate) fn from_included(tx: &Included) -> WasmResult<Self> {
+        let (leaf_index, commitment) = decoded_fee_updates(tx)?
+            .into_iter()
+            .last()
+            .ok_or_else(|| missing(tx, "FeeAccountStateUpdated"))?;
+        Ok(FeeAccountStateResult {
+            block_hash: tx.block_hash,
+            leaf_index,
+            commitment: hex_encode(&commitment.encode()),
+        })
+    }
+
+    /// Every `FeeAccountStateUpdated` event of the transaction, in order: one per proof of a
+    /// batched top-up. No such event is `Chain`.
+    pub(crate) fn list_from_included(tx: &Included) -> WasmResult<Vec<Self>> {
+        let updates = decoded_fee_updates(tx)?;
+        if updates.is_empty() {
+            return Err(missing(tx, "FeeAccountStateUpdated"));
         }
-        AccountStateUpdateAction::InstantReceiverAffirmation { leg_ref, .. } => {
-            (LegRoleKind::Receiver, leg_ref)
-        }
-        _ => return None,
-    };
-    let leg_ref = LegRef::new(SettlementRef(leg_ref.settlement.0), leg_ref.leg_id);
-    Some((party, leg_ref))
+        Ok(updates
+            .into_iter()
+            .map(|(leaf_index, commitment)| FeeAccountStateResult {
+                block_hash: tx.block_hash,
+                leaf_index,
+                commitment: hex_encode(&commitment.encode()),
+            })
+            .collect())
+    }
+}
+
+#[wasm_bindgen]
+impl FeeAccountStateResult {
+    /// The hash of the block the transaction is in, as `0x` hex.
+    #[wasm_bindgen(js_name = blockHash, unchecked_return_type = "string")]
+    pub fn block_hash(&self) -> JsValue {
+        block_hash_to_js(&self.block_hash)
+    }
+
+    /// The leaf index the fee state was inserted at. Pass it to `setLeafIndex` after a
+    /// registration, or to `commitPendingState(leafIndex, commitment)` after a top-up or a
+    /// payment.
+    #[wasm_bindgen(js_name = leafIndex)]
+    pub fn leaf_index(&self) -> u64 {
+        self.leaf_index
+    }
+
+    /// The inserted fee state's commitment, `0x` + the lowercase hex of its SCALE encoding,
+    /// as `FeeAccountState.commitment()` returns it.
+    #[wasm_bindgen(js_name = commitment)]
+    pub fn commitment(&self) -> String {
+        self.commitment.clone()
+    }
+}
+
+/// The result of a relayer submitting a fee-paid batch (`relayerSubmitBatchedProofs`).
+///
+/// The fee payment holds whether the batch's proofs verify: the relayer is paid either way. On
+/// a failed batch, commit the fee state with `feeAccountState()` and discard every account
+/// state's pending state.
+///
+/// # Example
+/// ```javascript
+/// const result = await relayer.relayerSubmitBatchedProofs(payment);
+/// feeState.commitPendingState(
+///   result.feeAccountState().leafIndex(), result.feeAccountState().commitment());
+/// if (result.batchSucceeded()) {
+///   const sent = result.accountStates()[0];
+///   senderState.commitPendingState(sent.leafIndex(), sent.commitment());
+/// } else {
+///   senderState.discardPendingState();
+/// }
+/// ```
+#[wasm_bindgen]
+#[derive(Clone, Debug)]
+pub struct RelayerSubmitResult {
+    pub(crate) block_hash: BlockHash,
+    pub(crate) fee_account_state: FeeAccountStateResult,
+    pub(crate) batch_succeeded: bool,
+    pub(crate) batch_error: Option<String>,
+    pub(crate) account_states: Vec<AccountStateResult>,
+}
+
+impl RelayerSubmitResult {
+    /// The fee state of the transaction's `FeeAccountStateUpdated` event, and its
+    /// `RelayerBatchedProofs` event's batch outcome. A missing event is `Chain`.
+    pub(crate) fn from_included(tx: &Included) -> WasmResult<Self> {
+        use polymesh_api_client::EnumInfo as _;
+
+        let fee_account_state = FeeAccountStateResult::from_included(tx)?;
+        let batch_result = tx.last_event("RelayerBatchedProofs", |event| match event {
+            RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::RelayerBatchedProofs {
+                batch_result,
+                ..
+            }) => Some(match batch_result {
+                Ok(()) => Ok(()),
+                Err(error) => Err(error.as_name().to_string()),
+            }),
+            _ => None,
+        })?;
+        let (batch_succeeded, batch_error) = match batch_result {
+            Ok(()) => (true, None),
+            Err(name) => (false, Some(name)),
+        };
+        let account_states = if batch_succeeded {
+            AccountStateResult::list_from_included(tx)?
+        } else {
+            Vec::new()
+        };
+        Ok(RelayerSubmitResult {
+            block_hash: tx.block_hash,
+            fee_account_state,
+            batch_succeeded,
+            batch_error,
+            account_states,
+        })
+    }
+}
+
+#[wasm_bindgen]
+impl RelayerSubmitResult {
+    /// The hash of the block the transaction is in, as `0x` hex.
+    #[wasm_bindgen(js_name = blockHash, unchecked_return_type = "string")]
+    pub fn block_hash(&self) -> JsValue {
+        block_hash_to_js(&self.block_hash)
+    }
+
+    /// The fee state the payment inserted: its leaf, to commit the fee account's pending
+    /// state with. The payment holds whether the batch succeeded.
+    #[wasm_bindgen(js_name = feeAccountState)]
+    pub fn fee_account_state(&self) -> FeeAccountStateResult {
+        self.fee_account_state.clone()
+    }
+
+    /// Whether every proof of the batch verified and landed. When false, no account state of
+    /// the batch changed on chain: discard their pending states.
+    #[wasm_bindgen(js_name = batchSucceeded)]
+    pub fn batch_succeeded(&self) -> bool {
+        self.batch_succeeded
+    }
+
+    /// The dispatch error that failed the batch, such as
+    /// `'ConfidentialAssets.InvalidProof'`. `undefined` when the batch succeeded.
+    #[wasm_bindgen(js_name = batchError, unchecked_return_type = "string | undefined")]
+    pub fn batch_error(&self) -> Option<String> {
+        self.batch_error.clone()
+    }
+
+    /// The new account states the batch inserted, in event order. Empty when the batch failed.
+    #[wasm_bindgen(js_name = accountStates)]
+    pub fn account_states(&self) -> Vec<AccountStateResult> {
+        self.account_states.clone()
+    }
 }
 
 /// Transaction results for executing an instant settlement: the settlement's reference, and
@@ -355,15 +512,26 @@ impl InstantSettlementResult {
         tx: &Included,
         proof: &NativeInstantSettlementProof,
     ) -> WasmResult<Self> {
-        let update = |party: LegRoleKind, action_name: &str, leg_ref: LegRef| {
-            AccountStateResult::last_update(
-                tx,
-                &format!(
-                    "AccountStateUpdated ({} of leg {})",
-                    action_name, leg_ref.leg_id
-                ),
-                |action| instant_party(action) == Some((party, leg_ref)),
-            )
+        let updates = decoded_updates(tx)?;
+        let update = |party: LegRoleKind,
+                      action_name: &str,
+                      leg_ref: LegRef|
+         -> WasmResult<AccountStateResult> {
+            let (leaf_index, commitment) = instant_account_update(&updates, party, &leg_ref)
+                .ok_or_else(|| {
+                    missing(
+                        tx,
+                        &format!(
+                            "AccountStateUpdated ({} of leg {})",
+                            action_name, leg_ref.leg_id
+                        ),
+                    )
+                })?;
+            Ok(AccountStateResult {
+                block_hash: tx.block_hash,
+                leaf_index,
+                commitment: hex_encode(&commitment.encode()),
+            })
         };
         let legs = proof
             .leg_affirmations
@@ -458,11 +626,63 @@ impl InstantSettlementResult {
     }
 }
 
+/// The transaction's `AccountStateUpdated` events decoded for the matching helpers in
+/// `crate::account`: leaf index, commitment and update action of each, in order.
+fn decoded_updates(tx: &Included) -> WasmResult<Vec<DecodedAccountStateUpdate>> {
+    tx.events
+        .iter()
+        .filter_map(|e| match e {
+            RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::AccountStateUpdated {
+                leaf_index,
+                account_commitment,
+                update_action,
+            }) => Some((leaf_index, account_commitment, update_action)),
+            _ => None,
+        })
+        .map(|(leaf_index, account_commitment, update_action)| {
+            Ok(DecodedAccountStateUpdate {
+                leaf_index: *leaf_index,
+                commitment: from_chain(account_commitment)?,
+                action: from_chain(update_action)?,
+            })
+        })
+        .collect()
+}
+
+/// The `Chain` error of a transaction with no event answering to `event`, as
+/// `Included::last_event` reports a missing one.
+fn missing(tx: &Included, event: &str) -> WasmError {
+    WasmError::chain(format!(
+        "{}: No {} event in the transaction's events (the transaction was included in block {})",
+        process_context(tx.what),
+        event,
+        hex_encode(&tx.block_hash.0)
+    ))
+}
+
+/// The transaction's `FeeAccountStateUpdated` events decoded: leaf index and commitment each.
+fn decoded_fee_updates(tx: &Included) -> WasmResult<Vec<(u64, FeeAccountStateCommitment)>> {
+    tx.events
+        .iter()
+        .filter_map(|e| match e {
+            RuntimeEvent::ConfidentialAssets(ConfidentialAssetsEvent::FeeAccountStateUpdated {
+                leaf_index,
+                fee_account_commitment,
+                ..
+            }) => Some((leaf_index, fee_account_commitment)),
+            _ => None,
+        })
+        .map(|(leaf_index, commitment)| Ok((*leaf_index, from_chain(commitment)?)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::error::ErrorCode;
-    use crate::polymesh_api::types::polymesh_dart::bp::account::AccountStateCommitment;
+    use crate::polymesh_api::types::polymesh_dart::bp::account::{
+        AccountStateCommitment, AccountStateUpdateAction,
+    };
     use codec::Decode;
 
     /// A generated chain type decoded from repeated `byte`s.
@@ -822,5 +1042,157 @@ mod tests {
         let tx = included("create asset", vec![settlement_created(1)]);
         let e = CreateAssetResult::from_included(&tx, keys).unwrap_err();
         assert_missing(e, "AssetCreated");
+    }
+
+    /// A `FeeAccountStateUpdated` event with the given leaf and commitment.
+    fn fee_updated(leaf_index: u64, byte: u8) -> RuntimeEvent {
+        let mut updated =
+            zeroed(|e| matches!(e, ConfidentialAssetsEvent::FeeAccountStateUpdated { .. }));
+        if let ConfidentialAssetsEvent::FeeAccountStateUpdated {
+            leaf_index: leaf,
+            fee_account_commitment,
+            ..
+        } = &mut updated
+        {
+            *leaf = leaf_index;
+            *fee_account_commitment = decoded(byte);
+        }
+        event(updated)
+    }
+
+    /// A `RelayerBatchedProofs` event with a successful (`ok`) or failed batch outcome.
+    fn relayer_submitted(ok: bool) -> RuntimeEvent {
+        use crate::polymesh_api::types::{
+            pallet_confidential_assets::pallet::ConfidentialAssetsError,
+            sp_runtime::{DispatchError, ModuleError, RuntimeError},
+        };
+        let mut submitted =
+            zeroed(|e| matches!(e, ConfidentialAssetsEvent::RelayerBatchedProofs { .. }));
+        if let ConfidentialAssetsEvent::RelayerBatchedProofs { batch_result, .. } = &mut submitted {
+            *batch_result = if ok {
+                Ok(())
+            } else {
+                Err(DispatchError::Module(ModuleError(
+                    RuntimeError::ConfidentialAssets(ConfidentialAssetsError::InvalidProof),
+                )))
+            };
+        }
+        event(submitted)
+    }
+
+    #[test]
+    fn fee_account_state_result_reads_the_last_fee_update() {
+        let tx = included(
+            "register fee account",
+            vec![fee_updated(2, 6), fee_updated(3, 7)],
+        );
+        let result = FeeAccountStateResult::from_included(&tx).expect("a fee update");
+        assert_eq!(result.leaf_index, 3);
+        assert_eq!(result.commitment, format!("0x{}", "07".repeat(32)));
+        assert_eq!(result.block_hash, BlockHash::repeat_byte(0xab));
+
+        let listed = FeeAccountStateResult::list_from_included(&tx).expect("fee updates");
+        let leaves: Vec<_> = listed
+            .iter()
+            .map(|r| (r.leaf_index, r.commitment.clone()))
+            .collect();
+        assert_eq!(
+            leaves,
+            vec![
+                (2, format!("0x{}", "06".repeat(32))),
+                (3, format!("0x{}", "07".repeat(32))),
+            ]
+        );
+
+        let tx = included("fee account top-up", vec![updated(1, 1)]);
+        assert_missing(
+            FeeAccountStateResult::from_included(&tx).unwrap_err(),
+            "FeeAccountStateUpdated",
+        );
+        assert_missing(
+            FeeAccountStateResult::list_from_included(&tx).unwrap_err(),
+            "FeeAccountStateUpdated",
+        );
+    }
+
+    #[test]
+    fn relayer_submit_result_reads_the_batch_outcome() {
+        let tx = included(
+            "relayer submit batched proofs",
+            vec![fee_updated(3, 7), relayer_submitted(true), updated(9, 5)],
+        );
+        let result = RelayerSubmitResult::from_included(&tx).expect("a relayer submission");
+        assert!(result.batch_succeeded);
+        assert_eq!(result.batch_error, None);
+        assert_eq!(result.fee_account_state.leaf_index, 3);
+        assert_eq!(result.account_states.len(), 1);
+        assert_eq!(result.account_states[0].leaf_index, 9);
+        assert_eq!(
+            result.account_states[0].commitment,
+            format!("0x{}", "05".repeat(32))
+        );
+
+        // A failed batch: the fee payment holds, the account updates are reported empty even
+        // though the (reverted) events of the batch are in the transaction.
+        let tx = included(
+            "relayer submit batched proofs",
+            vec![fee_updated(3, 7), updated(9, 5), relayer_submitted(false)],
+        );
+        let result = RelayerSubmitResult::from_included(&tx).expect("a relayer submission");
+        assert!(!result.batch_succeeded);
+        assert_eq!(
+            result.batch_error.as_deref(),
+            Some("ConfidentialAssets.InvalidProof")
+        );
+        assert!(result.account_states.is_empty());
+
+        let tx = included("relayer submit batched proofs", vec![fee_updated(3, 7)]);
+        assert_missing(
+            RelayerSubmitResult::from_included(&tx).unwrap_err(),
+            "RelayerBatchedProofs",
+        );
+    }
+
+    /// The JavaScript accessors of the fee and relayer results.
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn fee_and_relayer_results_expose_their_fields() {
+        let fee: FeeAccountStateResult = FeeAccountStateResult {
+            block_hash: BlockHash::repeat_byte(0xab),
+            leaf_index: 4,
+            commitment: format!("0x{}", "07".repeat(32)),
+        };
+        assert_eq!(
+            fee.block_hash().as_string(),
+            Some(format!("0x{}", "ab".repeat(32)))
+        );
+        assert_eq!(fee.leaf_index(), 4);
+        assert_eq!(fee.commitment(), format!("0x{}", "07".repeat(32)));
+
+        let account = AccountStateResult {
+            block_hash: BlockHash::repeat_byte(0xab),
+            leaf_index: 9,
+            commitment: format!("0x{}", "05".repeat(32)),
+        };
+        let result: RelayerSubmitResult = RelayerSubmitResult {
+            block_hash: BlockHash::repeat_byte(0xab),
+            fee_account_state: fee,
+            batch_succeeded: false,
+            batch_error: Some("ConfidentialAssets.InvalidProof".to_string()),
+            account_states: vec![account.clone()],
+        };
+        assert_eq!(
+            result.block_hash().as_string(),
+            Some(format!("0x{}", "ab".repeat(32)))
+        );
+        assert_eq!(result.fee_account_state().leaf_index(), 4);
+        assert!(!result.batch_succeeded());
+        assert_eq!(
+            result.batch_error().as_deref(),
+            Some("ConfidentialAssets.InvalidProof")
+        );
+        let states = result.account_states();
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].leaf_index(), account.leaf_index());
+        assert_eq!(states[0].commitment(), account.commitment());
     }
 }

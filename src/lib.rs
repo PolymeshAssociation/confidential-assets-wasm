@@ -43,6 +43,7 @@ mod asset;
 #[cfg(feature = "polymesh-client")]
 mod client;
 mod curve_tree;
+mod fee;
 mod key_file;
 mod keys;
 #[cfg(feature = "polymesh-client")]
@@ -51,6 +52,7 @@ mod recovery;
 mod settlement;
 #[cfg(test)]
 mod test_support;
+mod trustee;
 
 // Re-export main types
 pub use account::*;
@@ -58,12 +60,14 @@ pub use asset::*;
 #[cfg(feature = "polymesh-client")]
 pub use client::*;
 pub use curve_tree::*;
+pub use fee::*;
 pub use key_file::{
     decrypt_key_file, decrypt_key_file_js, encrypt_key_file, encrypt_key_file_js, DecryptedKeyFile,
 };
 pub use keys::*;
 pub use recovery::bindings::nullifier_prefix;
 pub use settlement::*;
+pub use trustee::*;
 
 /// Runs when the module loads: sets up the console logger and the panic hook.
 #[wasm_bindgen(start, private)]

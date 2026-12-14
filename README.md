@@ -127,6 +127,26 @@ accountState.setLeafIndex(BigInt(leafIndexFromEvent.toString())); // a bigint, n
 
 Proofs that spend an account state also need the account's curve tree path, an `AccountLeafPathAndRoot`, which `AccountLeafPathBuilder` builds from the chain's `confidentialAssets` tree storage (its doc comment lists the queries); settlements need an asset's path, from `AssetLeafPathBuilder`.
 
+After a transaction lands, match its `AccountStateUpdated` events to the state it changed: build a `DecodedAccountStateUpdate` from each event's fields (the action as its SCALE bytes, `event.data.updateAction.toU8a()` with Polkadot.js), then take the last one, or the instant affirmation for a party and leg, and commit it:
+
+```javascript
+import { DecodedAccountStateUpdate, instantAccountStateUpdate, lastAccountStateUpdate } from '@polymesh/dart-wasm';
+
+const updates = events
+  .filter((event) => event.event.section === 'confidentialAssets' && event.event.method === 'AccountStateUpdated')
+  .map(({ data }) => new DecodedAccountStateUpdate(
+    BigInt(data.leafIndex.toString()),
+    data.accountCommitment.toHex(),
+    data.updateAction.toU8a(),
+  ));
+const updated = instantAccountStateUpdate(updates, 'Sender', legRef) ?? lastAccountStateUpdate(updates);
+if (updated !== undefined) {
+  accountState.commitPendingState(updated.leafIndex(), updated.commitment());
+}
+```
+
+The helpers only read the array, so `updates` can be matched again for another party. With the client build, the signer already returns these matches as its transaction results.
+
 ### Role Claims
 
 The DART v1 chain only lets an identity create a confidential asset, or be named as its auditor or mediator, if the identity holds the matching claim from a trusted claim issuer. The default claims are `KnowYourCustomer(Custom("DART:AssetCreator"))`, `KnowYourCustomer(Custom("DART:Auditor"))` and `KnowYourCustomer(Custom("DART:Mediator"))`. Without them, asset creation fails with `MissingRequiredClaim`. Each role's required claim and trusted issuers are stored on chain in `confidentialAssets.requiredClaims(role)`, and Root changes them with `setRequiredClaim` and `removeRequiredClaim`. If `requiredClaims(Mediator)` is unset, mediators are checked against `requiredClaims(Auditor)`, so they need the `DART:Auditor` claim.
@@ -193,12 +213,12 @@ try {
 | `DecodeFailed` | Bytes don't decode as the expected type | `fromBytes` / `fromHex`, a key that isn't a valid curve point, a malformed leg |
 | `TrailingBytes` | Bytes decode, but data follows the value | `fromBytes` / `fromHex` of an `Option`-wrapped or padded value |
 | `UnsupportedStateVersion` | A saved `AccountAssetState` has a format this library doesn't read | `AccountAssetState.fromBytes` of bytes from a pre-v1 build: offer [state recovery](docs/RECOVERY.md) |
-| `DecryptFailed` | An encrypted leg couldn't be decrypted with the given keys | The leg proofs of `AccountAssetState`, `mediatorAffirmationProof` |
+| `DecryptFailed` | An encrypted leg or escrow couldn't be decrypted with the given keys | The leg proofs of `AccountAssetState`, `mediatorAffirmationProof`, `recoverAccountAssetState` |
 | `AssetMismatch` | A leg is for a different asset than expected | The leg proofs, `tryDecryptAsMediatorOrAuditor` with `maxAssetId` |
 | `AmountMismatch` | A leg has a different amount than expected | The leg proofs with `amount`, `tryDecryptAsMediatorOrAuditor` with `maxAmount` |
 | `NotMediator` | The keys aren't a mediator of the leg | `mediatorAffirmationProof` |
 | `NoPendingState` | There is no pending state to commit | `commitPendingState` without a proof built since the last commit or discard, or after a registration (use `setLeafIndex`) |
-| `CommitmentMismatch` | An observed update doesn't reproduce its commitment, or a transaction's commitment isn't the pending state's | `applyObservedTransition`, `commitPendingState` |
+| `CommitmentMismatch` | An observed update or a recovered state doesn't reproduce its commitment, or a transaction's commitment isn't the pending state's | `applyObservedTransition`, `commitPendingState`, `recoverAccountAssetState` |
 | `ProofFailed` | A DART proof couldn't be generated | Proof builders, e.g. a balance below the amount, a revert with `counter()` 0, a settlement without an asset path |
 | `UnknownTransitionKind` | A transition kind this library doesn't know | `applyObservedTransition` |
 | `Chain` | A chain query failed, or a submitted transaction's outcome is unknown | `PolymeshClient`, `PolymeshSigner` |
@@ -266,6 +286,40 @@ keys.clear();
 ### Recovering state
 
 A lost `AccountAssetState` can be rebuilt from the keys and the chain's state updates: `keys.deriveAccountAssetState(assetId, did, counter?)` gives the registration's state, `state.upcomingNullifiers(count)` the nullifiers its next updates will spend, and `state.applyObservedTransition(update)` replays each update found, accepting it only if it reproduces the leaf the chain inserted. [`docs/RECOVERY.md`](docs/RECOVERY.md) walks through the whole loop in JavaScript, including the final checks and the privacy of the nullifier lookups.
+
+### Trustee
+
+An asset can name a trustee: the holder of one encryption secret key (`sk_T`) per asset, usually the asset's issuer or a compliance officer. When an account registers for the asset with the trustee's public key, the registration proof escrows the account state's `rho` and `randomness` to it, so the trustee can rebuild the account's registration state without the account's keys. Pass the key as the last argument of `accountAssetRegistration`; omit it (or pass `null`) for no escrow. Chains that don't store a trustee key for the asset refuse an escrowed registration.
+
+```javascript
+const registration = keys.accountAssetRegistration(assetId, did, null, trusteePublicKey);
+registration.proof().hasTrusteeEscrow(); // true
+```
+
+The trustee recovers the state from the registration proof. The proof is public: it is the argument of the chain's `registerAccountAssets` extrinsic, and `BatchedAccountAssetRegistrationProof.fromHex(hex).proofs()` splits a batched one into single proofs. `recoverAccountAssetState(proof, did)` decrypts the escrow with the trustee pair's secret key and checks that, with the account's DID, it opens the proof's commitment. It doesn't verify the proof: take it from a registration the chain accepted. An escrow to another key throws `DecryptFailed`, a wrong DID `CommitmentMismatch`, and a proof with no escrow `InvalidInput`. The recovered `AccountAssetState` has no leaf index: set it from the registration event, then replay the account's updates as in [Recovering state](#recovering-state). Mint amounts are public. A settlement leg's amount is not: the trustee needs an auditor or a mediator of the leg to decrypt it (`tryDecryptAsMediatorOrAuditor`), as [docs/RECOVERY.md](docs/RECOVERY.md#trustee-recovery) walks through. `recovery.rho()` and `recovery.randomness()` give the escrowed scalars as hex.
+
+```javascript
+const recovery = trusteeKeyPair.recoverAccountAssetState(proof, did);
+const state = recovery.accountAssetState();
+state.setLeafIndex(registrationLeafIndex);
+// ... replay with state.upcomingNullifiers(count) and state.applyObservedTransition(update)
+```
+
+### Fee accounts
+
+An account can hold a fee account: a confidential balance of the fee asset that pays a relayer to submit its batched proofs. Register it with `feeAccountRegistration(amount, did)`, which returns the proof and the initial `FeeAccountState`:
+
+```javascript
+const registration = keys.feeAccountRegistration(1000n, did);
+const feeState = registration.feeAccountState();
+feeState.setLeafIndex(feeLeafIndex); // from the registration transaction's results
+```
+
+Top it up with `feeState.topupProof(keys, path, amount, did)`, which gives a one-proof `BatchedFeeAccountTopupProof`; `BatchedFeeAccountTopupProof.merge([batchA, batchB])` merges batches built from paths at one root block. Commit the pending state as with an account state once the top-up lands.
+
+To pay a relayer for a batch, in this order: take the fee state's `relayerContext()`, build every proof in the batch with it as their `submitter`, collect them with `BatchedProofsBuilder`, then build the payment with `feePaymentProof(keys, path, batch, amount, relayer, context)` (`relayer` is an `AccountIdLike`, or `null` for a broadcast payment anyone can submit). A top-up or payment in between changes the fee state's nullifier and makes `feePaymentProof` refuse the old context: rebuild the batch's proofs with a fresh one. A fee state is recovered like an account state, from `keys.deriveFeeAccountState(amount, did)` and the public top-up and payment amounts: see [docs/RECOVERY.md](docs/RECOVERY.md#fee-accounts).
+
+With a `PolymeshClient`, the signer submits these directly: `registerFeeAccounts(batch)` and `topupFeeAccounts(batch)` return the fee states' results, `submitBatchedProofs(batch)` submits a batch built for the signer's account and returns its account state results, and `relayerSubmitBatchedProofs(payment)` verifies the payment for the relayer signer before submitting it and reports whether the batch landed (`batchSucceeded()`, `batchError()`). `client.estimateRelayerFee(batch, blockNumber)` prices a relayer batch at the fee path's block. See [examples/node-example-fee-relayer.js](examples/node-example-fee-relayer.js).
 
 ### Revert refusals
 

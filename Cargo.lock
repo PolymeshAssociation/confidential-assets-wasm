@@ -3187,8 +3187,8 @@ dependencies = [
 
 [[package]]
 name = "polymesh-dart"
-version = "1.1.0"
-source = "git+https://github.com/PolymeshAssociation/polymesh-dart?branch=patch28#6e8f8fa0d0a0a2f2c6add5ff4beb3588e7d50a22"
+version = "1.2.0"
+source = "git+https://github.com/PolymeshAssociation/polymesh-dart?branch=patch-29#3fffe581b884e41b67669482163469b4032be310"
 dependencies = [
  "ark-dlog-gadget",
  "ark-ec 0.5.0",
@@ -3225,8 +3225,8 @@ dependencies = [
 
 [[package]]
 name = "polymesh-dart-bp"
-version = "1.1.0"
-source = "git+https://github.com/PolymeshAssociation/polymesh-dart?branch=patch28#6e8f8fa0d0a0a2f2c6add5ff4beb3588e7d50a22"
+version = "1.2.0"
+source = "git+https://github.com/PolymeshAssociation/polymesh-dart?branch=patch-29#3fffe581b884e41b67669482163469b4032be310"
 dependencies = [
  "ark-dlog-gadget",
  "ark-ec 0.5.0",
@@ -3258,7 +3258,7 @@ dependencies = [
 [[package]]
 name = "polymesh-dart-common"
 version = "1.1.0"
-source = "git+https://github.com/PolymeshAssociation/polymesh-dart?branch=patch28#6e8f8fa0d0a0a2f2c6add5ff4beb3588e7d50a22"
+source = "git+https://github.com/PolymeshAssociation/polymesh-dart?branch=patch-29#3fffe581b884e41b67669482163469b4032be310"
 
 [[package]]
 name = "polymesh-dart-wasm"
@@ -3288,6 +3288,7 @@ dependencies = [
  "polymesh-api-client",
  "polymesh-api-codegen-macro",
  "polymesh-dart",
+ "polymesh-dart-common",
  "rand",
  "rand_chacha",
  "scale-info",

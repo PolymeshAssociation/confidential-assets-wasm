@@ -95,8 +95,11 @@ use polymesh_dart::{
         FeeAccountTreeConfig,
     },
     AccountAssetRegistrationProof as NativeAccountAssetRegistrationProof, AccountStateUpdate,
-    AssetMintingProof as NativeAssetMintingProof, LegBuilder, LegConfig, LegRef, LegRole,
-    LegRoleKind, MediatorAffirmationProof as NativeMediatorAffirmationProof,
+    AssetMintingProof as NativeAssetMintingProof, AssetPkTLookup,
+    InstantReceiverAffirmationProof as NativeInstantReceiverAffirmationProof,
+    InstantSenderAffirmationProof as NativeInstantSenderAffirmationProof,
+    InstantSettlementProofBuilder as NativeInstantSettlementProofBuilder, LegBuilder, LegConfig,
+    LegRef, LegRole, LegRoleKind, MediatorAffirmationProof as NativeMediatorAffirmationProof,
     ReceiverAffirmationProof as NativeReceiverAffirmationProof,
     ReceiverClaimProof as NativeReceiverClaimProof,
     SenderAffirmationProof as NativeSenderAffirmationProof,
@@ -108,10 +111,11 @@ use polymesh_dart::{
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
-use super::{fixed_keys, mint, Holder, TestLedger, DID};
+use super::{fixed_keys, mint, settlement_proof, Holder, TestLedger, DID};
 use crate::core::codec::hex_encode;
 use crate::curve_tree::LeafPathBuilder;
-use crate::{AccountAssetState, MasterSeed};
+use crate::recovery::fee::derive_initial_fee_state;
+use crate::{AccountAssetState, FeeAccountState, IdentityId, MasterSeed};
 
 /// The issuer's mnemonic: the BIP-39 test vector, so the fixture is easy to recognise.
 const ISSUER_MNEMONIC: &str =
@@ -220,11 +224,8 @@ fn dump_fixtures() {
     else {
         panic!("not the mediator: {role:?}");
     };
-    let med_enc = leg_enc
-        .mediator_encryption(key_index)
-        .expect("mediator encryption");
     let proof = NativeMediatorAffirmationProof::<()>::new(
-        &mut rng, &leg_ref, &med_enc, &mediator, key_index, true,
+        &mut rng, &leg_ref, &leg_enc, &mediator, key_index, true,
     )
     .expect("mediator affirmation proof");
     dump("MediatorAffirmationProof", proof.encode());
@@ -372,7 +373,7 @@ fn dump_receiver_fixtures() {
     )
     .expect("registration proof");
     ledger
-        .verify_registration(&registration, &DID)
+        .verify_registration(&registration, &DID, &AssetPkTLookup::default())
         .expect("registration verifies");
     let leaf_index = ledger.insert_account_leaf(&registration.account_state_commitment);
 
@@ -430,6 +431,7 @@ fn dump_receiver_fixtures() {
                 asset_id: asset.asset_id,
                 amount: Some(LEG_AMOUNT),
             },
+            &[],
         )
         .expect("receiver revert proof");
     ledger
@@ -463,7 +465,7 @@ fn dump_sender_fixtures() {
     )
     .expect("registration proof");
     ledger
-        .verify_registration(&registration, &DID)
+        .verify_registration(&registration, &DID, &AssetPkTLookup::default())
         .expect("registration verifies");
     let leaf_index = ledger.insert_account_leaf(&registration.account_state_commitment);
     let path = ledger.account_path(leaf_index);
@@ -568,7 +570,7 @@ fn dump_sender_affirmed_fixtures() {
     )
     .expect("registration proof");
     ledger
-        .verify_registration(&registration, &DID)
+        .verify_registration(&registration, &DID, &AssetPkTLookup::default())
         .expect("registration verifies");
     let leaf_index = ledger.insert_account_leaf(&registration.account_state_commitment);
     let path = ledger.account_path(leaf_index);
@@ -665,14 +667,11 @@ fn dump_sender_affirmed_fixtures() {
     else {
         panic!("not the mediator: {role:?}");
     };
-    let med_enc = leg_enc
-        .mediator_encryption(key_index)
-        .expect("mediator encryption");
     NativeMediatorAffirmationProof::<()>::new(
-        &mut rng, &leg_ref, &med_enc, &mediator, key_index, true,
+        &mut rng, &leg_ref, &leg_enc, &mediator, key_index, true,
     )
     .expect("mediator affirmation proof")
-    .verify(&med_enc)
+    .verify(&leg_enc, |_, _| Ok(mediator.acct.public))
     .expect("mediator affirmation verifies");
 }
 
@@ -824,4 +823,133 @@ fn dump_leaf_path_fixtures() {
         |_| vec![],
     );
     write_json("account.json", members);
+}
+
+#[test]
+#[ignore = "writes tests/fixtures/fee/; run it by hand to regenerate them"]
+fn dump_fee_fixtures() {
+    let mut rng = rand::rngs::OsRng;
+    let dir = fixtures_dir().join("fee");
+    std::fs::create_dir_all(&dir).expect("create tests/fixtures/fee");
+
+    let mut ledger = TestLedger::new();
+    let issuer_keys = MasterSeed::from_mnemonic(ISSUER_MNEMONIC.to_string(), None)
+        .expect("valid mnemonic")
+        .derive_account_keys_at(0)
+        .expect("valid account");
+    let issuer = issuer_keys.inner.clone();
+    let did = IdentityId(DID);
+    let (state, _rho_randomness) =
+        derive_initial_fee_state(&issuer.acct, &did, 1000).expect("initial fee state");
+    let leaf = ledger.insert_fee_leaf(&state.current_commitment().expect("commitment"));
+    let path = ledger.fee_path(leaf);
+    write_hex(&dir.join("path.hex"), &path.encode());
+
+    let mut fee_state = FeeAccountState::new(state);
+    fee_state.set_leaf_index(leaf);
+    write_hex(&dir.join("state.hex"), &fee_state.to_bytes());
+
+    // A path to the same leaf at a later root block, after another fee leaf is inserted.
+    let (other, _rho_randomness_other) =
+        derive_initial_fee_state(&issuer.acct, &IdentityId([9u8; 32]), 5).expect("other fee state");
+    ledger.insert_fee_leaf(&other.current_commitment().expect("commitment"));
+    let later_path = ledger.fee_path(leaf);
+    write_hex(&dir.join("path_later.hex"), &later_path.encode());
+
+    // An instant settlement bundle, for `BatchedProofsBuilder.addInstantSettlement`.
+    let auditor = fixed_keys("auditor").public_keys();
+    let asset = ledger.create_asset(&[], &[auditor.enc]);
+    let mut sender = Holder::register_keys(&mut ledger, issuer, &asset);
+    let mut receiver = Holder::register(&mut ledger, "fee-fixture-receiver", &asset);
+    let mint_proof = mint(&ledger, &mut sender, 1000);
+    sender.commit(&mut ledger, &mint_proof);
+    let settlement = settlement_proof(&ledger, &sender, &receiver, &asset, 250);
+    let leg_ref = LegRef::new(settlement.settlement_ref(), 0);
+    let leg_enc = settlement.legs[0].leg_enc().clone();
+    let ctx = polymesh_dart::non_relayer_batch_proof_context(&[5u8; 32]);
+    let sender_path = ledger.account_path(sender.leaf_index);
+    let sender_proof = NativeInstantSenderAffirmationProof::new_with_context(
+        &mut rng,
+        &sender.keys,
+        &leg_ref,
+        &ctx,
+        250,
+        &leg_enc,
+        &mut sender.state,
+        &sender_path,
+    )
+    .expect("instant sender affirmation");
+    let receiver_path = ledger.account_path(receiver.leaf_index);
+    let receiver_proof = NativeInstantReceiverAffirmationProof::new_with_context(
+        &mut rng,
+        &receiver.keys,
+        &leg_ref,
+        &ctx,
+        250,
+        &leg_enc,
+        &mut receiver.state,
+        &receiver_path,
+    )
+    .expect("instant receiver affirmation");
+    write_hex(
+        &dir.join("instant_sender_proof.hex"),
+        &sender_proof.encode(),
+    );
+    write_hex(
+        &dir.join("instant_receiver_proof.hex"),
+        &receiver_proof.encode(),
+    );
+    let mut builder = NativeInstantSettlementProofBuilder::new(settlement);
+    builder
+        .add_leg(sender_proof, receiver_proof)
+        .expect("add leg");
+    let bundle = builder.build().expect("instant settlement bundle");
+    write_hex(&dir.join("instant_settlement_proof.hex"), &bundle.encode());
+}
+
+#[test]
+#[ignore = "writes tests/vectors/fee-recovery-v1.json; run it by hand to regenerate them"]
+fn dump_fee_recovery_vectors() {
+    let keys_wrapper = MasterSeed::from_mnemonic(ISSUER_MNEMONIC.to_string(), None)
+        .expect("valid mnemonic")
+        .derive_account_keys_at(0)
+        .expect("valid account");
+    let keys = keys_wrapper.inner.clone();
+    let did = IdentityId(DID);
+    let (mut state, _rho_randomness) =
+        derive_initial_fee_state(&keys.acct, &did, 1000).expect("initial fee state");
+    let snapshot = |label: &str, state: &polymesh_dart::FeeAccountAssetState| {
+        serde_json::json!({
+            "label": label,
+            "commitmentHex": hex_encode(
+                &state.current_commitment().expect("commitment").encode()),
+            "nullifierHex": hex_encode(
+                &state.current_state.nullifier().expect("nullifier").encode()),
+        })
+    };
+    let mut states = vec![snapshot("registration", &state)];
+    state.topup(250).expect("top-up");
+    state.commit_pending_state().expect("commit top-up");
+    states.push(snapshot("topup", &state));
+    state.get_payment_state(400).expect("payment");
+    state.commit_pending_state().expect("commit payment");
+    states.push(snapshot("payment", &state));
+
+    let file = serde_json::json!({
+        "version": 1,
+        "description": "Polymesh DART fee account state recovery test vectors (polymesh-dart-wasm). The account keys are derived from `mnemonic` (BIP-39, empty passphrase) at path m/44'/595'/{account}'/0/0. `deriveFeeAccountState(amount, did)` gives the initial fee state: `states[0]` is its commitment and nullifier. A top-up of `topupAmount` leaves `states[1]`, a payment of `paymentAmount` leaves `states[2]`; each state's nullifier is the one the next update publishes. Commitments and nullifiers are `0x` + the lowercase hex of their 32-byte SCALE encoding.",
+        "mnemonic": ISSUER_MNEMONIC,
+        "account": 0,
+        "did": hex_encode(&DID),
+        "amount": 1000,
+        "topupAmount": 250,
+        "paymentAmount": 400,
+        "states": states,
+    });
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/fee-recovery-v1.json");
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&file).expect("json") + "\n",
+    )
+    .expect("write the fee recovery vectors");
 }

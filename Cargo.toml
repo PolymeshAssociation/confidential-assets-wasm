@@ -35,9 +35,9 @@ schnorr_pok = { git = "https://github.com/PolymeshAssociation/crypto", tag = "da
 #polymesh-dart = { path = "../polymesh-dart" }
 #polymesh-dart-bp = { path = "../polymesh-dart/dart-bp" }
 #polymesh-dart-common = { path = "../polymesh-dart/dart-common" }
-polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", branch = "patch28" }
-polymesh-dart-bp = { git = "https://github.com/PolymeshAssociation/polymesh-dart", branch = "patch28" }
-polymesh-dart-common = { git = "https://github.com/PolymeshAssociation/polymesh-dart", branch = "patch28" }
+polymesh-dart = { git = "https://github.com/PolymeshAssociation/polymesh-dart", branch = "patch-29" }
+polymesh-dart-bp = { git = "https://github.com/PolymeshAssociation/polymesh-dart", branch = "patch-29" }
+polymesh-dart-common = { git = "https://github.com/PolymeshAssociation/polymesh-dart", branch = "patch-29" }
 
 # Polymesh changes to Arkworks.
 #ark-serialize = { path = "../arkworks-algebra/serialize" }
@@ -78,7 +78,7 @@ ark-bls12-381 = { git = "https://github.com/PolymeshAssociation/arkworks-algebra
 
 [dependencies]
 # DART Assets
-polymesh-dart = { version = "1.1.0", default-features = false, features = [
+polymesh-dart = { version = "1.2.0", default-features = false, features = [
   "std",
   "asm",
   "serde",
@@ -86,10 +86,11 @@ polymesh-dart = { version = "1.1.0", default-features = false, features = [
   "backend_bp",
   "host_proofs",
 ] }
+polymesh-dart-common = { version = "1.1.0", default-features = false }
 
 async-trait = { version = "0.1", optional = true }
 futures-util = { version = "0.3.31", optional = true }
-# Generates the Polymesh chain API (src/polymesh_api.rs) from metadata/polymesh-v8.2.1.scale.
+# Generates the Polymesh chain API (src/polymesh_api.rs) from metadata/polymesh-v8.2.2.scale.
 polymesh-api-codegen-macro = { version = "3.8.0", optional = true }
 serde-big-array = { version = "0.4.1", optional = true }
 
@@ -114,10 +115,12 @@ thiserror = "1.0"
 
 # Other dependencies
 codec = { package = "parity-scale-codec", version = "3.2.2", default-features = false }
-# The signer's bounded asset keys (src/client/signer.rs).
-bounded-collections = { version = "0.3.2", default-features = false, optional = true }
+# BoundedVec conversions (src/fee.rs, src/settlement.rs) and the signer's bounded asset keys
+# (src/client/signer.rs).
+bounded-collections = { version = "0.3.2", default-features = false }
 
 hex = { version = "0.4.3", default-features = false, features = ["alloc"] }
+ark-serialize = { version = "0.5", default-features = false }
 # SS58 addresses: base58, and the Blake2b-512 checksum.
 bs58 = { version = "0.5.1", default-features = false, features = ["alloc"] }
 blake2 = { version = "0.10.6", default-features = false }
@@ -137,7 +140,6 @@ wasm-bindgen-test = "0.3"
 # DART serialization error in a recovery test (src/recovery/mod.rs).
 ark-pallas = { version = "0.5", default-features = false, features = ["curve"] }
 ark-ff = { version = "0.5", default-features = false }
-ark-serialize = { version = "0.5", default-features = false }
 # Recomputing the derivation from the specification's construction (tests/wasm_keys_derivation.rs).
 hkdf = "0.12.4"
 sha2 = "0.10.9"
@@ -167,7 +169,7 @@ polymesh-api-client = { version = "3.15.1", default-features = false, features =
 default = ["console_error_panic_hook"]
 
 # Generate the client's chain API from a running node's metadata (`POLYMESH_NODE_URL`, default
-# `ws://localhost:9944`) instead of the checked-in `metadata/polymesh-v8.2.1.scale`.
+# `ws://localhost:9944`) instead of the checked-in `metadata/polymesh-v8.2.2.scale`.
 download_metadata = ["polymesh-client", "polymesh-api-codegen-macro/download_metadata"]
 
 # Not a public feature: the generated chain API (src/polymesh_api.rs) derives serde traits under
@@ -181,7 +183,6 @@ polymesh-client = [
   "polymesh-api-codegen-macro",
   "polymesh-dart/async_tree",
   "async-trait",
-  "bounded-collections",
   "futures-util",
 ]
 

@@ -28,6 +28,7 @@ fn registration_state() -> AccountAssetState {
         JsValue::from(1),
         JsValue::from_str(VALID_DID).unchecked_into(),
         None,
+        None,
     )
     .unwrap()
     .account_asset_state()
@@ -250,4 +251,152 @@ fn to_json_has_no_secrets() {
     let unset = registration_state().to_json().unwrap();
     let json: serde_json::Value = serde_json::from_str(&unset).unwrap();
     assert_eq!(json["leafIndex"], serde_json::Value::Null);
+}
+
+#[wasm_bindgen_test]
+fn decoded_account_state_updates_match() {
+    let commitment = registration_state().commitment().unwrap();
+    let leg_ref = |leg_id: u32| {
+        let object = js_sys::Object::new();
+        js_sys::Reflect::set(
+            &object,
+            &"settlementRef".into(),
+            &JsValue::from_str(
+                "0x0303030303030303030303030303030303030303030303030303030303030303",
+            ),
+        )
+        .unwrap();
+        js_sys::Reflect::set(&object, &"legId".into(), &JsValue::from(leg_id)).unwrap();
+        object.into()
+    };
+    // The SCALE encoding of a DART affirmation action.
+    use codec::{Decode, Encode};
+    use polymesh_dart::{
+        AccountStateNullifier, AccountStateUpdateAction as NativeAction, LegRef as NativeLegRef,
+        SettlementRef as NativeSettlementRef,
+    };
+    let nullifier = AccountStateNullifier::decode(&mut &[0u8; 32][..]).unwrap();
+    let leg_ref_native = |leg_id: u8| NativeLegRef::new(NativeSettlementRef([3u8; 32]), leg_id);
+    let action =
+        |native: NativeAction| JsValue::from(js_sys::Uint8Array::from(&native.encode()[..]));
+    let update = |leaf_index: u64, action: JsValue| {
+        DecodedAccountStateUpdate::new(
+            JsValue::from(leaf_index),
+            JsValue::from_str(&commitment),
+            action,
+        )
+        .unwrap()
+    };
+    let updates = vec![
+        update(
+            5,
+            action(NativeAction::SenderAffirmation {
+                nullifier,
+                leg_ref: leg_ref_native(0),
+            }),
+        ),
+        update(
+            7,
+            action(NativeAction::InstantSenderAffirmation {
+                nullifier,
+                leg_ref: leg_ref_native(0),
+            }),
+        ),
+        update(
+            9,
+            action(NativeAction::InstantReceiverAffirmation {
+                nullifier,
+                leg_ref: leg_ref_native(1),
+            }),
+        ),
+    ];
+    assert_eq!(updates[0].leaf_index(), 5);
+    assert_eq!(updates[0].commitment(), commitment);
+    assert_eq!(updates[1].action().len(), 66);
+
+    let array = js_sys::Array::new();
+    for update in &updates {
+        array.push(&update.clone().into());
+    }
+    let array_value: JsValue = array.clone().into();
+
+    let last = last_account_state_update(array_value.clone())
+        .unwrap()
+        .unwrap();
+    assert_eq!(last.leaf_index(), 9);
+    assert_eq!(last.commitment(), commitment);
+
+    let sender =
+        instant_account_state_update(array_value.clone(), JsValue::from_str("Sender"), leg_ref(0))
+            .unwrap()
+            .unwrap();
+    assert_eq!(sender.leaf_index(), 7);
+    assert!(instant_account_state_update(
+        array_value.clone(),
+        JsValue::from_str("Receiver"),
+        leg_ref(0),
+    )
+    .unwrap()
+    .is_none());
+    let receiver = instant_account_state_update(
+        array_value.clone(),
+        JsValue::from_str("Receiver"),
+        leg_ref(1),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(receiver.leaf_index(), 9);
+
+    // The helpers read the array without consuming it: a second round of calls on the same
+    // array still works, and its elements are still the caller's objects.
+    assert_eq!(
+        last_account_state_update(array_value.clone())
+            .unwrap()
+            .unwrap()
+            .leaf_index(),
+        9
+    );
+    assert_eq!(
+        instant_account_state_update(array_value.clone(), JsValue::from_str("Sender"), leg_ref(0),)
+            .unwrap()
+            .unwrap()
+            .leaf_index(),
+        7
+    );
+
+    let err = instant_account_state_update(
+        array_value.clone(),
+        JsValue::from_str("Mediator"),
+        leg_ref(0),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(code(err), "InvalidInput");
+    let err = instant_account_state_update(
+        JsValue::from(js_sys::Array::of1(&JsValue::from_str("nope"))),
+        JsValue::from_str("Sender"),
+        leg_ref(0),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(code(err), "InvalidInput");
+    let err = DecodedAccountStateUpdate::new(
+        JsValue::from(1u64),
+        JsValue::from_str(&commitment),
+        JsValue::from(js_sys::Uint8Array::from(&[99u8; 66][..])),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(code(err), "DecodeFailed");
+    let err = DecodedAccountStateUpdate::new(
+        JsValue::from(1u64),
+        JsValue::from_str("0x00"),
+        action(NativeAction::SenderAffirmation {
+            nullifier,
+            leg_ref: leg_ref_native(0),
+        }),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(code(err), "DecodeFailed");
 }

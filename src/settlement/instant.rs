@@ -18,22 +18,21 @@ use crate::{
     SettlementProof, WasmError, WasmResult,
 };
 
-/// Bundles a `SettlementProof` with every leg's sender, receiver and mediator affirmations into
-/// an `InstantSettlementProof`, which creates and settles the settlement in one transaction
-/// (`PolymeshSigner.executeInstantSettlement()`, or the
-/// `confidentialAssets.executeInstantSettlement` extrinsic with Polkadot.js).
+/// An `InstantSettlementProof`: a `SettlementProof` bundled with every leg's sender, receiver
+/// and mediator affirmations. The chain's `executeInstantSettlement` extrinsic creates and
+/// settles the settlement in one transaction. Submit it with Polkadot.js, or with a signer.
 ///
-/// Every proof of the bundle is built for the account that signs that transaction, its
-/// `submitter`: the settlement with `SettlementBuilder.build(submitter)`, each leg's instant
-/// sender and receiver affirmations with `instantSenderAffirmationProof()` and
+/// Every proof in the bundle must be built for the account that signs the transaction, its
+/// `submitter`. Build the settlement with `SettlementBuilder.build(submitter)`, each leg's
+/// instant affirmations with `instantSenderAffirmationProof()` and
 /// `instantReceiverAffirmationProof()`, and each mediator's accepting affirmation with
 /// `mediatorAffirmationProof()`, each given the same `submitter`. The chain verifies them all
-/// against the signing account, and refuses the bundle (`InvalidProof`) if one was built for
-/// another account or without a `submitter`. The builder can't check this, as a proof doesn't
-/// record its submitter: the client build's `PolymeshSigner.verifyInstantSettlement()` checks
-/// the bundle for the signer before it submits it. The `submitter` is an `AccountIdLike`: the
-/// account's SS58 address, such as a Polkadot.js keyring pair's `address` or
-/// `PolymeshSigner.accountId()`, or its 32-byte account ID as a `Uint8Array` or hex.
+/// against the signing account and refuses the bundle (`InvalidProof`) if one was built for
+/// another account or without a `submitter`. A proof does not record its submitter, so the
+/// builder cannot check this. A signer that submits the bundle checks it for its account
+/// first.
+/// The `submitter` is an `AccountIdLike`: the account's SS58 address, such as a Polkadot.js
+/// keyring pair's `address`, or its 32-byte account ID as a `Uint8Array` or hex.
 ///
 /// A proof submitted on its own, outside a bundle, is built without a `submitter` (leave it out,
 /// or pass `null` or `undefined`): the chain refuses one built with a `submitter` there too.
@@ -254,7 +253,12 @@ fn bundle_error(e: DartError) -> WasmError {
 }
 
 /// Sets a leg's `party` affirmation `slot` to `proof`, unless it is already set.
-fn add_party<P: Clone>(slot: &mut Option<P>, proof: &P, leg: usize, party: &str) -> WasmResult<()> {
+pub(crate) fn add_party<P: Clone>(
+    slot: &mut Option<P>,
+    proof: &P,
+    leg: usize,
+    party: &str,
+) -> WasmResult<()> {
     if slot.is_some() {
         return Err(WasmError::invalid_input(format!(
             "Leg {}'s {} affirmation is already added",
@@ -265,20 +269,10 @@ fn add_party<P: Clone>(slot: &mut Option<P>, proof: &P, leg: usize, party: &str)
     Ok(())
 }
 
-/// The DART proof context of a proof bundled for `submitter`: DART's
-/// `non_relayer_batch_proof_context`, which the chain derives from the account that signs
-/// `executeInstantSettlement` to verify every proof of the bundle. Without a `submitter` it is
-/// the empty context of a proof submitted on its own.
-pub(crate) fn proof_context(submitter: Option<[u8; 32]>) -> Vec<u8> {
-    submitter
-        .map(|account| polymesh_dart::non_relayer_batch_proof_context(&account))
-        .unwrap_or_default()
-}
-
 /// A settlement bundled with every leg's sender, receiver and mediator affirmations, built by
 /// `InstantSettlementProofBuilder`.
 ///
-/// Submit it with `PolymeshSigner.executeInstantSettlement()`, or as the
+/// Submit it with the chain's `executeInstantSettlement` extrinsic, or as the
 /// `confidentialAssets.executeInstantSettlement` extrinsic with Polkadot.js (`proof.toHex()`),
 /// signed by the account its proofs were built for.
 ///

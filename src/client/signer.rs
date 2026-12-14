@@ -12,8 +12,10 @@ use crate::polymesh_api::{
 use futures_util::lock::Mutex;
 use polymesh_api_client::{AccountId, DefaultSigner, Signer};
 use polymesh_dart::{
-    AccountPublicKey as NativeAccountPublicKey, AssetKeys as NativeAssetKeys,
+    curve_tree::FeeAccountTreeConfig, AccountPublicKey as NativeAccountPublicKey,
+    AssetKeys as NativeAssetKeys, BatchCompressedCurveTreeRoots,
     BatchedAccountAssetRegistrationProof, EncryptionPublicKey as NativeEncryptionPublicKey,
+    FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M,
 };
 use wasm_bindgen::prelude::*;
 
@@ -24,17 +26,21 @@ use crate::convert::{
 use crate::AssetMintingProof;
 use crate::WasmResult;
 use crate::{
-    keys::AccountRegistrationProof, AccountAssetRegistrationProof, InstantReceiverAffirmationProof,
-    InstantSenderAffirmationProof, InstantSettlementProof, ReceiverAffirmationProof,
-    ReceiverClaimProof, ReceiverRevertAffirmationProof, SenderAffirmationProof,
-    SenderCounterUpdateProof, SenderRevertAffirmationProof, SettlementProof,
+    keys::AccountRegistrationProof, AccountAssetRegistrationProof,
+    BatchedFeeAccountRegistrationProof, BatchedFeeAccountTopupProof, BatchedProofs,
+    FeePaymentWithBatchedProofs, InstantReceiverAffirmationProof, InstantSenderAffirmationProof,
+    InstantSettlementProof, ReceiverAffirmationProof, ReceiverClaimProof,
+    ReceiverRevertAffirmationProof, SenderAffirmationProof, SenderCounterUpdateProof,
+    SenderRevertAffirmationProof, SettlementProof,
 };
 use crate::{DidLike, IdentityId, MediatorAffirmationProof, TextOrBytes};
 
+use super::curve_tree::FeeAccountTreeRoot;
 use super::results::{
-    AccountStateResult, CreateAssetResult, CreateSettlementResult, InstantSettlementResult,
+    AccountStateResult, CreateAssetResult, CreateSettlementResult, FeeAccountStateResult,
+    InstantSettlementResult, RelayerSubmitResult,
 };
-use super::to_chain;
+use super::{from_chain, to_chain};
 
 /// A signer for submitting transactions to the Polymesh blockchain.
 ///
@@ -549,9 +555,7 @@ impl PolymeshSigner {
     ) -> Result<AccountStateResult, JsValue> {
         // Wrap the proof in a batched proof.
         let proof = BatchedAccountAssetRegistrationProof::<()> {
-            proofs: vec![proof.inner.clone()].try_into().map_err(|_| {
-                WasmError::invalid_input("Too many account asset registration proofs")
-            })?,
+            proofs: bounded_collections::BoundedVec::truncate_from(vec![proof.inner.clone()]),
         };
         let call = self
             .api
@@ -560,6 +564,179 @@ impl PolymeshSigner {
             .register_account_assets(to_chain(&proof)?);
         let tx = self.submit("register account asset", call).await?;
         Ok(AccountStateResult::from_included(&tx)?)
+    }
+
+    /// Register fee accounts on-chain, funding each by its proof's amount.
+    ///
+    /// # Arguments
+    /// * `batch` - A `BatchedFeeAccountRegistrationProof` from
+    ///   `AccountKeys.feeAccountRegistration(amount, did)`, whose `batchedProof()` gives one
+    ///   holding that single proof, merged with
+    ///   `BatchedFeeAccountRegistrationProof.merge(...)` for several accounts.
+    ///
+    /// # Returns
+    /// One `FeeAccountStateResult` per proof, in order: set each fee state's leaf index from
+    /// its result (`feeAccountState.setLeafIndex(results[i].leafIndex())`).
+    ///
+    /// # Errors
+    /// * Rejects with `TransactionRefused` if the chain refuses it: a proof doesn't verify
+    ///   for this signer's identity, or a fee account is already registered.
+    /// * Rejects with `Chain` if the submission fails or the outcome is unknown, or if the
+    ///   transaction has no `FeeAccountStateUpdated` event for a proof (the message names its
+    ///   block).
+    #[wasm_bindgen(js_name = registerFeeAccounts)]
+    pub async fn register_fee_accounts(
+        &self,
+        batch: &BatchedFeeAccountRegistrationProof,
+    ) -> Result<Vec<FeeAccountStateResult>, JsValue> {
+        let call = self
+            .api
+            .call()
+            .confidential_assets()
+            .register_fee_accounts(to_chain(&batch.inner)?);
+        let tx = self.submit("register fee accounts", call).await?;
+        Ok(FeeAccountStateResult::list_from_included(&tx)?)
+    }
+
+    /// Top up fee accounts on-chain, funding each by its proof's amount.
+    ///
+    /// # Arguments
+    /// * `batch` - A `BatchedFeeAccountTopupProof` from `FeeAccountState.topupProof(...)`,
+    ///   merged with `BatchedFeeAccountTopupProof.merge(...)` for several accounts.
+    ///
+    /// # Returns
+    /// One `FeeAccountStateResult` per proof, in order: commit each fee state's pending state
+    /// with its result.
+    ///
+    /// # Errors
+    /// * Rejects with `TransactionRefused` if the chain refuses it: a proof doesn't verify for
+    ///   this signer's identity, or a fee account isn't registered to it.
+    /// * Rejects with `Chain` if the submission fails or the outcome is unknown, or if the
+    ///   transaction has no `FeeAccountStateUpdated` event (the message names its block).
+    #[wasm_bindgen(js_name = topupFeeAccounts)]
+    pub async fn topup_fee_accounts(
+        &self,
+        batch: &BatchedFeeAccountTopupProof,
+    ) -> Result<Vec<FeeAccountStateResult>, JsValue> {
+        let call = self
+            .api
+            .call()
+            .confidential_assets()
+            .topup_fee_accounts(to_chain(&batch.inner)?);
+        let tx = self.submit("fee account top-up", call).await?;
+        Ok(FeeAccountStateResult::list_from_included(&tx)?)
+    }
+
+    /// Submit a batch of proofs in one transaction, signed by this signer.
+    ///
+    /// Every proof must have been built with `submitter` set to this signer's account
+    /// (`accountId()` or `accountIdBytes()`), as the chain verifies the batch against it.
+    ///
+    /// # Arguments
+    /// * `batch` - A `BatchedProofs` from `BatchedProofsBuilder`.
+    ///
+    /// # Returns
+    /// An `AccountStateResult` per account state update the batch inserted, in order; empty
+    /// for a batch of mediator affirmations alone.
+    ///
+    /// # Errors
+    /// * Rejects with `TransactionRefused` if the chain refuses it: a proof doesn't verify for
+    ///   this signer, or one of its settlements, legs or nullifiers is refused on chain.
+    /// * Rejects with `Chain` if the submission fails or the outcome is unknown.
+    #[wasm_bindgen(js_name = submitBatchedProofs)]
+    pub async fn submit_batched_proofs(
+        &self,
+        batch: &BatchedProofs,
+    ) -> Result<Vec<AccountStateResult>, JsValue> {
+        let call = self
+            .api
+            .call()
+            .confidential_assets()
+            .submit_batched_proofs(to_chain(&batch.inner)?);
+        let tx = self.submit("submit batched proofs", call).await?;
+        Ok(AccountStateResult::list_from_included(&tx)?)
+    }
+
+    /// Submit a fee-paid batch as its relayer, and collect the payment from the fee account.
+    ///
+    /// Before submitting, it verifies the payment for this signer against the fee tree root at
+    /// the payment's root block, read from the chain: a payment made out to another relayer
+    /// (or a broadcast payment checked against the wrong account) rejects with `ProofFailed`
+    /// and nothing is submitted, since the chain would charge this signer for a bad payment.
+    ///
+    /// # Arguments
+    /// * `payment` - A `FeePaymentWithBatchedProofs` from `FeeAccountState.feePaymentProof(...)`,
+    ///   naming this signer as its `relayer` (or a broadcast payment).
+    ///
+    /// # Returns
+    /// A `RelayerSubmitResult`: the fee state to commit either way, whether the batch's proofs
+    /// landed, and their account states when they did.
+    ///
+    /// # Errors
+    /// * Rejects with `ProofFailed` if the payment doesn't verify for this signer.
+    /// * Rejects with `TransactionRefused` if the chain refuses the extrinsic itself (for
+    ///   example the fee nullifier was already spent).
+    /// * Rejects with `Chain` if the root query fails or the chain has no fee tree root at
+    ///   the payment's root block (the message names the block), if the submission fails, or
+    ///   the outcome is unknown. `DecodeFailed` if the chain's fee root doesn't decode.
+    #[wasm_bindgen(js_name = relayerSubmitBatchedProofs)]
+    pub async fn relayer_submit_batched_proofs(
+        &self,
+        payment: &FeePaymentWithBatchedProofs,
+    ) -> Result<RelayerSubmitResult, JsValue> {
+        // Verify the fee payment for this signer before submitting, as the chain charges the
+        // relayer for a bad one.
+        let identity = (!payment.inner.is_broadcast).then_some(self.account.0);
+        let root_block = payment.inner.fee_payment.root_block;
+        let root = self
+            .api
+            .query()
+            .confidential_assets()
+            .fee_account_curve_tree_roots(root_block)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!("Failed to query fee account tree root: {}", e))
+            })?;
+        let Some(root) = root else {
+            return Err(WasmError::chain(format!(
+                "The chain has no fee account tree root at block {}: build the fee payment from a current fee tree path",
+                root_block
+            ))
+            .into());
+        };
+        let mut roots = BatchCompressedCurveTreeRoots::<
+            FEE_ACCOUNT_TREE_L,
+            FEE_ACCOUNT_TREE_M,
+            FeeAccountTreeConfig,
+        >::new();
+        let root: FeeAccountTreeRoot = from_chain(&root.root)?;
+        roots.push_root(root_block, &root).map_err(|e| {
+            WasmError::proof_failed(format!(
+                "The fee payment doesn't verify for this signer: {}",
+                e
+            ))
+        })?;
+        payment
+            .inner
+            .verify_fee_payment(
+                &mut rand::rngs::OsRng,
+                identity.as_ref().map(|a| &a[..]),
+                roots,
+            )
+            .map_err(|e| {
+                WasmError::proof_failed(format!(
+                    "The fee payment doesn't verify for this signer: {}",
+                    e
+                ))
+            })?;
+
+        let call = self
+            .api
+            .call()
+            .confidential_assets()
+            .relayer_submit_batched_proofs(to_chain(&payment.inner)?);
+        let tx = self.submit("relayer submit batched proofs", call).await?;
+        Ok(RelayerSubmitResult::from_included(&tx)?)
     }
 
     /// Mint confidential asset tokens to an account.
@@ -1502,6 +1679,7 @@ mod tests {
                     asset_id: asset.asset_id,
                     amount: None,
                 },
+                &[],
             )
             .expect("receiver revert proof");
         lossless::<_, chain::ReceiverRevertAffirmationProof>(&revert);

@@ -338,7 +338,7 @@ impl<const L: usize, const M: usize, C: CurveTreeConfig> LeafPathBuilder<L, M, C
     /// * `leaf_index` - The `LeafIndex` of the target leaf in the tree. This is the leaf for which
     ///   the path will be constructed. Typically obtained from an asset or account state.
     /// * `height` - The `NodeLevel` representing the height of the tree (number of levels from leaf
-    ///   to root). Read it from the chain (`PolymeshClient.getAccountTreeHeight` /
+    ///   to root). Read it from the chain (the client build's `getAccountTreeHeight` /
     ///   `getAssetTreeHeight`).
     /// * `block_number` - The `BlockNumber` at which the tree state should be captured. All queried
     ///   nodes and leaves should be from this specific block.
@@ -758,7 +758,7 @@ impl AssetLeafPathBuilder {
     /// * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from
     ///   `assetState.leafIndex()`)
     /// * `height` - The height of the tree at `blockNumber`: read it with
-    ///   `PolymeshClient.getAssetTreeHeight(blockNumber)`. The chain grows the tree as it fills (a
+    ///   the client build's `getAssetTreeHeight(blockNumber)`. The chain grows the tree as it fills (a
     ///   Polymesh v8.2.1 chain starts at 1), so don't hard-code it.
     /// * `blockNumber` - The block number at which to build the path
     ///
@@ -1174,7 +1174,7 @@ impl AccountLeafPathBuilder {
     /// * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from account
     ///   state)
     /// * `height` - The height of the tree at `blockNumber`: read it with
-    ///   `PolymeshClient.getAccountTreeHeight(blockNumber)`. The chain grows the tree as it fills
+    ///   the client build's `getAccountTreeHeight(blockNumber)`. The chain grows the tree as it fills
     ///   (a Polymesh v8.2.1 chain starts at 1), so don't hard-code it.
     /// * `blockNumber` - The block number at which to build the path
     ///
@@ -1480,6 +1480,252 @@ impl AccountLeafPathBuilder {
     }
 }
 
+type FeeAccountLeafPathBuilderType = CurveTreeWithBackend<
+    FEE_ACCOUNT_TREE_L,
+    FEE_ACCOUNT_TREE_M,
+    FeeAccountTreeConfig,
+    LeafPathBuilder<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTreeConfig>,
+    WasmError,
+>;
+
+/// Fee account leaf path builder.
+///
+/// A utility for incrementally building curve tree paths for fee accounts in the fee account
+/// curve tree. This builder helps you construct paths by querying on-chain data (leaves, inner
+/// nodes, and roots) and assembling them into a complete `FeeAccountLeafPathAndRoot`, the path
+/// `FeeAccountState.topupProof()` and `FeeAccountState.feePaymentProof()` take.
+///
+/// The workflow is identical to `AccountLeafPathBuilder` but operates on the fee account tree
+/// instead of the account tree.
+///
+/// # Workflow
+/// 1. Create a new builder with the target leaf index, tree height, and block number
+/// 2. Get the list of node locations needed from `nodeLocations()`
+/// 3. Query the blockchain for inner nodes at those locations
+/// 4. Get the range of leaf indices needed from `minLeafIndex()` / `maxLeafIndex()`
+/// 5. Query the blockchain for those leaves
+/// 6. Query the blockchain for the tree root at the block number
+/// 7. Set all the data using `setLeaf()`, `setNodeAtIndex()`, and `setRoot()`
+/// 8. Build the final path with `buildLeafPathWithRoot()`
+///
+/// # Example
+/// ```javascript
+/// const feeAccountCurveTree = await client.getFeeAccountCurveTree();
+/// const blockNumber = await feeAccountCurveTree.getLastBlockNumber();
+/// if (blockNumber === null) throw new Error("the tree has no root yet");
+/// const leafIndex = feeState.leafIndex();
+/// const height = await client.getFeeAccountTreeHeight(blockNumber);
+///
+/// // Create the builder
+/// const builder = new FeeAccountLeafPathBuilder(leafIndex, height, blockNumber);
+///
+/// // Query and set leaves
+/// for (const i of builder.leafIndices()) {
+///   builder.setLeaf(i, leafAt(i));
+/// }
+///
+/// // Query and set inner nodes
+/// const nodeLocations = builder.nodeLocations();
+/// for (let i = 0; i < nodeLocations.length; i++) {
+///   builder.setNodeAtIndex(i, nodeAt(nodeLocations[i]));
+/// }
+///
+/// // Query and set root
+/// builder.setRoot(rootAt(blockNumber));
+///
+/// // Build the path
+/// const pathAndRoot = builder.buildLeafPathWithRoot();
+/// ```
+#[wasm_bindgen]
+#[derive(Clone)]
+pub struct FeeAccountLeafPathBuilder {
+    pub(crate) tree: FeeAccountLeafPathBuilderType,
+}
+
+impl FeeAccountLeafPathBuilder {
+    /// Sets the tree root, as `setRoot` does. For Rust callers.
+    pub fn set_root(&mut self, root: &[u8]) -> WasmResult<()> {
+        self.tree.backend.set_root(root)
+    }
+}
+
+#[wasm_bindgen]
+impl FeeAccountLeafPathBuilder {
+    /// Creates a new fee account leaf path builder.
+    ///
+    /// # Arguments
+    /// * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from fee
+    ///   state)
+    /// * `height` - The height of the fee account tree at `blockNumber`: read it with
+    ///   the client build's `getFeeAccountTreeHeight(blockNumber)`, or from the chain's
+    ///   `confidentialAssets.feeAccountCurveTreeHeight` storage item at that block. The chain
+    ///   grows the tree as it fills, so don't hard-code it.
+    /// * `blockNumber` - The block number at which to build the path
+    ///
+    /// # Errors
+    /// * `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+    ///   or wrapped: `-1n`, `0` and `"0"` all throw), if `height` isn't an integer `number` from
+    ///   0 to 255, or if `blockNumber` isn't an integer `number` from 0 to 2^32 - 1.
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        #[wasm_bindgen(js_name = leafIndex, unchecked_param_type = "bigint")] leaf_index: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "number")] height: JsValue,
+        #[wasm_bindgen(js_name = blockNumber, unchecked_param_type = "number")]
+        block_number: JsValue,
+    ) -> Result<Self, JsValue> {
+        let leaf_index = parse_u64(&leaf_index, "leafIndex")?;
+        let height = parse_u8(&height, "height")?;
+        let block_number = parse_u32(&block_number, "blockNumber")?;
+        let backend = LeafPathBuilder::new(leaf_index, height, block_number)?;
+        Ok(Self {
+            tree: CurveTreeWithBackend::new_with_backend(backend).map_err(|e| {
+                WasmError::internal(format!("Failed to create the leaf path builder: {}", e))
+            })?,
+        })
+    }
+
+    /// Returns the `L` parameter of the fee account tree: 64.
+    pub fn l(&self) -> usize {
+        FEE_ACCOUNT_TREE_L
+    }
+
+    /// Returns the `M` parameter of the fee account tree: 1.
+    pub fn m(&self) -> usize {
+        FEE_ACCOUNT_TREE_M
+    }
+
+    /// The SCALE-encoded locations of the inner nodes the path needs, to read from the chain and
+    /// pass to `setNodeAtIndex` by their index in this array.
+    #[wasm_bindgen(js_name = nodeLocations)]
+    pub fn node_locations(&self) -> Vec<Uint8Array> {
+        self.tree
+            .backend
+            .node_locations
+            .iter()
+            .map(|loc| loc.encode().as_slice().into())
+            .collect()
+    }
+
+    /// The indices of the leaves the path needs: the target leaf and its siblings.
+    #[wasm_bindgen(js_name = leafIndices)]
+    pub fn leaf_indices(&self) -> Vec<LeafIndex> {
+        self.tree.backend.leaf_indices.clone()
+    }
+
+    /// The first leaf index the path needs (inclusive). With `maxLeafIndex()`, which is
+    /// exclusive, it gives the range of leaves to read.
+    #[wasm_bindgen(js_name = minLeafIndex)]
+    pub fn min_leaf_index(&self) -> LeafIndex {
+        self.tree.backend.get_min_leaf_index()
+    }
+
+    /// One past the last leaf index the path needs (exclusive): read the leaves `i` with
+    /// `minLeafIndex() <= i < maxLeafIndex()`.
+    #[wasm_bindgen(js_name = maxLeafIndex)]
+    pub fn max_leaf_index(&self) -> LeafIndex {
+        self.tree.backend.get_max_leaf_index()
+    }
+
+    /// Sets the tree root value.
+    ///
+    /// # Arguments
+    /// * `root` - The SCALE-encoded tree root, as a `Uint8Array` or a hex string (`0x`, `0X` or
+    ///   no prefix)
+    ///
+    /// # Errors
+    /// * `InvalidInput` if the root is not a `Uint8Array` or a hex string (a number or an array
+    ///   is not coerced).
+    /// * `DecodeFailed` if the root doesn't decode, or `TrailingBytes` if data follows it. The
+    ///   root is checked here, when it is set, and the builder is unchanged by a failed call.
+    #[wasm_bindgen(js_name = setRoot)]
+    pub fn set_root_js(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "BytesLike")] root: JsValue,
+    ) -> Result<(), JsValue> {
+        Ok(self.set_root(&parse_bytes(&root)?)?)
+    }
+
+    /// Sets a leaf value at the specified index.
+    ///
+    /// # Arguments
+    /// * `leafIndex` - The index of the leaf in the tree, a `bigint` from 0 to 2^64 - 1
+    /// * `leaf` - The SCALE-encoded leaf value, as a `Uint8Array` or a hex string (`0x`, `0X` or no
+    ///   prefix), or `null`/`undefined` to remove it
+    ///
+    /// # Errors
+    /// * `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+    ///   or wrapped: `-1n`, `0` and `"0"` all throw).
+    /// * `InvalidInput` if the leaf is not a `Uint8Array`, a hex string, `null` or `undefined`
+    ///   (a number or an array is not coerced).
+    /// * `DecodeFailed` if the leaf data cannot be decoded, or `TrailingBytes` if data follows it.
+    #[wasm_bindgen(js_name = setLeaf)]
+    pub fn set_leaf(
+        &mut self,
+        #[wasm_bindgen(js_name = leafIndex, unchecked_param_type = "bigint")] leaf_index: JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] leaf: Option<JsValue>,
+    ) -> Result<(), JsValue> {
+        let leaf_index = parse_u64(&leaf_index, "leafIndex")?;
+        let leaf = leaf.as_ref().map(parse_bytes).transpose()?;
+        self.tree.backend.set_leaf(leaf_index, leaf.as_deref())?;
+        Ok(())
+    }
+
+    /// Sets an inner node at the specified location index.
+    ///
+    /// The location index corresponds to the position in the array returned by `nodeLocations()`.
+    ///
+    /// # Arguments
+    /// * `locationIndex` - The index in the `nodeLocations()` array, an integer `number`
+    /// * `node` - The SCALE-encoded inner node, as a `Uint8Array` or a hex string (`0x`, `0X` or no
+    ///   prefix), or `null`/`undefined` to remove it
+    ///
+    /// # Errors
+    /// * `InvalidInput` if `locationIndex` isn't an integer `number` from 0 to 2^32 - 1, or is
+    ///   not less than the length of `nodeLocations()`.
+    /// * `InvalidInput` if the node is not a `Uint8Array`, a hex string, `null` or `undefined`
+    ///   (a number or an array is not coerced).
+    /// * `DecodeFailed` if the node data cannot be decoded, or `TrailingBytes` if data follows it.
+    #[wasm_bindgen(js_name = setNodeAtIndex)]
+    pub fn set_node_at_index(
+        &mut self,
+        #[wasm_bindgen(js_name = locationIndex, unchecked_param_type = "number")]
+        location_index: JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "BytesLike | null")] node: Option<JsValue>,
+    ) -> Result<(), JsValue> {
+        let location_index = parse_u32(&location_index, "locationIndex")? as usize;
+        let node = node.as_ref().map(parse_bytes).transpose()?;
+        self.tree
+            .backend
+            .set_node_at_index(location_index, node.as_deref())?;
+        Ok(())
+    }
+
+    /// Builds the fee account leaf path with the root included.
+    ///
+    /// Constructs the complete curve tree path from the target leaf to the root, including the root
+    /// value. This is used when generating zero-knowledge proofs about fee account states
+    /// (`FeeAccountState.topupProof()`, `FeeAccountState.feePaymentProof()`).
+    ///
+    /// # Errors
+    /// * `InvalidInput` if the root isn't set, or the path can't be built from the leaves and
+    ///   nodes set, for example when a node it needs is missing (`Failed to build fee account leaf
+    ///   path and root: ...`).
+    #[wasm_bindgen(js_name = buildLeafPathWithRoot)]
+    pub fn build_leaf_path_with_root(&mut self) -> Result<FeeAccountLeafPathAndRoot, JsValue> {
+        let path = self
+            .tree
+            .get_path_and_root(self.tree.backend.leaf_index, None)
+            .map_err(|e| {
+                WasmError::invalid_input(format!(
+                    "Failed to build fee account leaf path and root: {}",
+                    e
+                ))
+            })?;
+
+        Ok(FeeAccountLeafPathAndRoot { path })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1528,5 +1774,83 @@ mod tests {
             assert_eq!(Some(max - 1), leaf_indices.iter().max().copied());
             assert!((min..max).contains(&leaf));
         }
+    }
+
+    /// A `FeeAccountLeafPathBuilder` filled from an in-memory fee tree builds that tree's own
+    /// path, at height 1 and again after the tree grows to height 2.
+    #[test]
+    fn fee_leaf_path_builder_builds_the_tree_path_at_several_heights() {
+        type Tree =
+            CurveTreeWithBackend<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTreeConfig>;
+        fn build_and_compare(tree: &Tree, leaf_index: u64, height: u8) {
+            let block_number = tree.get_block_number().expect("the tree's block");
+            let backend = LeafPathBuilder::<
+                FEE_ACCOUNT_TREE_L,
+                FEE_ACCOUNT_TREE_M,
+                FeeAccountTreeConfig,
+            >::new(leaf_index, height, block_number)
+            .unwrap();
+            let mut builder = FeeAccountLeafPathBuilder {
+                tree: CurveTreeWithBackend::new_with_backend(backend).unwrap(),
+            };
+            for index in builder.tree.backend.get_leaf_indices() {
+                let leaf = tree
+                    .backend
+                    .get_leaf(index, None)
+                    .expect("read a leaf")
+                    .map(|leaf| leaf.encode());
+                builder
+                    .tree
+                    .backend
+                    .set_leaf(index, leaf.as_deref())
+                    .expect("set a leaf");
+            }
+            for (k, location) in builder.tree.backend.get_locations().iter().enumerate() {
+                let node = tree
+                    .backend
+                    .get_inner_node(*location, None)
+                    .expect("read a node")
+                    .map(|node| node.encode());
+                builder
+                    .tree
+                    .backend
+                    .set_node_at_index(k, node.as_deref())
+                    .expect("set a node");
+            }
+            let root = tree.fetch_root(None).expect("the tree's root");
+            builder.set_root(&root.encode()).unwrap();
+            let built = builder.build_leaf_path_with_root().unwrap();
+            let expected = tree.get_path_and_root(leaf_index, None).unwrap();
+            assert_eq!(
+                built.path.encode(),
+                expected.encode(),
+                "leaf {leaf_index} height {height}"
+            );
+        }
+
+        let keys = crate::test_support::fixed_keys("fee-leaf-path-builder");
+        let mut tree = Tree::new(1).unwrap();
+        let insert = |tree: &mut Tree, counter: u64| {
+            let (state, _) = keys
+                .acct
+                .fee_account_state(
+                    polymesh_dart::FEE_ASSET_ID,
+                    1000,
+                    counter as u16,
+                    &[7u8; 32],
+                )
+                .unwrap();
+            let commitment = state.current_commitment().unwrap();
+            tree.insert_leaf(commitment.as_leaf_value().unwrap())
+                .unwrap()
+        };
+        assert_eq!(insert(&mut tree, 0), 0);
+        build_and_compare(&tree, 0, 1);
+
+        for counter in 1..=64 {
+            insert(&mut tree, counter);
+        }
+        build_and_compare(&tree, 0, 2);
+        build_and_compare(&tree, 64, 2);
     }
 }

@@ -11,25 +11,28 @@ use codec::Decode;
 use polymesh_dart::{
     AccountPublicKey as NativeAccountPublicKey, AccountPublicKeys as NativeAccountPublicKeys,
     AssetKeys as NativeAssetKeys, Balance, EncryptionPublicKey as NativeEncryptionPublicKey,
-    LegRef, SettlementRef,
+    FeeAccountStateNullifier, LegRef, SettlementRef,
 };
 use wasm_bindgen::convert::TryFromJsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
 
 use crate::core::account_id::account_id_from_ss58;
-use crate::core::codec::{decode_exact_with, hex_decode, hex_decode_with, hex_encode};
+use crate::core::codec::{
+    decode_exact, decode_exact_with, hex_decode, hex_decode_with, hex_encode,
+};
 use crate::core::parse::{
     balance_error, balance_from_f64, balance_from_str, one_of_error, one_of_from_f64, u64_error,
     uint_error, uint_from_f64,
 };
+use crate::core::proof_context::ProofContext;
 use crate::keys::{
     check_account_public_key, check_account_public_keys, check_asset_keys,
     check_encryption_public_key,
 };
 use crate::{
-    AccountPublicKey, AccountPublicKeys, EncryptionPublicKey, IdentityId, LegCheck, WasmError,
-    WasmResult,
+    AccountPublicKey, AccountPublicKeys, EncryptionPublicKey, IdentityId, LegCheck, RelayerContext,
+    WasmError, WasmResult,
 };
 
 /// A balance argument named `name` (its JavaScript name, such as `amount` or `maxAmount`): a
@@ -164,7 +167,7 @@ pub const MAX_LIST_LENGTH: u32 = 65_536;
 /// array. Never use `js_sys::Array::is_array`, `dyn_ref::<js_sys::Array>()` or `Array::from` on a
 /// value a caller passed: they aren't `catch` imports, so a throw would pass through the wasm
 /// frames and leave a `&self` borrow held for good.
-fn list_elements<'a>(
+pub(crate) fn list_elements<'a>(
     v: &'a JsValue,
     name: &str,
     elements: &str,
@@ -332,7 +335,7 @@ fn exact_array<const N: usize>(bytes: Vec<u8>) -> WasmResult<[u8; N]> {
 /// [`parse_array`] reads one), or the account's SS58 address of any network prefix
 /// ([`account_id_from_ss58`]). A string with a `0x`/`0X` prefix, or of 64 characters, is hex; any
 /// other string is an SS58 address, which for a 32-byte account ID is 47 to 49 characters long.
-fn parse_account_id(v: &JsValue) -> WasmResult<[u8; 32]> {
+pub(crate) fn parse_account_id(v: &JsValue) -> WasmResult<[u8; 32]> {
     let bytes = match v.as_string() {
         Some(s) if s.len() == 64 || s.starts_with("0x") || s.starts_with("0X") => {
             array_hex_bytes(&s)?
@@ -355,14 +358,41 @@ pub fn parse_settlement_ref(v: &JsValue) -> WasmResult<SettlementRef> {
     Ok(SettlementRef(parse_array(v)?))
 }
 
-/// An optional `submitter` argument: the account that signs the `executeInstantSettlement`
-/// transaction a proof is bundled into, read as [`parse_account_id`] reads one. `null`,
-/// `undefined` or absent is `None`, a proof submitted on its own. A bad value is `InvalidInput`
-/// naming `submitter`.
-pub fn parse_submitter(v: Option<JsValue>) -> WasmResult<Option<[u8; 32]>> {
-    optional(v, |v| {
-        parse_account_id(v).map_err(|e| name_field("submitter", e))
+/// An optional `submitter` argument: an `AccountIdLike`, the account that signs the transaction
+/// carrying the proof, or a `RelayerContext`, for a proof in a relayer batch. `null`, `undefined`
+/// or absent is [`ProofContext::Standalone`]. A bad value is `InvalidInput` naming `submitter`.
+pub fn parse_proof_context(v: Option<JsValue>) -> WasmResult<ProofContext> {
+    let Some(v) = v.filter(|v| !v.is_null_or_undefined()) else {
+        return Ok(ProofContext::Standalone);
+    };
+    if let Some(bytes) = relayer_context_bytes(&v).map_err(|e| name_field("submitter", e))? {
+        let nullifier = decode_exact::<FeeAccountStateNullifier>(&bytes, "relayer context")
+            .map_err(|e| name_field("submitter", e))?;
+        return Ok(ProofContext::Relayer(nullifier));
+    }
+    parse_account_id(&v)
+        .map(ProofContext::Submitter)
+        .map_err(|e| name_field("submitter", e))
+}
+
+/// The bytes of `v` if it is a `RelayerContext` instance, read as [`instance_bytes`] reads a key
+/// class's instance. `None` if it isn't one.
+fn relayer_context_bytes(v: &JsValue) -> WasmResult<Option<Vec<u8>>> {
+    thread_local!(static PROTOTYPE: JsValue = relayer_context_prototype());
+    PROTOTYPE.with(|prototype| {
+        class_instance_bytes(v, prototype, || {
+            WasmError::invalid_input("expected an account ID or a relayer context")
+        })
     })
+}
+
+/// The prototype of `RelayerContext`, from an instance holding the default nullifier. Only
+/// the prototype is read.
+fn relayer_context_prototype() -> JsValue {
+    let context = RelayerContext {
+        nullifier: FeeAccountStateNullifier::default(),
+    };
+    prototype_of(context.into())
 }
 
 /// A leg proof builder's `legRef` argument, a `LegRefLike` `{ settlementRef, legId }`: a
@@ -653,7 +683,7 @@ macro_rules! key_forms {
 
 /// The prototype of `instance`'s class. The instance is a default value made only for this (the
 /// identity point, which no parser accepts): it never reaches a caller.
-fn prototype_of(instance: JsValue) -> JsValue {
+pub(crate) fn prototype_of(instance: JsValue) -> JsValue {
     js_sys::Object::get_prototype_of(&instance).into()
 }
 
@@ -870,27 +900,37 @@ fn instance_bytes(v: &JsValue, class: &KeyClass) -> WasmResult<Option<Vec<u8>>> 
     let Some(prototype) = class.prototype.map(|prototype| prototype()) else {
         return Ok(None);
     };
+    class_instance_bytes(v, &prototype, || class.invalid())
+}
+
+/// [`instance_bytes`] for a class given by its prototype, with `invalid` for a value that is no
+/// instance: the `instanceof` test of [`instance_bytes`], without a [`KeyClass`].
+pub(crate) fn class_instance_bytes(
+    v: &JsValue,
+    prototype: &JsValue,
+    invalid: impl Fn() -> WasmError,
+) -> WasmResult<Option<Vec<u8>>> {
     let read = |target: &JsValue, key: &JsValue| {
         js_sys::Reflect::get(target, key).map_err(|_| WasmError::internal("Failed to read a class"))
     };
-    let constructor = read(&prototype, &JsValue::from_str("constructor"))?;
+    let constructor = read(prototype, &JsValue::from_str("constructor"))?;
     let has_instance = read(&constructor, &js_sys::Symbol::has_instance())?;
     let has_instance = has_instance
         .dyn_ref::<js_sys::Function>()
         .ok_or_else(|| WasmError::internal("Symbol.hasInstance is not a function"))?;
     let is_instance = js_sys::Reflect::apply(has_instance, &constructor, &js_sys::Array::of1(v))
-        .map_err(|_| class.invalid())?
+        .map_err(|_| invalid())?
         .is_truthy();
     if !is_instance {
         return Ok(None);
     }
-    let to_bytes = read(&prototype, &JsValue::from_str("toBytes"))?;
+    let to_bytes = read(prototype, &JsValue::from_str("toBytes"))?;
     let to_bytes = to_bytes
         .dyn_ref::<js_sys::Function>()
         .ok_or_else(|| WasmError::internal("toBytes is not a function"))?;
     // A freed object throws `null pointer passed to rust`.
     let bytes =
-        js_sys::Reflect::apply(to_bytes, v, &js_sys::Array::new()).map_err(|_| class.invalid())?;
+        js_sys::Reflect::apply(to_bytes, v, &js_sys::Array::new()).map_err(|_| invalid())?;
     uint8_array_bytes(&bytes)
         .map(Some)
         .ok_or_else(|| WasmError::internal("toBytes did not return a Uint8Array"))

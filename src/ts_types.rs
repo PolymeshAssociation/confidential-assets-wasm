@@ -3,8 +3,9 @@
 //! A binding parameter typed [`BalanceLike`], [`BytesLike`], [`DidLike`] or [`TextOrBytes`] is a
 //! `JsValue` that `crate::convert` parses; the type only changes what the `.d.ts` says, so it
 //! stops saying `any`. `AccountIdLike` is only declared here: the `submitter` parameters are
-//! optional `JsValue`s given that type with `unchecked_optional_param_type`, and parsed with
-//! `crate::convert::parse_submitter`. `AccountPublicKeyLike`, `EncryptionPublicKeyLike`,
+//! optional `JsValue`s given that type (or `AccountIdLike | RelayerContext`) with
+//! `unchecked_optional_param_type`, and parsed with `crate::convert::parse_proof_context`.
+//! `AccountPublicKeyLike`, `EncryptionPublicKeyLike`,
 //! `AccountPublicKeysLike` and `AssetKeysLike` are only declared here: the key parameters are
 //! `JsValue`s given those types with `unchecked_param_type`, and parsed with
 //! `crate::convert::parse_account_public_key` and its siblings (`AssetKeysLike` with
@@ -26,7 +27,7 @@ export type BytesLike = Uint8Array | string;
 export type DidLike = BytesLike;
 /** A chain account: its 32-byte account ID as `BytesLike`, or its SS58 address, with any network prefix. A string with a `0x`/`0X` prefix, or of 64 characters, is hex; any other string is an SS58 address. */
 export type AccountIdLike = Uint8Array | string;
-/** Text or bytes: a `Uint8Array`, or a string, which is UTF-8 text. (`PolymeshSigner.createAsset`'s `data` reads a string starting with `0x`/`0X` as hex; see its docs.) */
+/** Text or bytes: a `Uint8Array`, or a string, which is UTF-8 text. */
 export type TextOrBytes = Uint8Array | string;
 /** A Polkadot.js `Codec`, or any object whose `toU8a()` returns the SCALE encoding. */
 export interface ToU8a { toU8a(): Uint8Array; }
@@ -77,10 +78,21 @@ export interface LegCheck {
 export interface DecryptOptions {
     /** The mediator's account (affirmation) public key. With it a leg the account mediates reports the `Mediator` role and the mediator's index; without it every decrypted leg reports `Auditor`. */
     affirmationKey?: AccountPublicKeyLike | null;
-    /** The largest asset ID to accept, an integer from 0 to 2^32 - 1. A leg the key decrypts with a larger asset ID throws `AssetMismatch`. It is a validity bound, not a speed-up: it does not shorten decryption of legs the key can't decrypt, which are searched over every asset ID to tell `AssetMismatch` from not a party. On `SettlementLegsEncrypted` it applies to every leg. */
+    /** The largest asset ID to search for, an integer from 0 to 2^32 - 1, such as the largest asset ID on chain. It bounds the search for a hidden asset ID (a leg whose asset ID is public needs none). A bound below the leg's asset ID hides the leg, except from a mediator that passes `affirmationKey`, which throws `AssetMismatch`: for any other key the search can't tell it from a leg of another key, so it returns `undefined`. On `SettlementLegsEncrypted` it applies to every leg. */
     maxAssetId?: number | null;
     /** The largest amount to accept. It bounds the amount search, whose time grows with it: pass the asset's total supply. A leg the key decrypts with a larger amount throws `AmountMismatch`. On `SettlementLegsEncrypted` it applies to every leg, whatever its asset: for legs of several assets pass the largest total supply among them, or leave it out. */
     maxAmount?: BalanceLike | null;
+}
+/** One fee account state update observed on chain, for `FeeAccountState.applyObservedTransition`. It must be a plain object; other properties are ignored. */
+export interface FeeObservedTransition {
+    /** The update's kind. */
+    kind: FeeTransitionKind;
+    /** The amount the update moved: a top-up amount or a fee payment amount. */
+    amount: BalanceLike;
+    /** The leaf the update inserted: hex of the 32-byte commitment, as `commitment()` returns it. */
+    newCommitment: string;
+    /** That leaf's index. */
+    leafIndex: bigint;
 }
 /** One account state update observed on chain, for `AccountAssetState.applyObservedTransition`. It must be a plain object; other properties are ignored. */
 export interface ObservedTransition {

@@ -5,7 +5,7 @@ the file below, so building the client needs no node.
 
 | File | What it is |
 |---|---|
-| `polymesh-v8.2.1.scale` | Polymesh v8.2.1 runtime metadata, V14: the hex-decoded `result` of `state_getMetadata` from a node of the `polymeshassociation/polymesh:8.2.1-mainnet-debian` image run with `--dev`. `System.Version`: `spec_name` `polymesh_dev`, `spec_version` `8002010`, `impl_version` `0`, `transaction_version` `8`, as in the `v8.2.1` tag of the Polymesh repository. polymesh-api's codegen reads only V14, which is what `state_getMetadata` returns. |
+| `polymesh-v8.2.2.scale` | Polymesh v8.2.2 runtime metadata, V14: the hex-decoded `result` of `state_getMetadata` from a `--dev` node built from the `dart-patch28` branch of the Polymesh repository (DART `patch28`, workspace version 8.2.2). `System.Version`: `spec_name` `polymesh_dev`, `spec_version` `8002020`, `impl_version` `0`, `transaction_version` `8`. polymesh-api's codegen reads only V14, which is what `state_getMetadata` returns. |
 
 A test (`src/polymesh_api.rs`, run by `npm run test:native:client`) checks that the file is that
 runtime.

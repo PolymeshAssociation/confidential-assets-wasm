@@ -131,6 +131,44 @@ for (const row of await indexer.openLegs(assetId)) {
 
 `identifyRole` returns `"Sender"` when the account is both sender and receiver, because DART checks the sender first. Such a leg owes the receiver's actions too: `tryDecrypt` gives the account's encryption key as both `leg.sender` and `leg.receiver`. A mediator finds its legs with `tryDecryptAsMediatorOrAuditor(keys.encryptionKeyPair(), { affirmationKey })` or `mediatorIndex`.
 
+## Trustee recovery
+
+An account that registers with a trustee key (`accountAssetRegistration(assetId, did, counter, trusteeKey)`) escrows its registration state's `rho` and `randomness` to the asset's trustee, the holder of the matching `sk_T`. The trustee rebuilds the state without the account's keys, in four steps:
+
+1. **Get the registration proof.** Take it from a registration the chain accepted: it is the argument of the chain's `registerAccountAssets` extrinsic, and `BatchedAccountAssetRegistrationProof.fromHex(hex).proofs()` splits a batched argument into single proofs. `proof.hasTrusteeEscrow()` says whether a proof holds an escrow. `recoverAccountAssetState` doesn't verify the proof.
+2. **Decrypt `rho` and `randomness`.** `trusteeKeyPair.recoverAccountAssetState(proof, did)` decrypts the escrow and checks that the rebuilt state opens the proof's commitment. It returns a `TrusteeRecovery`: `recovery.rho()` and `recovery.randomness()` are the scalars as hex, and `recovery.accountAssetState()` is the registration state they open, with no leaf index. A proof with no escrow throws `InvalidInput`, an escrow to another key `DecryptFailed`, and a wrong DID `CommitmentMismatch`.
+3. **Set the leaf index.** The registration event (`AccountAssetRegistered`) names the leaf the proof inserted: `state.setLeafIndex(BigInt(leafIndex))`, and `state.commitment()` must equal that leaf's commitment.
+4. **Replay the updates** (step 2 above), finding each by its nullifier under `state.upcomingNullifiers`. Mint amounts are public. A settlement update's amount is inside the encrypted leg: the trustee needs one of the leg's auditors or mediators to decrypt it, once per leg:
+
+```javascript
+const leg = SettlementLegEncrypted.fromBareHex(update.encryptedLeg)
+  .tryDecryptAsMediatorOrAuditor(auditorKeyPair, {});
+amount = leg.amount; // a bigint
+```
+
+With every amount in hand, `applyObservedTransition` replays the updates exactly as for the account's own keys, and step 3's checks apply unchanged: the recovered state's next nullifier is unspent and the chain leaf at its index is its commitment.
+
+## Fee accounts
+
+A fee account state recovers the same way, with no decryption: top-up and payment amounts are public in the updates.
+
+1. **Derive the registration state.** `keys.deriveFeeAccountState(amount, did)` returns the state `feeAccountRegistration(amount, did)` created, where `amount` is the registration's initial balance, from its `FeeAccountStateUpdated` event. Its commitment is the fee tree leaf the registration inserted: find it and `setLeafIndex`.
+2. **Replay the updates.** `feeState.upcomingNullifiers(count)` gives the nullifiers the next updates publish, entry 0 being `feeState.nullifier()`. Look each update up by nullifier and replay it with `applyObservedTransition`, whose kinds are `"FeeAccountTopup"` and `"FeePayment"` and whose `amount` is the update's public amount:
+
+```javascript
+const upcoming = feeState.upcomingNullifiers(32);
+for (const update of updates) {
+  feeState.applyObservedTransition({
+    kind: update.kind, // 'FeeAccountTopup' or 'FeePayment'
+    amount: update.amount,
+    newCommitment: update.newCommitment,
+    leafIndex: BigInt(update.leafIndex),
+  });
+}
+```
+
+An update is accepted only if it reproduces its commitment, as in step 2 above; on any error nothing changes. The checks of step 3 apply unchanged, against the fee tree leaf at the state's index.
+
 ## Resyncing a pending state
 
 The same replay fixes a state whose transaction landed but was never committed, for example after a client-side failure that left the outcome unknown ([Pending state](../README.md#pending-state-commit-or-discard) says which outcomes those are). The proof says what update it makes: `proof.nullifier()` is the nullifier it spends and `proof.updatedCommitment()` the leaf it inserts. Look the nullifier up; if the update is there with that commitment, replay it with `applyObservedTransition` (which drops the pending state), and if the chain never recorded it, call `discardPendingState()`.

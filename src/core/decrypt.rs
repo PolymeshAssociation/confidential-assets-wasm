@@ -67,6 +67,27 @@ pub fn decrypt_as_mediator_or_auditor(
     }
 }
 
+/// The mediator affirmation keys of `leg`, recovered with `keys` after it decrypted the leg in
+/// `role`: the mediators' account public keys in the leg's order, or `None` when the leg holds
+/// no mediator entries (its asset ID is revealed). `affirmation_key` is the option the decrypt
+/// was made with.
+///
+/// # Errors
+/// As [`decrypt_as_mediator_or_auditor`]'s decrypt errors.
+pub fn mediator_affirmation_keys(
+    leg: &LegEncrypted,
+    keys: &EncryptionKeyPair,
+    affirmation_key: Option<&AccountPublicKey>,
+    role: &LegRole,
+) -> WasmResult<Option<Vec<AccountPublicKey>>> {
+    let (key_index, affirmation_key) = match role.kind {
+        LegRoleKind::Auditor => (role.index.map(usize::from), None),
+        _ => (None, affirmation_key),
+    };
+    leg.mediator_affirmation_keys(keys, key_index, affirmation_key)
+        .map_err(leg_decrypt_error)
+}
+
 /// The error for a DART error from decrypting a leg: `DecodeFailed` when the leg's bytes don't
 /// decode, otherwise `DecryptFailed`, with DART's text.
 pub(crate) fn leg_decrypt_error(e: DartError) -> WasmError {

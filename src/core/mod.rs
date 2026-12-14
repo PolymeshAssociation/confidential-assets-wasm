@@ -7,4 +7,5 @@ pub mod account_id;
 pub mod codec;
 pub mod decrypt;
 pub mod parse;
+pub mod proof_context;
 pub mod state_format;

@@ -97,7 +97,7 @@ roundtrip!(
     account_asset_registration_proof,
     AccountAssetRegistrationProof,
     issuer_keys()
-        .account_asset_registration(JsValue::from(1), did(), None)
+        .account_asset_registration(JsValue::from(1), did(), None, None)
         .unwrap()
         .proof()
 );
@@ -105,7 +105,7 @@ roundtrip!(
     batched_account_asset_registration_proof,
     BatchedAccountAssetRegistrationProof,
     issuer_keys()
-        .account_asset_registration(JsValue::from(1), did(), None)
+        .account_asset_registration(JsValue::from(1), did(), None, None)
         .unwrap()
         .batched_proof()
 );
@@ -641,7 +641,7 @@ fn account_leaf_path_builder_builds_the_tree_path() {
 #[wasm_bindgen_test]
 fn account_asset_registration_gives_one_proof() {
     let registration: AccountAssetRegistration = issuer_keys()
-        .account_asset_registration(JsValue::from(1), did(), None)
+        .account_asset_registration(JsValue::from(1), did(), None, None)
         .unwrap();
     let proof = registration.proof().to_bytes();
     let batched = registration.batched_proof().to_bytes();

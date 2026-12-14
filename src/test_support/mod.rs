@@ -17,13 +17,19 @@
 use std::collections::BTreeMap;
 
 use polymesh_dart::{
-    curve_tree::{AccountTreeConfig, AssetCurveTree, AssetTreeConfig, CurveTreeWithBackend},
+    curve_tree::{
+        AccountTreeConfig, AssetCurveTree, AssetTreeConfig, CurveTreeWithBackend,
+        FeeAccountTreeConfig,
+    },
     AccountAssetRegistrationProof as NativeAccountAssetRegistrationProof,
     AccountAssetState as NativeAccountAssetState, AccountKeys as NativeAccountKeys,
     AccountPublicKeys as NativeAccountPublicKeys, AccountStateCommitment, AccountStateUpdate,
     AssetId, AssetMintingProof as NativeAssetMintingProof, AssetPkTLookup,
-    AssetState as NativeAssetState, BlockNumber, EncryptionPublicKey as NativeEncryptionPublicKey,
-    Error, InstantReceiverAffirmationProof as NativeInstantReceiverAffirmationProof,
+    AssetState as NativeAssetState,
+    BatchedFeeAccountTopupProof as NativeBatchedFeeAccountTopupProof, BlockNumber,
+    EncryptedAccountState, EncryptionPublicKey as NativeEncryptionPublicKey, Error,
+    FeeAccountStateCommitment, FeePaymentWithBatchedProofs as NativeFeePaymentWithBatchedProofs,
+    InstantReceiverAffirmationProof as NativeInstantReceiverAffirmationProof,
     InstantSenderAffirmationProof as NativeInstantSenderAffirmationProof,
     InstantSettlementProof as NativeInstantSettlementProof, LeafIndex, LegBuilder, LegConfig,
     LegEncrypted as NativeLegEncrypted, LegRef, MasterSeed as NativeMasterSeed,
@@ -34,11 +40,13 @@ use polymesh_dart::{
     SenderCounterUpdateProof as NativeSenderCounterUpdateProof,
     SenderRevertAffirmationProof as NativeSenderRevertAffirmationProof, SettlementBuilder,
     SettlementProof as NativeSettlementProof, ACCOUNT_TREE_HEIGHT, ACCOUNT_TREE_L, ACCOUNT_TREE_M,
-    ASSET_TREE_L, ASSET_TREE_M,
+    ASSET_TREE_L, ASSET_TREE_M, FEE_ACCOUNT_TREE_HEIGHT, FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M,
 };
 use sha2::{Digest, Sha256};
 
-use crate::{NativeAccountLeafPathAndRoot, NativeAssetLeafPathAndRoot};
+use crate::{
+    NativeAccountLeafPathAndRoot, NativeAssetLeafPathAndRoot, NativeFeeAccountLeafPathAndRoot,
+};
 
 #[cfg(test)]
 mod fixtures;
@@ -80,11 +88,13 @@ pub fn fixed_keys(label: &str) -> NativeAccountKeys {
         .expect("the fixed path is valid")
 }
 
-/// An in-memory account tree and asset tree that proofs are built against and verified with.
+/// An in-memory account tree, asset tree and fee account tree that proofs are built against and
+/// verified with.
 pub struct TestLedger {
     block_number: BlockNumber,
     account_tree: CurveTreeWithBackend<ACCOUNT_TREE_L, ACCOUNT_TREE_M, AccountTreeConfig>,
     asset_tree: AssetCurveTree,
+    fee_tree: CurveTreeWithBackend<FEE_ACCOUNT_TREE_L, FEE_ACCOUNT_TREE_M, FeeAccountTreeConfig>,
     asset_leaves: BTreeMap<AssetId, LeafIndex>,
     next_asset_id: AssetId,
 }
@@ -103,6 +113,8 @@ impl TestLedger {
             account_tree: CurveTreeWithBackend::new(ACCOUNT_TREE_HEIGHT)
                 .expect("create the account tree"),
             asset_tree: AssetCurveTree::new().expect("create the asset tree"),
+            fee_tree: CurveTreeWithBackend::new(FEE_ACCOUNT_TREE_HEIGHT)
+                .expect("create the fee account tree"),
             asset_leaves: BTreeMap::new(),
             next_asset_id: 0,
         };
@@ -131,9 +143,12 @@ impl TestLedger {
         self.asset_tree
             .set_block_number(self.block_number)
             .expect("set the asset tree block");
+        self.fee_tree
+            .set_block_number(self.block_number)
+            .expect("set the fee account tree block");
     }
 
-    /// Stores both trees' current roots under the current block.
+    /// Stores all trees' current roots under the current block.
     fn store_roots(&mut self) {
         self.account_tree
             .store_root()
@@ -141,6 +156,9 @@ impl TestLedger {
         self.asset_tree
             .store_root()
             .expect("store the asset tree root");
+        self.fee_tree
+            .store_root()
+            .expect("store the fee account tree root");
     }
 
     /// Creates an asset with the next asset ID (0, 1, ...) and adds it to the asset tree in a new
@@ -188,6 +206,26 @@ impl TestLedger {
             .expect("account leaf exists")
     }
 
+    /// Adds a fee account state commitment to the fee account tree in a new block and returns the
+    /// leaf index.
+    pub fn insert_fee_leaf(&mut self, c: &FeeAccountStateCommitment) -> u64 {
+        let leaf = c.as_leaf_value().expect("commitment is a valid leaf");
+        self.next_block();
+        let leaf_index = self
+            .fee_tree
+            .insert_leaf(leaf)
+            .expect("insert the fee leaf");
+        self.store_roots();
+        leaf_index
+    }
+
+    /// The path from fee account leaf `leaf_index` to the current root.
+    pub fn fee_path(&self, leaf_index: u64) -> NativeFeeAccountLeafPathAndRoot {
+        self.fee_tree
+            .get_path_and_root(leaf_index, None)
+            .expect("fee leaf exists")
+    }
+
     /// The path from asset `asset_id`'s leaf to the current root.
     pub fn asset_path(&self, asset_id: AssetId) -> NativeAssetLeafPathAndRoot {
         let leaf_index = *self
@@ -206,7 +244,8 @@ impl TestLedger {
     }
 
     /// Verifies an account asset registration proof made by `identity` (the DID bytes the proof
-    /// was built with), with no force-transfer key.
+    /// was built with) against the asset trustee keys in `trustee_keys`. Returns the proof's
+    /// escrow when `trustee_keys` has a key for its asset.
     ///
     /// Unlike the other `verify_*` methods, it checks no tree root: a registration proves no
     /// account tree membership (it makes the account's first leaf), so only the tree's parameters
@@ -215,12 +254,13 @@ impl TestLedger {
         &self,
         proof: &NativeAccountAssetRegistrationProof,
         identity: &[u8],
-    ) -> Result<(), Error> {
+        trustee_keys: &AssetPkTLookup,
+    ) -> Result<Option<EncryptedAccountState>, Error> {
         proof.verify(
             identity,
             self.account_tree.parameters(),
             &mut rand::rngs::OsRng,
-            &AssetPkTLookup::default(),
+            trustee_keys,
         )
     }
 
@@ -231,6 +271,37 @@ impl TestLedger {
         identity: &[u8],
     ) -> Result<(), Error> {
         proof.verify(identity, &self.account_tree, &mut rand::rngs::OsRng)
+    }
+
+    /// Verifies a batched fee account top-up proof made with context `ctx` against the fee
+    /// tree's stored roots.
+    pub fn verify_fee_topup(
+        &self,
+        batch: &NativeBatchedFeeAccountTopupProof,
+        ctx: &[u8],
+    ) -> Result<(), Error> {
+        batch.verify(&mut rand::rngs::OsRng, ctx, &self.fee_tree)
+    }
+
+    /// Verifies a fee payment (and its batch context) for `identity` against the fee tree's
+    /// stored roots.
+    pub fn verify_fee_payment(
+        &self,
+        payment: &NativeFeePaymentWithBatchedProofs,
+        identity: Option<&[u8]>,
+    ) -> Result<(), Error> {
+        payment.verify_fee_payment(&mut rand::rngs::OsRng, identity, &self.fee_tree)
+    }
+
+    /// Verifies a sender affirmation proof for the leg encrypted as `leg_enc` made with proof
+    /// context `ctx`, against the account tree's stored roots.
+    pub fn verify_sender_affirmation_with_context(
+        &self,
+        proof: &NativeSenderAffirmationProof,
+        leg_enc: &NativeLegEncrypted,
+        ctx: &[u8],
+    ) -> Result<(), Error> {
+        proof.verify_with_context(ctx, leg_enc, &self.account_tree, &mut rand::rngs::OsRng)
     }
 
     /// Verifies a settlement proof against the asset tree's stored roots.
@@ -367,7 +438,7 @@ impl Holder {
         )
         .expect("registration proof");
         ledger
-            .verify_registration(&proof, &DID)
+            .verify_registration(&proof, &DID, &AssetPkTLookup::default())
             .expect("registration verifies");
         let leaf_index = ledger.insert_account_leaf(&proof.account_state_commitment);
         Holder {
@@ -501,7 +572,7 @@ mod tests {
         )
         .expect("registration proof");
         ledger
-            .verify_registration(&registration, &DID)
+            .verify_registration(&registration, &DID, &AssetPkTLookup::default())
             .expect("registration verifies");
         let leaf_index = ledger.insert_account_leaf(&registration.account_state_commitment);
 

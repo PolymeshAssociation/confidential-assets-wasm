@@ -13,7 +13,7 @@ export type BytesLike = Uint8Array | string;
 export type DidLike = BytesLike;
 /** A chain account: its 32-byte account ID as `BytesLike`, or its SS58 address, with any network prefix. A string with a `0x`/`0X` prefix, or of 64 characters, is hex; any other string is an SS58 address. */
 export type AccountIdLike = Uint8Array | string;
-/** Text or bytes: a `Uint8Array`, or a string, which is UTF-8 text. (`PolymeshSigner.createAsset`'s `data` reads a string starting with `0x`/`0X` as hex; see its docs.) */
+/** Text or bytes: a `Uint8Array`, or a string, which is UTF-8 text. */
 export type TextOrBytes = Uint8Array | string;
 /** A Polkadot.js `Codec`, or any object whose `toU8a()` returns the SCALE encoding. */
 export interface ToU8a { toU8a(): Uint8Array; }
@@ -64,10 +64,21 @@ export interface LegCheck {
 export interface DecryptOptions {
     /** The mediator's account (affirmation) public key. With it a leg the account mediates reports the `Mediator` role and the mediator's index; without it every decrypted leg reports `Auditor`. */
     affirmationKey?: AccountPublicKeyLike | null;
-    /** The largest asset ID to accept, an integer from 0 to 2^32 - 1. A leg the key decrypts with a larger asset ID throws `AssetMismatch`. It is a validity bound, not a speed-up: it does not shorten decryption of legs the key can't decrypt, which are searched over every asset ID to tell `AssetMismatch` from not a party. On `SettlementLegsEncrypted` it applies to every leg. */
+    /** The largest asset ID to search for, an integer from 0 to 2^32 - 1, such as the largest asset ID on chain. It bounds the search for a hidden asset ID (a leg whose asset ID is public needs none). A bound below the leg's asset ID hides the leg, except from a mediator that passes `affirmationKey`, which throws `AssetMismatch`: for any other key the search can't tell it from a leg of another key, so it returns `undefined`. On `SettlementLegsEncrypted` it applies to every leg. */
     maxAssetId?: number | null;
     /** The largest amount to accept. It bounds the amount search, whose time grows with it: pass the asset's total supply. A leg the key decrypts with a larger amount throws `AmountMismatch`. On `SettlementLegsEncrypted` it applies to every leg, whatever its asset: for legs of several assets pass the largest total supply among them, or leave it out. */
     maxAmount?: BalanceLike | null;
+}
+/** One fee account state update observed on chain, for `FeeAccountState.applyObservedTransition`. It must be a plain object; other properties are ignored. */
+export interface FeeObservedTransition {
+    /** The update's kind. */
+    kind: FeeTransitionKind;
+    /** The amount the update moved: a top-up amount or a fee payment amount. */
+    amount: BalanceLike;
+    /** The leaf the update inserted: hex of the 32-byte commitment, as `commitment()` returns it. */
+    newCommitment: string;
+    /** That leaf's index. */
+    leafIndex: bigint;
 }
 /** One account state update observed on chain, for `AccountAssetState.applyObservedTransition`. It must be a plain object; other properties are ignored. */
 export interface ObservedTransition {
@@ -107,6 +118,15 @@ export type LegRole = 'Sender' | 'Receiver' | 'Mediator' | 'Auditor';
  * - `InstantReceiverAffirmation`: A receiver affirms a leg of an instant settlement: the balance grows by the amount.
  */
 export type TransitionKind = 'AssetMinting' | 'SenderAffirmation' | 'ReceiverAffirmation' | 'SenderUpdateCounter' | 'ReceiverClaim' | 'SenderRevertAffirmation' | 'ReceiverRevertAffirmation' | 'InstantSenderAffirmation' | 'InstantReceiverAffirmation';
+
+
+/**
+ * The kind of an observed fee account state update, as the chain's `FeeAccountStateUpdateAction` names it. `FeeAccountRegistration` isn't one: use `AccountKeys.deriveFeeAccountState`.
+ *
+ * - `FeeAccountTopup`: A top-up: the balance grows by the amount.
+ * - `FeePayment`: A fee payment: the balance falls by the amount.
+ */
+export type FeeTransitionKind = 'FeeAccountTopup' | 'FeePayment';
 
 
 /**
@@ -190,7 +210,7 @@ export class AccountAssetRegistration {
      */
     batchedProof(): BatchedAccountAssetRegistrationProof;
     /**
-     * The registration proof, to submit with `PolymeshSigner.registerAccountAsset()`.
+     * The registration proof, for the chain's `registerAccountAssets` extrinsic.
      *
      * # Example
      * ```javascript
@@ -206,7 +226,8 @@ export class AccountAssetRegistration {
  *
  * This proof demonstrates that the account holder has the authority to participate
  * in transactions for the specified asset without revealing their identity or other
- * sensitive information. The proof must be submitted via `PolymeshSigner.registerAccountAsset()`.
+ * sensitive information. The proof must be submitted with the chain's
+ * `registerAccountAssets` extrinsic.
  *
  * # Example
  * ```javascript
@@ -241,6 +262,10 @@ export class AccountAssetRegistrationProof {
      * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
      */
     static fromHex(hex: string): AccountAssetRegistrationProof;
+    /**
+     * Whether the proof escrows the account's `rho` and `randomness` to a trustee key.
+     */
+    hasTrusteeEscrow(): boolean;
     /**
      * Serializes the value to its SCALE encoding.
      */
@@ -360,7 +385,7 @@ export class AccountAssetState {
      *
      * This proof demonstrates that the account holder has the authority to mint
      * assets without revealing the amount or account details. The proof must be
-     * submitted via `PolymeshSigner.mintAsset()`.
+     * submitted with the chain's `mintAsset` extrinsic.
      *
      * # Arguments
      * * `keys` - The account keys proving ownership of this account.
@@ -482,7 +507,7 @@ export class AccountAssetState {
      * Drops the pending state change, keeping the current state and the leaf index.
      *
      * Use it when nothing changed on chain: the chain refused the transaction a proof was built
-     * for, or it was never submitted. With `PolymeshSigner`, that is any error code but `Chain`,
+     * for, or it was never submitted. For a transaction a signer submitted, that is any error code but `Chain`,
      * which is an unknown outcome: keep the pending state and resync (README "Pending state").
      *
      * # Returns
@@ -582,7 +607,7 @@ export class AccountAssetState {
      * and leaves a pending state: discard it if the chain refuses the transaction (README
      * "Pending state").
      *
-     * Submit the proof with `PolymeshSigner.instantReceiverAffirmation()`, or as the
+     * Submit the proof with the chain's `instantReceiverAffirmation` extrinsic, or as the
      * `confidentialAssets.instantReceiverAffirmation` extrinsic with Polkadot.js
      * (`proof.toHex()`).
      *
@@ -650,7 +675,7 @@ export class AccountAssetState {
      * receiverAccountState.commitPendingState(results.leafIndex(), results.commitment());
      * ```
      */
-    instantReceiverAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck, submitter?: AccountIdLike | null): InstantReceiverAffirmationProof;
+    instantReceiverAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck, submitter?: AccountIdLike | RelayerContext | null): InstantReceiverAffirmationProof;
     /**
      * Generates a zero-knowledge proof for the sender to affirm a settlement leg and send its
      * amount at once.
@@ -692,7 +717,7 @@ export class AccountAssetState {
      * and leaves a pending state: discard it if the chain refuses the transaction (README
      * "Pending state").
      *
-     * Submit the proof with `PolymeshSigner.instantSenderAffirmation()`, or as the
+     * Submit the proof with the chain's `instantSenderAffirmation` extrinsic, or as the
      * `confidentialAssets.instantSenderAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
      *
      * It takes the arguments of `senderAffirmationProof()`, and checks them in the same order,
@@ -760,7 +785,7 @@ export class AccountAssetState {
      * senderAccountState.commitPendingState(results.leafIndex(), results.commitment());
      * ```
      */
-    instantSenderAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck, submitter?: AccountIdLike | null): InstantSenderAffirmationProof;
+    instantSenderAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck, submitter?: AccountIdLike | RelayerContext | null): InstantSenderAffirmationProof;
     /**
      * Gets the leaf index of this account in the account curve tree.
      *
@@ -832,12 +857,16 @@ export class AccountAssetState {
      * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
+     * * `submitter` - Omit for a proof submitted on its own. An `AccountIdLike` for a proof
+     *   that account submits in a batch, or a
+     *   `RelayerContext` for a relayer batch.
      *
-     * Submit the proof with `PolymeshSigner.receiverAffirmation()`.
+     * Submit the proof with the chain's `receiverAffirmation` extrinsic.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
-     *   is invalid. The arguments are checked before the leg is decrypted.
+     *   is invalid, or if `submitter` isn't an `AccountIdLike` or a `RelayerContext`. The
+     *   arguments are checked before the leg is decrypted.
      * * Throws `DecryptFailed` if the keys can't decrypt the leg as its receiver.
      * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
      * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
@@ -862,7 +891,7 @@ export class AccountAssetState {
      * receiverAccountState.commitPendingState(results.leafIndex(), results.commitment());
      * ```
      */
-    receiverAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck): ReceiverAffirmationProof;
+    receiverAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck, submitter?: AccountIdLike | RelayerContext | null): ReceiverAffirmationProof;
     /**
      * Generates a zero-knowledge proof for the receiver to claim assets from an affirmed
      * settlement leg.
@@ -883,12 +912,16 @@ export class AccountAssetState {
      * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
+     * * `submitter` - Omit for a proof submitted on its own. An `AccountIdLike` for a proof
+     *   that account submits in a batch, or a
+     *   `RelayerContext` for a relayer batch.
      *
-     * Submit the proof with `PolymeshSigner.receiverClaim()`.
+     * Submit the proof with the chain's `receiverClaim` extrinsic.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
-     *   is invalid. The arguments are checked before the leg is decrypted.
+     *   is invalid, or if `submitter` isn't an `AccountIdLike` or a `RelayerContext`. The
+     *   arguments are checked before the leg is decrypted.
      * * Throws `DecryptFailed` if the keys can't decrypt the leg as its receiver.
      * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
      * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
@@ -917,7 +950,7 @@ export class AccountAssetState {
      * console.log('New balance:', receiverAccountState.balance());
      * ```
      */
-    receiverClaimProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck): ReceiverClaimProof;
+    receiverClaimProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck, submitter?: AccountIdLike | RelayerContext | null): ReceiverClaimProof;
     /**
      * Generates a zero-knowledge proof for the receiver to revert their affirmation of a
      * settlement leg.
@@ -939,7 +972,7 @@ export class AccountAssetState {
      * leg's status on chain. A revert the chain refuses still builds a proof and leaves a pending
      * state: discard it if the chain refuses the transaction (README "Pending state").
      *
-     * Submit the proof with `PolymeshSigner.receiverRevert()`, or as the
+     * Submit the proof with the chain's `receiverRevertAffirmation` extrinsic, or as the
      * `confidentialAssets.receiverRevertAffirmation` extrinsic with Polkadot.js
      * (`proof.toHex()`).
      *
@@ -971,10 +1004,14 @@ export class AccountAssetState {
      * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
+     * * `submitter` - Omit for a proof submitted on its own. An `AccountIdLike` for a proof
+     *   that account submits in a batch, or a
+     *   `RelayerContext` for a relayer batch.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
-     *   is invalid. The arguments are checked before the leg is decrypted.
+     *   is invalid, or if `submitter` isn't an `AccountIdLike` or a `RelayerContext`. The
+     *   arguments are checked before the leg is decrypted.
      * * Throws `DecryptFailed` if the keys can't decrypt the leg as its receiver.
      * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
      * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
@@ -1002,7 +1039,7 @@ export class AccountAssetState {
      * receiverAccountState.commitPendingState(results.leafIndex(), results.commitment());
      * ```
      */
-    receiverRevertAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck): ReceiverRevertAffirmationProof;
+    receiverRevertAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck, submitter?: AccountIdLike | RelayerContext | null): ReceiverRevertAffirmationProof;
     /**
      * Generates a zero-knowledge proof for the sender to affirm their participation in a
      * settlement leg.
@@ -1022,10 +1059,14 @@ export class AccountAssetState {
      * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
+     * * `submitter` - Omit for a proof submitted on its own. An `AccountIdLike` for a proof
+     *   that account submits in a batch, or a
+     *   `RelayerContext` for a relayer batch.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
-     *   is invalid. The arguments are checked before the leg is decrypted.
+     *   is invalid, or if `submitter` isn't an `AccountIdLike` or a `RelayerContext`. The
+     *   arguments are checked before the leg is decrypted.
      * * Throws `DecryptFailed` if the keys can't decrypt the leg as its sender.
      * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
      * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
@@ -1050,7 +1091,7 @@ export class AccountAssetState {
      * senderAccountState.commitPendingState(results.leafIndex(), results.commitment());
      * ```
      */
-    senderAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck): SenderAffirmationProof;
+    senderAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck, submitter?: AccountIdLike | RelayerContext | null): SenderAffirmationProof;
     /**
      * Generates a zero-knowledge proof for the sender to finish a leg after the settlement has
      * executed.
@@ -1069,12 +1110,16 @@ export class AccountAssetState {
      * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
+     * * `submitter` - Omit for a proof submitted on its own. An `AccountIdLike` for a proof
+     *   that account submits in a batch, or a
+     *   `RelayerContext` for a relayer batch.
      *
-     * Submit the proof with `PolymeshSigner.senderCounterUpdate()`.
+     * Submit the proof with the chain's `senderUpdateCounter` extrinsic.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
-     *   is invalid. The arguments are checked before the leg is decrypted.
+     *   is invalid, or if `submitter` isn't an `AccountIdLike` or a `RelayerContext`. The
+     *   arguments are checked before the leg is decrypted.
      * * Throws `DecryptFailed` if the keys can't decrypt the leg as its sender.
      * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
      * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
@@ -1091,7 +1136,7 @@ export class AccountAssetState {
      * );
      * ```
      */
-    senderCounterUpdateProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck): SenderCounterUpdateProof;
+    senderCounterUpdateProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck, submitter?: AccountIdLike | RelayerContext | null): SenderCounterUpdateProof;
     /**
      * Generates a zero-knowledge proof for the sender to revert their affirmation of a
      * settlement leg.
@@ -1140,12 +1185,16 @@ export class AccountAssetState {
      * * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
      *   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
      *   `null` or `undefined`), the leg's amount.
+     * * `submitter` - Omit for a proof submitted on its own. An `AccountIdLike` for a proof
+     *   that account submits in a batch, or a
+     *   `RelayerContext` for a relayer batch.
      *
-     * Submit the proof with `PolymeshSigner.senderRevert()`.
+     * Submit the proof with the chain's `senderRevertAffirmation` extrinsic.
      *
      * # Errors
      * * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
-     *   is invalid. The arguments are checked before the leg is decrypted.
+     *   is invalid, or if `submitter` isn't an `AccountIdLike` or a `RelayerContext`. The
+     *   arguments are checked before the leg is decrypted.
      * * Throws `DecryptFailed` if the keys can't decrypt the leg as its sender.
      * * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
      * * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
@@ -1172,7 +1221,7 @@ export class AccountAssetState {
      * senderAccountState.commitPendingState(results.leafIndex(), results.commitment());
      * ```
      */
-    senderRevertAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck): SenderRevertAffirmationProof;
+    senderRevertAffirmationProof(keys: AccountKeys, path: AccountLeafPathAndRoot, legRef: LegRefLike, legEnc: SettlementLegEncrypted, check: LegCheck, submitter?: AccountIdLike | RelayerContext | null): SenderRevertAffirmationProof;
     /**
      * Sets the leaf index without touching the pending state.
      *
@@ -1319,8 +1368,12 @@ export class AccountKeys {
      *   omitted. `deriveAccountAssetState(assetId, did, counter)` re-derives the same initial
      *   state from the keys, so a host that registers with a counter other than 0 must keep it
      *   to recover the state.
+     * * `trusteeKey` - The asset's trustee encryption key, an `EncryptionPublicKeyLike`. The
+     *   proof then escrows the account's `rho` and `randomness` to it. Omitted, `null` or
+     *   `undefined` means no escrow. Chains that don't store a trustee key for the asset refuse
+     *   an escrowed registration.
      *
-     * The result holds the proof, to submit with `PolymeshSigner.registerAccountAsset()`, and
+     * The result holds the proof, for the chain's `registerAccountAssets` extrinsic, and
      * the account's initial state.
      *
      * # Errors
@@ -1328,6 +1381,8 @@ export class AccountKeys {
      *   DID isn't 32 bytes as a `Uint8Array` or hex.
      * * Throws an `InvalidInput` error if `counter` isn't `undefined`, `null` or a number that is
      *   an integer from 0 to 65535. Nothing is coerced.
+     * * Throws `InvalidInput` if `trusteeKey` isn't absent, `null`, `undefined` or an
+     *   `EncryptionPublicKeyLike`.
      * * Throws `ProofFailed` if proof generation fails.
      *
      * # Example
@@ -1341,7 +1396,7 @@ export class AccountKeys {
      * accountState.setLeafIndex(result.leafIndex());
      * ```
      */
-    accountAssetRegistration(assetId: number, did: DidLike, counter?: number | null): AccountAssetRegistration;
+    accountAssetRegistration(assetId: number, did: DidLike, counter?: number | null, trusteeKey?: EncryptionPublicKeyLike | null): AccountAssetRegistration;
     /**
      * Generates a zero-knowledge proof for registering this account on-chain.
      *
@@ -1353,7 +1408,7 @@ export class AccountKeys {
      *   - Hex string with or without "0x" prefix (e.g., "0x1234...")
      *   - 32-byte `Uint8Array`
      *
-     * Submit the proof with `PolymeshSigner.registerAccount()`.
+     * Submit the proof with the chain's `registerAccounts` extrinsic.
      *
      * # Errors
      * * Throws `InvalidInput` if the DID isn't 32 bytes as a `Uint8Array` or hex.
@@ -1400,6 +1455,32 @@ export class AccountKeys {
      */
     deriveAccountAssetState(assetId: number, did: DidLike, counter?: number | null): AccountAssetState;
     /**
+     * Derives the fee account state that registering this account's fee account created, from
+     * the keys alone: the first step of recovering a lost fee state.
+     *
+     * The result is the state `feeAccountRegistration(amount, did)` returns, without generating
+     * a proof. It has no pending state and no leaf index: find the registration on chain (its
+     * fee tree leaf is `commitment()`), then call `setLeafIndex`.
+     *
+     * # Arguments
+     * * `amount` - The initial balance the fee account was registered with, a `BalanceLike`.
+     *   The registration's `FeeAccountStateUpdated` event names it.
+     * * `did` - The identity ID (DID) the fee account was registered with: a `0x` hex string or
+     *   a 32-byte `Uint8Array`.
+     *
+     * # Errors
+     * * Throws an `InvalidInput` error if `amount` is malformed or over the maximum fee
+     *   balance, or if the DID is invalid. Nothing is coerced.
+     *
+     * # Example
+     * ```javascript
+     * const feeState = keys.deriveFeeAccountState(registrationAmount, myDid);
+     * // Look up feeState.commitment() on chain to find the registration's leaf index.
+     * feeState.setLeafIndex(leafIndex);
+     * ```
+     */
+    deriveFeeAccountState(amount: BalanceLike, did: DidLike): FeeAccountState;
+    /**
      * Extracts the encryption key pair from these account keys.
      *
      * The encryption key pair is used to decrypt settlement leg information and
@@ -1413,6 +1494,49 @@ export class AccountKeys {
      * ```
      */
     encryptionKeyPair(): EncryptionKeyPair;
+    /**
+     * Generates a proof registering this account's encryption key under `did`, for the chain's
+     * `registerEncryptionKeys` extrinsic. The chain rejects a key that is already registered,
+     * and `registerAccounts` registers each account's encryption key, so this only works for
+     * an account index that was never registered.
+     *
+     * # Arguments
+     * * `did` - The identity ID (DID) of the key's owner. Accepts a hex string or a 32-byte
+     *   `Uint8Array`.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if `did` isn't 32 bytes as a `Uint8Array` or hex.
+     * * Throws `ProofFailed` if proof generation fails.
+     *
+     * # Example
+     * ```javascript
+     * const proof = keys.encryptionKeyRegistrationProof(myDid);
+     * ```
+     */
+    encryptionKeyRegistrationProof(did: DidLike): EncryptionKeyRegistrationProof;
+    /**
+     * Registers a fee account for this account, funded with `amount`, and returns the
+     * registration proof and the initial fee state.
+     *
+     * An account has one fee account, so there is no counter argument.
+     *
+     * # Arguments
+     * * `amount` - The initial balance, a `BalanceLike`.
+     * * `did` - The identity ID (DID) the fee account is registered with.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if `amount` is malformed or over the maximum fee balance, or
+     *   `did` isn't 32 bytes.
+     * * Throws `ProofFailed` if proof generation fails.
+     *
+     * # Example
+     * ```javascript
+     * const registration = keys.feeAccountRegistration(1000n, did);
+     * const feeState = registration.feeAccountState();
+     * feeState.setLeafIndex(feeLeafIndex); // from the registration transaction's results
+     * ```
+     */
+    feeAccountRegistration(amount: BalanceLike, did: DidLike): FeeAccountRegistration;
     /**
      * Restores account keys from the private key returned by `toSecretKeyHex()`.
      *
@@ -1446,7 +1570,7 @@ export class AccountKeys {
      *   `InstantSettlementProofBuilder`), an `AccountIdLike`: its 32-byte account ID or its SS58
      *   address. Leave it out for an affirmation submitted on its own.
      *
-     * Submit the proof with `PolymeshSigner.mediatorAffirmation()`, or add an accepting one to an
+     * Submit the proof with the chain's `mediatorAffirmation` extrinsic, or add an accepting one to an
      * `InstantSettlementProofBuilder`.
      *
      * # Errors
@@ -1473,7 +1597,7 @@ export class AccountKeys {
      * );
      * ```
      */
-    mediatorAffirmationProof(legRef: LegRefLike, legEnc: SettlementLegEncrypted, accept: boolean, check: LegCheck, submitter?: AccountIdLike | null): MediatorAffirmationProof;
+    mediatorAffirmationProof(legRef: LegRefLike, legEnc: SettlementLegEncrypted, accept: boolean, check: LegCheck, submitter?: AccountIdLike | RelayerContext | null): MediatorAffirmationProof;
     /**
      * Extracts the public keys from these account keys.
      *
@@ -1501,7 +1625,7 @@ export class AccountKeys {
      * * `legRef` - The leg, `{ settlementRef, legId }`, as `mediatorAffirmationProof` takes it.
      * * `legEnc` - The encrypted settlement leg.
      * * `mediatorIndex` - The mediator's position in the leg's mediators, an integer from 0 to
-     *   255. For a settlement on chain it is `PolymeshClient.getLegMediatorIndex()`. For an
+     *   255. For a settlement on chain it is the client build's `getLegMediatorIndex()`. For an
      *   instant settlement, whose legs take the asset's mediators when it executes, it is
      *   `AssetState.mediatorIndex()` of the asset's current state.
      * * `accept` - `true` to accept the leg, `false` to reject it. Only a boolean.
@@ -1539,7 +1663,7 @@ export class AccountKeys {
      * }
      * ```
      */
-    revealedAssetMediatorAffirmationProof(legRef: LegRefLike, legEnc: SettlementLegEncrypted, mediatorIndex: number, accept: boolean, check: LegCheck, submitter?: AccountIdLike | null): MediatorAffirmationProof;
+    revealedAssetMediatorAffirmationProof(legRef: LegRefLike, legEnc: SettlementLegEncrypted, mediatorIndex: number, accept: boolean, check: LegCheck, submitter?: AccountIdLike | RelayerContext | null): MediatorAffirmationProof;
     /**
      * Returns the private key: `0x` + the SCALE encoding of these `AccountKeys`.
      *
@@ -1782,7 +1906,7 @@ export class AccountLeafPathBuilder {
      * * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from account
      *   state)
      * * `height` - The height of the tree at `blockNumber`: read it with
-     *   `PolymeshClient.getAccountTreeHeight(blockNumber)`. The chain grows the tree as it fills
+     *   the client build's `getAccountTreeHeight(blockNumber)`. The chain grows the tree as it fills
      *   (a Polymesh v8.2.1 chain starts at 1), so don't hard-code it.
      * * `blockNumber` - The block number at which to build the path
      *
@@ -2104,7 +2228,8 @@ export class AccountPublicKeys {
  * A zero-knowledge proof for registering a confidential account on-chain.
  *
  * This proof demonstrates ownership of the account keys without revealing the secret keys.
- * It must be submitted via `PolymeshSigner.registerAccount()` to create the account on-chain.
+ * It must be submitted with the chain's `registerAccounts` extrinsic to create the account
+ * on-chain.
  *
  * # Example
  * ```javascript
@@ -2456,7 +2581,7 @@ export class AssetLeafPathBuilder {
      * * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from
      *   `assetState.leafIndex()`)
      * * `height` - The height of the tree at `blockNumber`: read it with
-     *   `PolymeshClient.getAssetTreeHeight(blockNumber)`. The chain grows the tree as it fills (a
+     *   the client build's `getAssetTreeHeight(blockNumber)`. The chain grows the tree as it fills (a
      *   Polymesh v8.2.1 chain starts at 1), so don't hard-code it.
      * * `blockNumber` - The block number at which to build the path
      *
@@ -2749,7 +2874,7 @@ export class AssetState {
      * the asset's mediators are these. An instant settlement's legs take the asset's mediators
      * when it executes: pass this index of the asset's current state to
      * `AccountKeys.revealedAssetMediatorAffirmationProof`. A settlement on chain keeps the
-     * mediators it was created with: use `PolymeshClient.getLegMediatorIndex` for it.
+     * mediators it was created with: use the client build's `getLegMediatorIndex` for it.
      *
      * # Arguments
      * * `affirmationKey` - The mediator's account public key, as an `AccountPublicKeyLike`.
@@ -2873,7 +2998,7 @@ export class AssetTreeRoot {
  * `confidentialAssets.registerAccountAssets` extrinsic takes.
  *
  * `AccountAssetRegistration.batchedProof()` gives one holding a single proof, to submit with
- * Polkadot.js; `PolymeshSigner.registerAccountAsset()` makes this wrapping itself. This API has
+ * Polkadot.js; a client signer makes this wrapping itself. This API has
  * no way to combine several registrations into one.
  *
  * # Example
@@ -2908,6 +3033,10 @@ export class BatchedAccountAssetRegistrationProof {
      */
     static fromHex(hex: string): BatchedAccountAssetRegistrationProof;
     /**
+     * The registration proofs in the batch, in order.
+     */
+    proofs(): AccountAssetRegistrationProof[];
+    /**
      * Serializes the value to its SCALE encoding.
      */
     toBytes(): Uint8Array;
@@ -2915,6 +3044,407 @@ export class BatchedAccountAssetRegistrationProof {
      * Serializes the value to `0x` + the lowercase hex of its SCALE encoding.
      */
     toHex(): string;
+}
+
+/**
+ * Fee account registration proofs in the form the chain's
+ * `confidentialAssets.registerFeeAccounts` extrinsic takes.
+ *
+ * `FeeAccountRegistration.batchedProof()` gives one holding a single proof, to submit with
+ * Polkadot.js; `merge` combines several registrations into one batch.
+ *
+ * # Example
+ * ```javascript
+ * const batchedProof = registration.batchedProof();
+ * await api.tx.confidentialAssets
+ *   .registerFeeAccounts(batchedProof.toHex())
+ *   .signAndSend(account);
+ * ```
+ */
+export class BatchedFeeAccountRegistrationProof {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
+     *
+     * # Errors
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
+     * * `TrailingBytes` if data follows the encoded value.
+     */
+    static fromBytes(bytes: Uint8Array): BatchedFeeAccountRegistrationProof;
+    /**
+     * Deserializes a value from the hex of its SCALE encoding, as produced by `toHex()`.
+     * The `0x` (or `0X`) prefix is optional.
+     *
+     * # Errors
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
+     * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
+     */
+    static fromHex(hex: string): BatchedFeeAccountRegistrationProof;
+    /**
+     * Whether the batch holds no registration proofs.
+     */
+    isEmpty(): boolean;
+    /**
+     * The number of registration proofs in the batch.
+     */
+    len(): number;
+    /**
+     * Merges batched fee account registration proofs into one batch.
+     *
+     * # Arguments
+     * * `batches` - An array of `BatchedFeeAccountRegistrationProof`s.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if `batches` isn't an array of batched fee account registration
+     *   proofs, is empty, or holds more proofs than the chain accepts in one batch.
+     */
+    static merge(batches: BatchedFeeAccountRegistrationProof[]): BatchedFeeAccountRegistrationProof;
+    /**
+     * The registration proofs in the batch, in order.
+     */
+    proofs(): FeeAccountRegistrationProof[];
+    /**
+     * Serializes the value to its SCALE encoding.
+     */
+    toBytes(): Uint8Array;
+    /**
+     * Serializes the value to `0x` + the lowercase hex of its SCALE encoding.
+     */
+    toHex(): string;
+}
+
+/**
+ * Batched fee account top-up proofs in the form the chain's
+ * `confidentialAssets.topupFeeAccounts` extrinsic takes, all against one fee tree root block.
+ *
+ * `FeeAccountState.topupProof()` gives one holding a single proof; `merge` combines several
+ * built from paths at the same block.
+ */
+export class BatchedFeeAccountTopupProof {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
+     *
+     * # Errors
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
+     * * `TrailingBytes` if data follows the encoded value.
+     */
+    static fromBytes(bytes: Uint8Array): BatchedFeeAccountTopupProof;
+    /**
+     * Deserializes a value from the hex of its SCALE encoding, as produced by `toHex()`.
+     * The `0x` (or `0X`) prefix is optional.
+     *
+     * # Errors
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
+     * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
+     */
+    static fromHex(hex: string): BatchedFeeAccountTopupProof;
+    /**
+     * Whether the batch holds no top-up proofs.
+     */
+    isEmpty(): boolean;
+    /**
+     * The number of top-up proofs in the batch.
+     */
+    len(): number;
+    /**
+     * Merges batched top-up proofs built from paths at one root block into one batch.
+     *
+     * # Arguments
+     * * `batches` - An array of `BatchedFeeAccountTopupProof`s, each built from a path at the
+     *   same root block.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if `batches` isn't an array of batched top-up proofs, is empty,
+     *   mixes root blocks, or holds more proofs than the chain accepts in one batch.
+     */
+    static merge(batches: BatchedFeeAccountTopupProof[]): BatchedFeeAccountTopupProof;
+    /**
+     * The fee tree root block every proof in the batch was built against.
+     */
+    rootBlock(): number;
+    /**
+     * Serializes the value to its SCALE encoding.
+     */
+    toBytes(): Uint8Array;
+    /**
+     * Serializes the value to `0x` + the lowercase hex of its SCALE encoding.
+     */
+    toHex(): string;
+}
+
+/**
+ * A batch of proofs, submitted as one transaction and paid for by a fee payment.
+ *
+ * Build one with `BatchedProofsBuilder`, adding each proof with an `add*` method.
+ */
+export class BatchedProofs {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
+     *
+     * # Errors
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
+     * * `TrailingBytes` if data follows the encoded value.
+     */
+    static fromBytes(bytes: Uint8Array): BatchedProofs;
+    /**
+     * Deserializes a value from the hex of its SCALE encoding, as produced by `toHex()`.
+     * The `0x` (or `0X`) prefix is optional.
+     *
+     * # Errors
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
+     * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
+     */
+    static fromHex(hex: string): BatchedProofs;
+    /**
+     * Whether the batch holds no proofs.
+     */
+    isEmpty(): boolean;
+    /**
+     * The number of proofs in the batch.
+     */
+    len(): number;
+    /**
+     * Serializes the value to its SCALE encoding.
+     */
+    toBytes(): Uint8Array;
+    /**
+     * Serializes the value to `0x` + the lowercase hex of its SCALE encoding.
+     */
+    toHex(): string;
+}
+
+/**
+ * Builds a `BatchedProofs`: add each proof to submit with an `add*` method, then `build()`.
+ *
+ * Every proof must have been built for the transaction's context: with no `submitter`, with an
+ * `AccountIdLike` submitter for a batch the signer submits (`submitBatchedProofs`), or with the
+ * fee state's `RelayerContext` as submitter for a relayer batch.
+ */
+export class BatchedProofsBuilder {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Adds an instant receiver affirmation proof.
+     *
+     * # Arguments
+     * * `legCount` - The settlement's leg count, which the chain checks; omitted means the
+     *   worst case for the fee.
+     */
+    addInstantReceiverAffirmation(proof: InstantReceiverAffirmationProof, legCount?: number | null): void;
+    /**
+     * Adds an instant sender affirmation proof.
+     *
+     * # Arguments
+     * * `legCount` - The settlement's leg count, which the chain checks; omitted means the
+     *   worst case for the fee.
+     */
+    addInstantSenderAffirmation(proof: InstantSenderAffirmationProof, legCount?: number | null): void;
+    /**
+     * Adds an instant settlement proof built for its submitter.
+     */
+    addInstantSettlement(proof: InstantSettlementProof): void;
+    /**
+     * Adds a mediator affirmation proof.
+     *
+     * # Arguments
+     * * `legCount` - The settlement's leg count, which the chain checks; omitted means the
+     *   worst case for the fee.
+     */
+    addMediatorAffirmation(proof: MediatorAffirmationProof, legCount?: number | null): void;
+    /**
+     * Adds a receiver affirmation proof. Build it with the batch's context as its `submitter`.
+     */
+    addReceiverAffirmation(proof: ReceiverAffirmationProof): void;
+    /**
+     * Adds a receiver claim proof.
+     *
+     * # Arguments
+     * * `legCount` - The settlement's leg count, which the chain checks; omitted means the
+     *   worst case for the fee.
+     */
+    addReceiverClaim(proof: ReceiverClaimProof, legCount?: number | null): void;
+    /**
+     * Adds a receiver revert affirmation proof.
+     *
+     * # Arguments
+     * * `legCount` - The settlement's leg count, which the chain checks; omitted means the
+     *   worst case for the fee.
+     */
+    addReceiverRevertAffirmation(proof: ReceiverRevertAffirmationProof, legCount?: number | null): void;
+    /**
+     * Adds a sender affirmation proof. Build it with the batch's context as its `submitter`.
+     */
+    addSenderAffirmation(proof: SenderAffirmationProof): void;
+    /**
+     * Adds a sender counter update proof.
+     *
+     * # Arguments
+     * * `legCount` - The settlement's leg count, which the chain checks; omitted means the
+     *   worst case for the fee.
+     */
+    addSenderCounterUpdate(proof: SenderCounterUpdateProof, legCount?: number | null): void;
+    /**
+     * Adds a sender revert affirmation proof.
+     *
+     * # Arguments
+     * * `legCount` - The settlement's leg count, which the chain checks; omitted means the
+     *   worst case for the fee.
+     */
+    addSenderRevertAffirmation(proof: SenderRevertAffirmationProof, legCount?: number | null): void;
+    /**
+     * Adds a settlement proof. Build its proofs with the batch's context as their `submitter`.
+     */
+    addSettlement(proof: SettlementProof): void;
+    /**
+     * The batched proofs collected so far. Building empties the builder.
+     */
+    build(): BatchedProofs;
+    /**
+     * An empty builder.
+     */
+    constructor();
+}
+
+/**
+ * A settlement proof with its legs' sender and receiver affirmations, for the chain's
+ * `batchedSettlement` extrinsic: creating the settlement and affirming its legs in one
+ * transaction.
+ *
+ * Built by `BatchedSettlementProofBuilder`.
+ */
+export class BatchedSettlementProof {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
+     *
+     * # Errors
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
+     * * `TrailingBytes` if data follows the encoded value.
+     */
+    static fromBytes(bytes: Uint8Array): BatchedSettlementProof;
+    /**
+     * Deserializes a value from the hex of its SCALE encoding, as produced by `toHex()`.
+     * The `0x` (or `0X`) prefix is optional.
+     *
+     * # Errors
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
+     * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
+     */
+    static fromHex(hex: string): BatchedSettlementProof;
+    /**
+     * The settlement proof inside the batch.
+     */
+    settlement(): SettlementProof;
+    /**
+     * Serializes the value to its SCALE encoding.
+     */
+    toBytes(): Uint8Array;
+    /**
+     * Serializes the value to `0x` + the lowercase hex of its SCALE encoding.
+     */
+    toHex(): string;
+}
+
+/**
+ * Builds a `BatchedSettlementProof` for `settlement`: add each leg's sender and receiver
+ * affirmations with `addSenderAffirmation` / `addReceiverAffirmation`, then `build()`.
+ *
+ * Each affirmation is placed by its leg reference, as `InstantSettlementProofBuilder` places
+ * its proofs, and must have been built for the transaction's context (its `submitter`). The
+ * settlement proof itself must also have been built with `build(submitter)` for the same
+ * submitter, as the chain checks it under the batch's context.
+ */
+export class BatchedSettlementProofBuilder {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Adds a leg's receiver affirmation. The leg is the one the proof is for (its `legRef()`).
+     *
+     * # Errors
+     * * `InvalidInput` if the proof is for a leg of another settlement or one this settlement
+     *   doesn't have, or the leg's receiver affirmation is already added.
+     */
+    addReceiverAffirmation(proof: ReceiverAffirmationProof): void;
+    /**
+     * Adds a leg's sender affirmation. The leg is the one the proof is for (its `legRef()`).
+     *
+     * # Errors
+     * * `InvalidInput` if the proof is for a leg of another settlement or one this settlement
+     *   doesn't have, or the leg's sender affirmation is already added.
+     */
+    addSenderAffirmation(proof: SenderAffirmationProof): void;
+    /**
+     * Builds the `BatchedSettlementProof` with every leg's affirmations added so far. The
+     * builder is not consumed.
+     */
+    build(): BatchedSettlementProof;
+    /**
+     * Starts a batch for `settlement`. The builder keeps a copy: `settlement` stays usable.
+     */
+    constructor(settlement: SettlementProof);
+}
+
+/**
+ * One account state update, decoded from a chain event: the fields its leaf insertion carries.
+ *
+ * `commitPendingState(leafIndex, commitment)` consumes the first two; `action` is the update
+ * the event records, for matching one update out of several.
+ */
+export class DecodedAccountStateUpdate {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The update this element records, as a `Uint8Array`: its SCALE encoding as the chain's
+     * `AccountStateUpdateAction`, the `action` argument of the constructor.
+     */
+    action(): Uint8Array;
+    /**
+     * This update's commitment, as `0x` + the lowercase hex of its 32-byte SCALE encoding:
+     * pass it with `leafIndex()` to `commitPendingState`.
+     */
+    commitment(): string;
+    /**
+     * The leaf this update inserted, a `bigint`.
+     */
+    leafIndex(): bigint;
+    /**
+     * One decoded account state update, from its event fields.
+     *
+     * # Arguments
+     * * `leafIndex` - The leaf the update inserted, a `bigint`.
+     * * `commitment` - That leaf's commitment, as `BytesLike` (32 bytes).
+     * * `action` - The update the event records, as `BytesLike`: its SCALE encoding as the
+     *   chain's `AccountStateUpdateAction` (with Polkadot.js, the event field's `toU8a()`).
+     *
+     * # Errors
+     * * Throws `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1, or
+     *   `commitment` or `action` isn't bytes.
+     * * Throws `DecodeFailed` if `commitment` or `action` isn't exactly one value.
+     *
+     * # Example
+     * ```javascript
+     * const update = new DecodedAccountStateUpdate(leafIndex, commitment, action.toU8a());
+     * ```
+     */
+    constructor(leafIndex: bigint, commitment: BytesLike, action: BytesLike);
 }
 
 /**
@@ -2974,6 +3504,94 @@ export class EncryptionKeyPair {
      * The `EncryptionKeyPair` instance can't be used after calling this method.
      */
     clear(): void;
+    /**
+     * Generates a proof distributing this key pair's secret key to `recipients`, for the
+     * chain's `distributeEncryptionKey` extrinsic. Each recipient decrypts its share with
+     * `KeyDistributionProof.decrypt`. The chain verifies the proof against the caller's DID
+     * and rejects a key that is already registered, so pass the DID the proof is submitted
+     * under and a key from an account index that was never registered (such as
+     * `deriveAccountKeys(i).encryptionKeyPair()` for an `i` never passed to
+     * `registerAccounts`).
+     *
+     * # Arguments
+     * * `recipients` - The recipients' encryption public keys, an array of at most 4
+     *   `EncryptionPublicKeyLike`s.
+     * * `did` - The DID the proof is submitted under, a `DidLike`. The chain binds the proof
+     *   to it.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if `recipients` isn't an array of encryption public keys, has
+     *   more than 4 entries, or `did` isn't 32 bytes.
+     * * Throws `ProofFailed` if proof generation fails.
+     *
+     * # Example
+     * ```javascript
+     * const proof = encKeyPair.distributeEncryptionKey([recipientKey], myDid);
+     * ```
+     */
+    distributeEncryptionKey(recipients: EncryptionPublicKeyLike[], did: DidLike): KeyDistributionProof;
+    /**
+     * Recovers the account asset state that `proof` registered, as the asset's trustee.
+     * Decrypts the escrowed `rho` and `randomness` with this key pair's secret key and checks
+     * that, with `did` as the registering identity, they open the proof's state commitment.
+     * Doesn't verify `proof`: take it from a registration the chain accepted.
+     *
+     * The first call in a fresh instance blocks for about a second building the decryption
+     * table. Later calls reuse it and block for about a quarter of a second. In a browser,
+     * run it in a Web Worker.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if `did` isn't 32 bytes as a `Uint8Array` or hex, or `proof` has
+     *   no trustee escrow.
+     * * Throws `DecryptFailed` if the escrow isn't to this key pair.
+     * * Throws `CommitmentMismatch` if the recovered state doesn't open the proof's commitment,
+     *   as with a wrong `did`.
+     * * Throws `DecodeFailed` if the proof's escrow or account keys don't decode.
+     */
+    recoverAccountAssetState(proof: AccountAssetRegistrationProof, did: DidLike): TrusteeRecovery;
+}
+
+/**
+ * A zero-knowledge proof registering encryption keys under an identity, for the chain's
+ * `registerEncryptionKeys` extrinsic.
+ *
+ * This proof demonstrates ownership of the encryption keys without revealing the secret keys.
+ */
+export class EncryptionKeyRegistrationProof {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
+     *
+     * # Errors
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
+     * * `TrailingBytes` if data follows the encoded value.
+     */
+    static fromBytes(bytes: Uint8Array): EncryptionKeyRegistrationProof;
+    /**
+     * Deserializes a value from the hex of its SCALE encoding, as produced by `toHex()`.
+     * The `0x` (or `0X`) prefix is optional.
+     *
+     * # Errors
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
+     * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
+     */
+    static fromHex(hex: string): EncryptionKeyRegistrationProof;
+    /**
+     * The encryption keys the proof registers, in order.
+     */
+    keys(): EncryptionPublicKey[];
+    /**
+     * Serializes the value to its SCALE encoding.
+     */
+    toBytes(): Uint8Array;
+    /**
+     * Serializes the value to `0x` + the lowercase hex of its SCALE encoding.
+     */
+    toHex(): string;
 }
 
 /**
@@ -3114,6 +3732,513 @@ export class FeeAccountLeafPathAndRoot {
 }
 
 /**
+ * Fee account leaf path builder.
+ *
+ * A utility for incrementally building curve tree paths for fee accounts in the fee account
+ * curve tree. This builder helps you construct paths by querying on-chain data (leaves, inner
+ * nodes, and roots) and assembling them into a complete `FeeAccountLeafPathAndRoot`, the path
+ * `FeeAccountState.topupProof()` and `FeeAccountState.feePaymentProof()` take.
+ *
+ * The workflow is identical to `AccountLeafPathBuilder` but operates on the fee account tree
+ * instead of the account tree.
+ *
+ * # Workflow
+ * 1. Create a new builder with the target leaf index, tree height, and block number
+ * 2. Get the list of node locations needed from `nodeLocations()`
+ * 3. Query the blockchain for inner nodes at those locations
+ * 4. Get the range of leaf indices needed from `minLeafIndex()` / `maxLeafIndex()`
+ * 5. Query the blockchain for those leaves
+ * 6. Query the blockchain for the tree root at the block number
+ * 7. Set all the data using `setLeaf()`, `setNodeAtIndex()`, and `setRoot()`
+ * 8. Build the final path with `buildLeafPathWithRoot()`
+ *
+ * # Example
+ * ```javascript
+ * const feeAccountCurveTree = await client.getFeeAccountCurveTree();
+ * const blockNumber = await feeAccountCurveTree.getLastBlockNumber();
+ * if (blockNumber === null) throw new Error("the tree has no root yet");
+ * const leafIndex = feeState.leafIndex();
+ * const height = await client.getFeeAccountTreeHeight(blockNumber);
+ *
+ * // Create the builder
+ * const builder = new FeeAccountLeafPathBuilder(leafIndex, height, blockNumber);
+ *
+ * // Query and set leaves
+ * for (const i of builder.leafIndices()) {
+ *   builder.setLeaf(i, leafAt(i));
+ * }
+ *
+ * // Query and set inner nodes
+ * const nodeLocations = builder.nodeLocations();
+ * for (let i = 0; i < nodeLocations.length; i++) {
+ *   builder.setNodeAtIndex(i, nodeAt(nodeLocations[i]));
+ * }
+ *
+ * // Query and set root
+ * builder.setRoot(rootAt(blockNumber));
+ *
+ * // Build the path
+ * const pathAndRoot = builder.buildLeafPathWithRoot();
+ * ```
+ */
+export class FeeAccountLeafPathBuilder {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Builds the fee account leaf path with the root included.
+     *
+     * Constructs the complete curve tree path from the target leaf to the root, including the root
+     * value. This is used when generating zero-knowledge proofs about fee account states
+     * (`FeeAccountState.topupProof()`, `FeeAccountState.feePaymentProof()`).
+     *
+     * # Errors
+     * * `InvalidInput` if the root isn't set, or the path can't be built from the leaves and
+     *   nodes set, for example when a node it needs is missing (`Failed to build fee account leaf
+     *   path and root: ...`).
+     */
+    buildLeafPathWithRoot(): FeeAccountLeafPathAndRoot;
+    /**
+     * Returns the `L` parameter of the fee account tree: 64.
+     */
+    l(): number;
+    /**
+     * The indices of the leaves the path needs: the target leaf and its siblings.
+     */
+    leafIndices(): BigUint64Array;
+    /**
+     * Returns the `M` parameter of the fee account tree: 1.
+     */
+    m(): number;
+    /**
+     * One past the last leaf index the path needs (exclusive): read the leaves `i` with
+     * `minLeafIndex() <= i < maxLeafIndex()`.
+     */
+    maxLeafIndex(): bigint;
+    /**
+     * The first leaf index the path needs (inclusive). With `maxLeafIndex()`, which is
+     * exclusive, it gives the range of leaves to read.
+     */
+    minLeafIndex(): bigint;
+    /**
+     * Creates a new fee account leaf path builder.
+     *
+     * # Arguments
+     * * `leafIndex` - The index of the target leaf in the tree, a `bigint` (typically from fee
+     *   state)
+     * * `height` - The height of the fee account tree at `blockNumber`: read it with
+     *   the client build's `getFeeAccountTreeHeight(blockNumber)`, or from the chain's
+     *   `confidentialAssets.feeAccountCurveTreeHeight` storage item at that block. The chain
+     *   grows the tree as it fills, so don't hard-code it.
+     * * `blockNumber` - The block number at which to build the path
+     *
+     * # Errors
+     * * `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+     *   or wrapped: `-1n`, `0` and `"0"` all throw), if `height` isn't an integer `number` from
+     *   0 to 255, or if `blockNumber` isn't an integer `number` from 0 to 2^32 - 1.
+     */
+    constructor(leafIndex: bigint, height: number, blockNumber: number);
+    /**
+     * The SCALE-encoded locations of the inner nodes the path needs, to read from the chain and
+     * pass to `setNodeAtIndex` by their index in this array.
+     */
+    nodeLocations(): Uint8Array[];
+    /**
+     * Sets a leaf value at the specified index.
+     *
+     * # Arguments
+     * * `leafIndex` - The index of the leaf in the tree, a `bigint` from 0 to 2^64 - 1
+     * * `leaf` - The SCALE-encoded leaf value, as a `Uint8Array` or a hex string (`0x`, `0X` or no
+     *   prefix), or `null`/`undefined` to remove it
+     *
+     * # Errors
+     * * `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing is coerced
+     *   or wrapped: `-1n`, `0` and `"0"` all throw).
+     * * `InvalidInput` if the leaf is not a `Uint8Array`, a hex string, `null` or `undefined`
+     *   (a number or an array is not coerced).
+     * * `DecodeFailed` if the leaf data cannot be decoded, or `TrailingBytes` if data follows it.
+     */
+    setLeaf(leafIndex: bigint, leaf?: BytesLike | null): void;
+    /**
+     * Sets an inner node at the specified location index.
+     *
+     * The location index corresponds to the position in the array returned by `nodeLocations()`.
+     *
+     * # Arguments
+     * * `locationIndex` - The index in the `nodeLocations()` array, an integer `number`
+     * * `node` - The SCALE-encoded inner node, as a `Uint8Array` or a hex string (`0x`, `0X` or no
+     *   prefix), or `null`/`undefined` to remove it
+     *
+     * # Errors
+     * * `InvalidInput` if `locationIndex` isn't an integer `number` from 0 to 2^32 - 1, or is
+     *   not less than the length of `nodeLocations()`.
+     * * `InvalidInput` if the node is not a `Uint8Array`, a hex string, `null` or `undefined`
+     *   (a number or an array is not coerced).
+     * * `DecodeFailed` if the node data cannot be decoded, or `TrailingBytes` if data follows it.
+     */
+    setNodeAtIndex(locationIndex: number, node?: BytesLike | null): void;
+    /**
+     * Sets the tree root value.
+     *
+     * # Arguments
+     * * `root` - The SCALE-encoded tree root, as a `Uint8Array` or a hex string (`0x`, `0X` or
+     *   no prefix)
+     *
+     * # Errors
+     * * `InvalidInput` if the root is not a `Uint8Array` or a hex string (a number or an array
+     *   is not coerced).
+     * * `DecodeFailed` if the root doesn't decode, or `TrailingBytes` if data follows it. The
+     *   root is checked here, when it is set, and the builder is unchanged by a failed call.
+     */
+    setRoot(root: BytesLike): void;
+}
+
+/**
+ * A fee account registration proof and the fee state it registers.
+ *
+ * This is returned by `AccountKeys.feeAccountRegistration()` and provides everything needed to
+ * register the fee account on-chain and track its state locally.
+ */
+export class FeeAccountRegistration {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The registration proof as a `BatchedFeeAccountRegistrationProof` holding this one proof:
+     * the argument of the chain's `confidentialAssets.registerFeeAccounts` extrinsic, for
+     * submitting with Polkadot.js (`toHex()`).
+     *
+     * # Example
+     * ```javascript
+     * const batchedProof = registration.batchedProof();
+     * ```
+     */
+    batchedProof(): BatchedFeeAccountRegistrationProof;
+    /**
+     * Gets the resulting fee account state that should be tracked locally.
+     *
+     * After submitting the registration proof on-chain, record the leaf index from the
+     * transaction results with `setLeafIndex()`. A registration has no pending state to commit.
+     */
+    feeAccountState(): FeeAccountState;
+    /**
+     * The registration proof. `batchedProof()` gives it as a one-proof batch for
+     * `registerFeeAccounts`.
+     */
+    proof(): FeeAccountRegistrationProof;
+}
+
+/**
+ * A zero-knowledge proof that registers a fee account with an initial balance.
+ */
+export class FeeAccountRegistrationProof {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The initial balance the proof registers the fee account with, as a `bigint`.
+     */
+    amount(): bigint;
+    /**
+     * The registered fee state's commitment, as `0x` + the lowercase hex of its 32-byte SCALE
+     * encoding.
+     */
+    commitment(): string;
+    /**
+     * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
+     *
+     * # Errors
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
+     * * `TrailingBytes` if data follows the encoded value.
+     */
+    static fromBytes(bytes: Uint8Array): FeeAccountRegistrationProof;
+    /**
+     * Deserializes a value from the hex of its SCALE encoding, as produced by `toHex()`.
+     * The `0x` (or `0X`) prefix is optional.
+     *
+     * # Errors
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
+     * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
+     */
+    static fromHex(hex: string): FeeAccountRegistrationProof;
+    /**
+     * Serializes the value to its SCALE encoding.
+     */
+    toBytes(): Uint8Array;
+    /**
+     * Serializes the value to `0x` + the lowercase hex of its SCALE encoding.
+     */
+    toHex(): string;
+}
+
+/**
+ * An account's fee account state: its confidential fee balance for relayer payments, and the
+ * proofs that top it up and pay from it.
+ *
+ * Like [`super::account::AccountAssetState`], a proof that changes it leaves
+ * the new state pending: commit it with `commitPendingState` once the transaction lands, or
+ * discard it with `discardPendingState`.
+ *
+ * # Example
+ * ```javascript
+ * const registration = keys.feeAccountRegistration(1000n, did);
+ * const feeState = registration.feeAccountState();
+ * feeState.setLeafIndex(feeLeafIndex);
+ * ```
+ */
+export class FeeAccountState {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Replays one fee account state update observed on chain, and accepts it only if it
+     * reproduces the leaf the chain inserted. On any error, nothing changes.
+     *
+     * # Arguments
+     * * `transition` - A `FeeObservedTransition`, a plain object. Other properties are ignored.
+     *   * `kind` - `"FeeAccountTopup"` or `"FeePayment"`.
+     *   * `amount` - A `BalanceLike`: the amount the update moved. Required.
+     *   * `newCommitment` - The leaf the update inserted, as a hex string (32 bytes), as
+     *     `commitment()` returns it.
+     *   * `leafIndex` - That leaf's index, a `bigint`.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if `transition` isn't a plain object, if a field has the wrong
+     *   type, if `newCommitment` isn't hex, or if the amount would take the balance out of
+     *   range.
+     * * Throws `UnknownTransitionKind` for any other `kind`.
+     * * Throws `DecodeFailed` if `newCommitment` is hex of a length other than 32 bytes.
+     * * Throws `CommitmentMismatch` if the new state's commitment isn't `newCommitment`.
+     */
+    applyObservedTransition(transition: FeeObservedTransition): void;
+    /**
+     * The current state's confidential fee balance. A pending state's balance counts only once
+     * it is committed.
+     */
+    balance(): bigint;
+    /**
+     * Commits the pending state change to the current state and sets the leaf index.
+     *
+     * Commits only if the pending state's commitment is `commitment`, the leaf the transaction
+     * inserted. On any error the state, the pending state and the leaf index are left unchanged.
+     *
+     * # Arguments
+     * * `leafIndex` - The new leaf index from the transaction results, a `bigint`.
+     * * `commitment` - The leaf the transaction inserted, as a hex string (32 bytes), as
+     *   `pendingCommitment()` returns it.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1, or if
+     *   `commitment` isn't a string of hex.
+     * * Throws `DecodeFailed` if `commitment` is hex of a length other than 32 bytes.
+     * * Throws `NoPendingState` if there is no pending state (use `setLeafIndex()` after
+     *   registration).
+     * * Throws `CommitmentMismatch` if the pending state's commitment isn't `commitment`.
+     */
+    commitPendingState(leafIndex: bigint, commitment: string): void;
+    /**
+     * Gets the commitment of the current fee state: the leaf the chain stores in the fee
+     * account curve tree for it, as `0x` + the lowercase hex of its 32-byte SCALE encoding.
+     *
+     * # Errors
+     * * Throws `Internal` if the state is corrupted and has no valid commitment.
+     */
+    commitment(): string;
+    /**
+     * Drops the pending state change, keeping the current state and the leaf index.
+     *
+     * # Returns
+     * `true` if a pending state was dropped, `false` if there was none.
+     */
+    discardPendingState(): boolean;
+    /**
+     * Builds the fee payment proof that pays a relayer for a batch of proofs with this fee
+     * account.
+     *
+     * The batch's proofs must have been built with `submitter` set to the `context` of the
+     * current fee state (`relayerContext()`); a top-up or payment in between makes this throw.
+     *
+     * # Arguments
+     * * `keys` - The fee account's keys.
+     * * `path` - The curve tree path from the fee account leaf to the tree root.
+     * * `batch` - The batched proofs the payment pays for, built by `BatchedProofsBuilder`.
+     * * `amount` - The fee amount to pay, a `BalanceLike`.
+     * * `relayer` - The relayer account that will submit the batch, an `AccountIdLike`.
+     *   `null` is a broadcast payment anyone can submit.
+     * * `context` - The `RelayerContext` the batch's proofs were built with.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if `amount` or `relayer` is malformed, or if `context` isn't
+     *   this state's current relayer context.
+     * * Throws `ProofFailed` if proof generation fails.
+     */
+    feePaymentProof(keys: AccountKeys, path: FeeAccountLeafPathAndRoot, batch: BatchedProofs, amount: BalanceLike, relayer: AccountIdLike | null, context: RelayerContext): FeePaymentWithBatchedProofs;
+    /**
+     * Deserializes a fee account state written by `toBytes()`.
+     *
+     * # Arguments
+     * * `bytes` - A `Uint8Array` from `toBytes()`.
+     *
+     * # Errors
+     * * `UnsupportedStateVersion` if the bytes aren't a fee account state saved by this library
+     *   or carry an unknown format version. Run state recovery instead
+     *   (`AccountKeys.deriveFeeAccountState` and `upcomingNullifiers`, then
+     *   `applyObservedTransition`, as in `docs/RECOVERY.md`).
+     * * `DecodeFailed` if the bytes are corrupted or truncated.
+     * * `TrailingBytes` if data follows the state.
+     */
+    static fromBytes(bytes: Uint8Array): FeeAccountState;
+    /**
+     * Whether there is a pending state change that hasn't been committed yet.
+     */
+    hasPendingState(): boolean;
+    /**
+     * Gets the leaf index of this fee account in the fee account curve tree. It is `undefined`
+     * until `setLeafIndex` or `commitPendingState` sets it.
+     */
+    leafIndex(): bigint | undefined;
+    /**
+     * Gets the nullifier of the current fee state: the value the chain records when a proof
+     * spends this state, as `0x` + the lowercase hex of its 32-byte SCALE encoding.
+     *
+     * # Errors
+     * * Throws `Internal` if the state is corrupted and has no valid nullifier.
+     */
+    nullifier(): string;
+    /**
+     * Gets the commitment of the pending state, encoded as by `commitment()`, or `undefined` if
+     * there is no pending state.
+     *
+     * # Errors
+     * * Throws `Internal` if the pending state is corrupted and has no valid commitment.
+     */
+    pendingCommitment(): string | undefined;
+    /**
+     * The relayer batch context of the current fee state, to build a relayer batch's proofs
+     * with: pass it as each proof's `submitter`, then pay for the batch with `feePaymentProof`.
+     *
+     * # Errors
+     * * Throws `Internal` if the state is corrupted and has no valid nullifier.
+     */
+    relayerContext(): RelayerContext;
+    /**
+     * Sets the leaf index without touching the pending state.
+     *
+     * Use it after registering the fee account: a registration state has no pending state to
+     * commit, so `commitPendingState()` would throw.
+     *
+     * # Arguments
+     * * `leafIndex` - The leaf index from the transaction results, a `bigint` from 0 to
+     *   2^64 - 1.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1. The leaf index
+     *   is left unchanged.
+     */
+    setLeafIndex(leafIndex: bigint): void;
+    /**
+     * Serializes the fee account state, so it can be stored off-chain and restored later with
+     * `fromBytes()`.
+     *
+     * The bytes are versioned: the 4-byte magic `DWFS`, a 1-byte format version (currently 1),
+     * then the SCALE-encoded state and leaf index.
+     */
+    toBytes(): Uint8Array;
+    /**
+     * Builds a top-up proof for this fee account, as a one-proof
+     * `BatchedFeeAccountTopupProof`, or merged with others from the same root block by
+     * `BatchedFeeAccountTopupProof.merge()`.
+     *
+     * The proof is built for the caller's DID as its context, as the chain verifies top-ups.
+     *
+     * # Arguments
+     * * `keys` - The fee account's keys.
+     * * `path` - The curve tree path from the fee account leaf to the tree root.
+     * * `amount` - The amount to add, a `BalanceLike`.
+     * * `did` - The identity ID of the account paying for the top-up transaction.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if `amount` or `did` is malformed.
+     * * Throws `ProofFailed` if proof generation fails.
+     */
+    topupProof(keys: AccountKeys, path: FeeAccountLeafPathAndRoot, amount: BalanceLike, did: DidLike): BatchedFeeAccountTopupProof;
+    /**
+     * Computes the nullifiers of this state and of the states after it: entry `i` is the
+     * nullifier of the state after `i` more state changes. Entry 0 is `nullifier()`.
+     *
+     * # Arguments
+     * * `count` - How many nullifiers to compute: a number that is an integer from 1 to 256.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if `count` isn't a number that is an integer from 1 to 256.
+     */
+    upcomingNullifiers(count: number): string[];
+}
+
+/**
+ * A fee payment proof and the batch it pays for.
+ */
+export class FeePaymentWithBatchedProofs {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The fee amount the payment pays the relayer, as a `bigint`.
+     */
+    amount(): bigint;
+    /**
+     * The batched proofs the payment pays for.
+     */
+    batchedProofs(): BatchedProofs;
+    /**
+     * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
+     *
+     * # Errors
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
+     * * `TrailingBytes` if data follows the encoded value.
+     */
+    static fromBytes(bytes: Uint8Array): FeePaymentWithBatchedProofs;
+    /**
+     * Deserializes a value from the hex of its SCALE encoding, as produced by `toHex()`.
+     * The `0x` (or `0X`) prefix is optional.
+     *
+     * # Errors
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
+     * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
+     */
+    static fromHex(hex: string): FeePaymentWithBatchedProofs;
+    /**
+     * Whether anyone can submit this payment (a broadcast payment, built with no `relayer`).
+     */
+    isBroadcast(): boolean;
+    /**
+     * The nullifier of the fee state the payment spends, as `0x` + the lowercase hex of its
+     * 32-byte SCALE encoding.
+     */
+    nullifier(): string;
+    /**
+     * The fee tree root block the payment was built against.
+     */
+    rootBlock(): number;
+    /**
+     * Serializes the value to its SCALE encoding.
+     */
+    toBytes(): Uint8Array;
+    /**
+     * Serializes the value to `0x` + the lowercase hex of its SCALE encoding.
+     */
+    toHex(): string;
+    /**
+     * The commitment of the fee state after the payment, as `0x` + the lowercase hex of its
+     * 32-byte SCALE encoding.
+     */
+    updatedCommitment(): string;
+}
+
+/**
  * Zero-knowledge proof that the receiver affirms a settlement leg and receives its amount at
  * once.
  *
@@ -3138,7 +4263,7 @@ export class FeeAccountLeafPathAndRoot {
  * `InstantSettlementProof` (`InstantSettlementProofBuilder.addReceiverAffirmation()`), which
  * creates and settles the settlement in one transaction, with none of the conditions above.
  *
- * Submit it with `PolymeshSigner.instantReceiverAffirmation()`, or as the
+ * Submit it with the chain's `instantReceiverAffirmation` extrinsic, or as the
  * `confidentialAssets.instantReceiverAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
  *
  * # Example
@@ -3249,7 +4374,7 @@ export class InstantReceiverAffirmationProof {
  * `InstantSettlementProof` (`InstantSettlementProofBuilder.addSenderAffirmation()`), which
  * creates and settles the settlement in one transaction, with none of the conditions above.
  *
- * Submit it with `PolymeshSigner.instantSenderAffirmation()`, or as the
+ * Submit it with the chain's `instantSenderAffirmation` extrinsic, or as the
  * `confidentialAssets.instantSenderAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
  *
  * # Example
@@ -3340,7 +4465,7 @@ export class InstantSenderAffirmationProof {
  * A settlement bundled with every leg's sender, receiver and mediator affirmations, built by
  * `InstantSettlementProofBuilder`.
  *
- * Submit it with `PolymeshSigner.executeInstantSettlement()`, or as the
+ * Submit it with the chain's `executeInstantSettlement` extrinsic, or as the
  * `confidentialAssets.executeInstantSettlement` extrinsic with Polkadot.js (`proof.toHex()`),
  * signed by the account its proofs were built for.
  *
@@ -3395,22 +4520,21 @@ export class InstantSettlementProof {
 }
 
 /**
- * Bundles a `SettlementProof` with every leg's sender, receiver and mediator affirmations into
- * an `InstantSettlementProof`, which creates and settles the settlement in one transaction
- * (`PolymeshSigner.executeInstantSettlement()`, or the
- * `confidentialAssets.executeInstantSettlement` extrinsic with Polkadot.js).
+ * An `InstantSettlementProof`: a `SettlementProof` bundled with every leg's sender, receiver
+ * and mediator affirmations. The chain's `executeInstantSettlement` extrinsic creates and
+ * settles the settlement in one transaction. Submit it with Polkadot.js, or with a signer.
  *
- * Every proof of the bundle is built for the account that signs that transaction, its
- * `submitter`: the settlement with `SettlementBuilder.build(submitter)`, each leg's instant
- * sender and receiver affirmations with `instantSenderAffirmationProof()` and
+ * Every proof in the bundle must be built for the account that signs the transaction, its
+ * `submitter`. Build the settlement with `SettlementBuilder.build(submitter)`, each leg's
+ * instant affirmations with `instantSenderAffirmationProof()` and
  * `instantReceiverAffirmationProof()`, and each mediator's accepting affirmation with
  * `mediatorAffirmationProof()`, each given the same `submitter`. The chain verifies them all
- * against the signing account, and refuses the bundle (`InvalidProof`) if one was built for
- * another account or without a `submitter`. The builder can't check this, as a proof doesn't
- * record its submitter: the client build's `PolymeshSigner.verifyInstantSettlement()` checks
- * the bundle for the signer before it submits it. The `submitter` is an `AccountIdLike`: the
- * account's SS58 address, such as a Polkadot.js keyring pair's `address` or
- * `PolymeshSigner.accountId()`, or its 32-byte account ID as a `Uint8Array` or hex.
+ * against the signing account and refuses the bundle (`InvalidProof`) if one was built for
+ * another account or without a `submitter`. A proof does not record its submitter, so the
+ * builder cannot check this. A signer that submits the bundle checks it for its account
+ * first.
+ * The `submitter` is an `AccountIdLike`: the account's SS58 address, such as a Polkadot.js
+ * keyring pair's `address`, or its 32-byte account ID as a `Uint8Array` or hex.
  *
  * A proof submitted on its own, outside a bundle, is built without a `submitter` (leave it out,
  * or pass `null` or `undefined`): the chain refuses one built with a `submitter` there too.
@@ -3516,6 +4640,70 @@ export class InstantSettlementProofBuilder {
      * `submitter`. The builder keeps a copy: `settlement` stays usable.
      */
     constructor(settlement: SettlementProof);
+}
+
+/**
+ * A zero-knowledge proof distributing an encryption secret key to its recipients, for the
+ * chain's `distributeEncryptionKey` extrinsic.
+ *
+ * Each recipient decrypts its share with its own encryption secret key.
+ */
+export class KeyDistributionProof {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Decrypts the distributed secret key with `keys`, a recipient's encryption key pair.
+     * Returns the distributed key pair, whose public key is `publicKey()`.
+     *
+     * # Arguments
+     * * `keys` - An `EncryptionKeyPair` whose public key is one of `recipients()`.
+     *
+     * # Errors
+     * * Throws `InvalidInput` if `keys`' public key is not among `recipients()`.
+     * * Throws `DecryptFailed` if the decrypted secret does not match `publicKey()`.
+     *
+     * # Example
+     * ```javascript
+     * const shared = proof.decrypt(recipientKeys);
+     * ```
+     */
+    decrypt(keys: EncryptionKeyPair): EncryptionKeyPair;
+    /**
+     * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
+     *
+     * # Errors
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
+     * * `TrailingBytes` if data follows the encoded value.
+     */
+    static fromBytes(bytes: Uint8Array): KeyDistributionProof;
+    /**
+     * Deserializes a value from the hex of its SCALE encoding, as produced by `toHex()`.
+     * The `0x` (or `0X`) prefix is optional.
+     *
+     * # Errors
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
+     * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
+     */
+    static fromHex(hex: string): KeyDistributionProof;
+    /**
+     * The public key of the distributed secret key.
+     */
+    publicKey(): EncryptionPublicKey;
+    /**
+     * The recipients the secret key is distributed to, in the proof's order.
+     */
+    recipients(): EncryptionPublicKey[];
+    /**
+     * Serializes the value to its SCALE encoding.
+     */
+    toBytes(): Uint8Array;
+    /**
+     * Serializes the value to `0x` + the lowercase hex of its SCALE encoding.
+     */
+    toHex(): string;
 }
 
 /**
@@ -3950,7 +5138,7 @@ export class ReceiverClaimProof {
  * The library can't check the settlement's status, so a refused revert still builds a proof:
  * discard its pending state if the chain refuses the transaction (README "Pending state").
  *
- * Submit it with `PolymeshSigner.receiverRevert()`, or as the
+ * Submit it with the chain's `receiverRevertAffirmation` extrinsic, or as the
  * `confidentialAssets.receiverRevertAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
  *
  * # Example
@@ -4036,6 +5224,43 @@ export class ReceiverRevertAffirmationProof {
      * the proof was built.
      */
     updatedCommitment(): string;
+}
+
+/**
+ * The relayer batch context of one fee account state: the `submitter` argument of a leg proof
+ * that a relayer submits in a batch paid from that state.
+ */
+export class RelayerContext {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Deserializes a value from its SCALE encoding, as produced by `toBytes()`.
+     *
+     * # Errors
+     * * `InvalidInput` if `bytes` isn't a `Uint8Array`.
+     * * `DecodeFailed` if the bytes don't decode, or decode to an invalid value (such as a
+     *   key that isn't a valid point).
+     * * `TrailingBytes` if data follows the encoded value.
+     */
+    static fromBytes(bytes: Uint8Array): RelayerContext;
+    /**
+     * Deserializes a value from the hex of its SCALE encoding, as produced by `toHex()`.
+     * The `0x` (or `0X`) prefix is optional.
+     *
+     * # Errors
+     * * `InvalidInput` if `hex` isn't a string, or isn't hex.
+     * * `DecodeFailed` or `TrailingBytes` as for `fromBytes()`.
+     */
+    static fromHex(hex: string): RelayerContext;
+    /**
+     * Serializes the value to its SCALE encoding.
+     */
+    toBytes(): Uint8Array;
+    /**
+     * Serializes the value to `0x` + the lowercase hex of its SCALE encoding.
+     */
+    toHex(): string;
 }
 
 /**
@@ -4135,7 +5360,7 @@ export class SenderAffirmationProof {
  *
  * It takes away the pending transaction counter that the sender's affirmation added; the balance
  * is unchanged, as the affirmation already took the leg amount. Submitted via the
- * `senderCounterUpdate` transaction.
+ * `senderUpdateCounter` transaction.
  *
  * # Example
  * ```javascript
@@ -4239,7 +5464,7 @@ export class SenderCounterUpdateProof {
  * library can't check the settlement's status, so a refused revert still builds a proof: discard
  * its pending state if the chain refuses the transaction (README "Pending state").
  *
- * Submit it with `PolymeshSigner.senderRevert()`.
+ * Submit it with the chain's `senderRevertAffirmation` extrinsic.
  *
  * # Example
  * ```javascript
@@ -4401,7 +5626,7 @@ export class SettlementBuilder {
      * asset path) add what is missing and call `build` again. Each call encrypts the legs with
      * fresh randomness, so two successful calls give two different proofs.
      *
-     * Submit the proof with `PolymeshSigner.createSettlement()`, or bundle it with every leg's
+     * Submit the proof with the chain's `createSettlement` extrinsic, or bundle it with every leg's
      * affirmations into an `InstantSettlementProof` (`InstantSettlementProofBuilder`), which
      * creates and settles the settlement in one transaction.
      *
@@ -4423,7 +5648,7 @@ export class SettlementBuilder {
      * const bundled = builder.build(signer.accountId());
      * ```
      */
-    build(submitter?: AccountIdLike | null): SettlementProof;
+    build(submitter?: AccountIdLike | RelayerContext | null): SettlementProof;
     /**
      * Creates a new settlement builder.
      *
@@ -4491,6 +5716,22 @@ export class SettlementLeg {
     private constructor();
     free(): void;
     [Symbol.dispose](): void;
+    /**
+     * The leg's mediator affirmation keys, in the leg's order, when this leg was decrypted as
+     * a mediator or auditor: every mediator entry is encrypted to every asset encryption key,
+     * so either recovers the whole list.
+     *
+     * `undefined` when the leg was decrypted as its sender or receiver (the entries aren't
+     * encrypted to them), and for a leg whose asset ID is revealed: such a leg holds no
+     * mediator entries, and the chain stores their index instead.
+     *
+     * # Example
+     * ```javascript
+     * const leg = encryptedLeg.tryDecryptAsMediatorOrAuditor(encKeyPair, { affirmationKey });
+     * console.log('Mediators:', leg.mediators()?.map((key) => key.toHex()));
+     * ```
+     */
+    mediators(): AccountPublicKey[] | undefined;
     readonly amount: bigint;
     readonly assetId: number;
     /**
@@ -4649,7 +5890,7 @@ export class SettlementLegEncrypted {
      * (`legAffirmationStatus(settlementRef, legId, Mediator(index))`), or `undefined` when the
      * account is not a mediator of the leg. A leg whose asset ID is revealed holds no mediator
      * entries, so it is always `undefined` there: the chain holds the index
-     * (`PolymeshClient.getLegMediatorIndex`).
+     * (the client build's `getLegMediatorIndex`).
      *
      * # Errors
      * * Throws `InvalidInput` if `affirmationKey` is not an account public key form, such as an
@@ -4722,7 +5963,7 @@ export class SettlementLegEncrypted {
      *     account mediates reports the `Mediator` role and the mediator's index; without it a
      *     decrypted leg reports `Auditor`. A leg whose asset ID is revealed holds no mediator
      *     entries, so its mediators decrypt it as `Auditor` either way; the chain holds their
-     *     index (`PolymeshClient.getLegMediatorIndex`).
+     *     index (the client build's `getLegMediatorIndex`).
      *   - `maxAssetId` - The largest asset ID to search for: a `number`, an integer from 0 to
      *     2^32 - 1, such as the largest asset ID on chain. It bounds the search for a hidden
      *     asset ID (a leg whose asset ID is public needs none). A bound below the leg's asset
@@ -4972,12 +6213,15 @@ export class SettlementLegsEncrypted {
 }
 
 /**
- * A zero-knowledge proof for creating a confidential settlement on-chain.
+ * A zero-knowledge proof that creates a confidential settlement on-chain.
  *
- * This proof demonstrates that a settlement is valid (senders have sufficient balances,
- * all transfers are properly encrypted) without revealing any confidential information.
- * The proof is generated by `SettlementBuilder.build()` and submitted via
- * `PolymeshSigner.createSettlement()`.
+ * Creating a settlement proves each leg is well-formed: its encrypted leg is consistent
+ * with the sender, receiver, asset and amount the settlement was built with, under the
+ * asset's keys. It proves nothing about balances: that a sender holds enough is proven
+ * by the sender's affirmation of each leg.
+ *
+ * The proof is generated by `SettlementBuilder.build()` and submitted with the chain's
+ * `createSettlement` extrinsic.
  *
  * # Example
  * ```javascript
@@ -5081,6 +6325,28 @@ export class SettlementProof {
 }
 
 /**
+ * What a trustee recovers from an escrowed account asset registration.
+ */
+export class TrusteeRecovery {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The account asset state at registration, with no leaf index.
+     */
+    accountAssetState(): AccountAssetState;
+    /**
+     * The account's `randomness`, encoded as `rho()` is.
+     */
+    randomness(): string;
+    /**
+     * The account's `rho`: `0x` and the lowercase hex of its 32-byte little-endian canonical
+     * encoding.
+     */
+    rho(): string;
+}
+
+/**
  * Opens a DART key file (`docs/KEY_FILE_FORMAT.md`) with its password.
  *
  * Key files written by polkadot.js `jsonEncrypt` with the DART fields open as well.
@@ -5167,6 +6433,33 @@ export function encryptKeyFile(keys: AccountKeys, password: string, name: string
  * ```
  */
 export function generateMnemonic(words?: number | null): string;
+
+/**
+ * The last instant-affirmation update in `updates` for `party` on `legRef`, if any: the update
+ * an instant affirmation's result reads for `commitPendingState`. `updates` is read without
+ * consuming it, so the same array can be matched again.
+ *
+ * # Errors
+ * * Throws `InvalidInput` if `updates` isn't an array of `DecodedAccountStateUpdate`s, if
+ *   `party` isn't `"Sender"` or `"Receiver"`, or `legRef` isn't a `LegRefLike`.
+ *
+ * # Example
+ * ```javascript
+ * const update = instantAccountStateUpdate(updates, 'Sender', { settlementRef, legId: 0 });
+ * if (update !== undefined) senderState.commitPendingState(update.leafIndex(), update.commitment());
+ * ```
+ */
+export function instantAccountStateUpdate(updates: any, party: LegRole, legRef: LegRefLike): DecodedAccountStateUpdate | undefined;
+
+/**
+ * The last of `updates`, if any: the update a transaction's result reads for
+ * `commitPendingState` (or `setLeafIndex` after a registration). `updates` is read without
+ * consuming it, so the same array can be matched again.
+ *
+ * # Errors
+ * * Throws `InvalidInput` if `updates` isn't an array of `DecodedAccountStateUpdate`s.
+ */
+export function lastAccountStateUpdate(updates: any): DecodedAccountStateUpdate | undefined;
 
 /**
  * Gets a nullifier's prefix, the 16-bit bucket used for privacy-preserving lookups: the first

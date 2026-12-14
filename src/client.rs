@@ -21,6 +21,7 @@ use crate::convert::{
     parse_settlement_ref, parse_string, parse_u32, parse_u64,
 };
 use crate::core::codec::{decode_exact, decode_exact_with};
+use crate::core::proof_context::ProofContext;
 use crate::curve_tree::{AccountLeafPathAndRoot, AssetLeafPathAndRoot, FeeAccountLeafPathAndRoot};
 use crate::keys::check_asset_keys;
 use crate::keys::AccountPublicKey;
@@ -28,7 +29,7 @@ use crate::polymesh_api::types::{
     pallet_confidential_assets::curve_tree::TimestampedTreeRoot,
     polymesh_dart::curve_tree::CompressedCurveTreeRoot as ChainTreeRoot,
 };
-use crate::{proof_context, AssetState, BytesLike, SettlementLegsEncrypted, WasmResult};
+use crate::{AssetState, BatchedProofs, BytesLike, SettlementLegsEncrypted, WasmResult};
 
 mod curve_tree;
 mod results;
@@ -76,6 +77,14 @@ pub(crate) fn from_chain<T1: Encode, T2: codec::Decode>(value: &T1) -> WasmResul
 /// values always convert, so a failure is a bug: `Internal`.
 pub(crate) fn to_chain<T1: Encode, T2: codec::Decode>(value: &T1) -> WasmResult<T2> {
     reencode(value).map_err(|e| WasmError::internal(e.message))
+}
+
+/// Mirrors the pallet's `RelayerSubmitBatchedFeeInfo`, the result of a runtime API, which isn't
+/// in metadata. `fee` is the chain's balance type (`u128`).
+#[derive(codec::Decode)]
+struct RelayerSubmitBatchedFeeInfo {
+    weight: polymesh_api_client::sp_weights::Weight,
+    fee: u128,
 }
 
 impl From<polymesh_api_client::IdentityId> for crate::IdentityId {
@@ -315,6 +324,64 @@ impl PolymeshClient {
             .await
             .map_err(|e| e.with_context("Failed to get fee account curve tree"))?;
         Ok(FeeAccountCurveTree { inner: tree })
+    }
+
+    /// Estimates the weight and fee of submitting `batch` through
+    /// `confidentialAssets.relayerSubmitBatchedProofs`.
+    ///
+    /// Calls the `ConfidentialAssetsApi_relayer_submit_batched_fee_info` runtime API at
+    /// `blockNumber`: the fee payment proof's size depends on the fee tree's height there, so
+    /// pass the `rootBlock()` of the fee path the payment will be built from.
+    ///
+    /// # Arguments
+    /// * `batch` - The `BatchedProofs` to price.
+    /// * `blockNumber` - The block whose fee tree height to price at, an integer `number`
+    ///   from 0 to 2^32 - 1.
+    ///
+    /// # Returns
+    /// A plain object: `refTime` and `proofSize`, the extrinsic's dispatch weight components,
+    /// and `fee`, the total fee in the chain's smallest unit, each a `bigint`.
+    ///
+    /// # Errors
+    /// * Rejects with `InvalidInput` if `blockNumber` isn't an integer in range, before any
+    ///   request to the node.
+    /// * Rejects with `Chain` if the node has no block `blockNumber`, or the state call fails.
+    #[wasm_bindgen(
+        js_name = estimateRelayerFee,
+        unchecked_return_type = "{ refTime: bigint; proofSize: bigint; fee: bigint }"
+    )]
+    pub async fn estimate_relayer_fee(
+        &self,
+        batch: &BatchedProofs,
+        #[wasm_bindgen(js_name = blockNumber, unchecked_param_type = "number")]
+        block_number: JsValue,
+    ) -> Result<JsValue, JsValue> {
+        let block_number = parse_u32(&block_number, "blockNumber")?;
+        let hash = block_hash_at(&self.api, block_number).await?;
+        let info: RelayerSubmitBatchedFeeInfo = self
+            .api
+            .client()
+            .state_call(
+                "ConfidentialAssetsApi_relayer_submit_batched_fee_info",
+                &batch.inner.encode(),
+                Some(hash),
+            )
+            .await
+            .map_err(|e| WasmError::chain(format!("Failed to estimate relayer fee: {}", e)))?;
+        let object = js_sys::Object::new();
+        let set = |key: &str, value: JsValue| {
+            let _ = js_sys::Reflect::set(&object, &JsValue::from_str(key), &value);
+        };
+        set(
+            "refTime",
+            JsValue::from(js_sys::BigInt::from(info.weight.ref_time())),
+        );
+        set(
+            "proofSize",
+            JsValue::from(js_sys::BigInt::from(info.weight.proof_size())),
+        );
+        set("fee", JsValue::from(js_sys::BigInt::from(info.fee)));
+        Ok(object.into())
     }
 
     /// Creates a new signer from a seed phrase or private key.
@@ -744,6 +811,141 @@ impl PolymeshClient {
         }
     }
 
+    /// Get a fee account leaf at the given index for a specific block number.
+    ///
+    /// This low-level method retrieves a single leaf from the fee account curve tree.
+    /// Leaves represent commitments to fee account states. This is typically used internally
+    /// by `FeeAccountLeafPathBuilder` when building curve tree paths.
+    ///
+    /// # Arguments
+    /// * `leafIndex` - The index of the leaf to retrieve, a `bigint`.
+    /// * `blockNumber` - The block number at which to query the tree state: an integer `number`
+    ///   from 0 to 2^32 - 1; anything else rejects with `InvalidInput` naming `blockNumber`.
+    ///
+    /// # Returns
+    /// The SCALE-encoded leaf, or `undefined` if the tree has no leaf at `leafIndex`.
+    ///
+    /// # Errors
+    /// * Rejects with `InvalidInput` if `leafIndex` isn't a `bigint` from 0 to 2^64 - 1 (nothing
+    ///   is coerced or wrapped: `-1n`, `0` and `"0"` all reject), before any request to the node.
+    /// * Rejects with `Chain` if the node has no block `blockNumber`, no longer has its state,
+    ///   or the query fails.
+    #[wasm_bindgen(js_name = getFeeAccountLeaf)]
+    pub async fn get_fee_account_leaf(
+        &self,
+        #[wasm_bindgen(js_name = leafIndex, unchecked_param_type = "bigint")] leaf_index: JsValue,
+        #[wasm_bindgen(js_name = blockNumber, unchecked_param_type = "number")]
+        block_number: JsValue,
+    ) -> Result<Option<Uint8Array>, JsValue> {
+        let leaf_index: LeafIndex = parse_u64(&leaf_index, "leafIndex")?;
+        let block_number = parse_u32(&block_number, "blockNumber")?;
+        let block_hash = block_hash_at(&self.api, block_number).await?;
+        let leaf = self
+            .api
+            .query_at(block_hash)
+            .confidential_assets()
+            .fee_account_leaves(leaf_index)
+            .await
+            .map_err(|e| WasmError::chain(format!("Failed to query fee account leaf: {}", e)))?;
+        if let Some(leaf) = leaf {
+            return Ok(Some(leaf.encode().as_slice().into()));
+        }
+        Ok(None)
+    }
+
+    /// Get a fee account inner node at the given location for a specific block number.
+    ///
+    /// This low-level method retrieves a single inner node from the fee account curve tree.
+    /// Inner nodes are internal nodes in the tree structure connecting leaves to the root.
+    /// This is typically used internally by `FeeAccountLeafPathBuilder` when building curve
+    /// tree paths.
+    ///
+    /// # Arguments
+    /// * `location` - A `Uint8Array` containing the SCALE-encoded location of the node in the
+    ///   tree.
+    /// * `blockNumber` - The block number at which to query the tree state: an integer `number`
+    ///   from 0 to 2^32 - 1; anything else rejects with `InvalidInput` naming `blockNumber`.
+    ///
+    /// # Returns
+    /// The SCALE-encoded inner node, or `undefined` if the tree has no node at `location`.
+    ///
+    /// # Errors
+    /// * Rejects with `InvalidInput` if `location` isn't a `Uint8Array`.
+    /// * Rejects with `DecodeFailed` if `location` doesn't decode as a node location, or
+    ///   `TrailingBytes` if data follows it, before any request to the node.
+    /// * Rejects with `Chain` if the node has no block `blockNumber`, no longer has its state,
+    ///   or the query fails.
+    #[wasm_bindgen(js_name = getFeeAccountInnerNode)]
+    pub async fn get_fee_account_inner_node(
+        &self,
+        location: Uint8Array,
+        #[wasm_bindgen(js_name = blockNumber, unchecked_param_type = "number")]
+        block_number: JsValue,
+    ) -> Result<Option<Uint8Array>, JsValue> {
+        let location = crate::convert::parse_uint8_array(&location)?;
+        let location = decode_exact(&location, "fee account inner node location")?;
+        let block_number = parse_u32(&block_number, "blockNumber")?;
+        let block_hash = block_hash_at(&self.api, block_number).await?;
+        let node = self
+            .api
+            .query_at(block_hash)
+            .confidential_assets()
+            .fee_account_inner_nodes(location)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!("Failed to query fee account inner node: {}", e))
+            })?;
+        if let Some(node) = node {
+            return Ok(Some(node.encode().as_slice().into()));
+        }
+        Ok(None)
+    }
+
+    /// Get the fee account curve tree root at a specific block number.
+    ///
+    /// The root is the top-level commitment to all fee account states in the fee account tree.
+    /// Roots are computed at each block when fee account states are modified. This is used when
+    /// building and validating zero-knowledge proofs about fee account states.
+    ///
+    /// # Arguments
+    /// * `blockNumber` - The block number for which to retrieve the tree root: an integer
+    ///   `number` from 0 to 2^32 - 1; anything else rejects with `InvalidInput` naming
+    ///   `blockNumber`.
+    ///
+    /// # Returns
+    /// A `Uint8Array` containing the SCALE-encoded root, the bytes
+    /// `FeeAccountLeafPathBuilder.setRoot` takes. The chain stores the root with the time and
+    /// block it was computed at (`TimestampedTreeRoot`); those are not included.
+    ///
+    /// # Errors
+    /// * Rejects with `Chain` if the chain has no root stored for `blockNumber`, or the query
+    ///   fails.
+    #[wasm_bindgen(js_name = getFeeAccountTreeRoot)]
+    pub async fn get_fee_account_tree_root(
+        &self,
+        #[wasm_bindgen(js_name = blockNumber, unchecked_param_type = "number")]
+        block_number: JsValue,
+    ) -> Result<Uint8Array, JsValue> {
+        let block_number = parse_u32(&block_number, "blockNumber")?;
+        let root = self
+            .api
+            .query()
+            .confidential_assets()
+            .fee_account_curve_tree_roots(block_number)
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!("Failed to query fee account tree root: {}", e))
+            })?;
+        match root {
+            Some(root) => Ok(root.root.encode().as_slice().into()),
+            None => Err(WasmError::chain(format!(
+                "No fee account tree root found for block number {}",
+                block_number
+            ))
+            .into()),
+        }
+    }
+
     /// The height of the account curve tree: `confidentialAssets.accountCurveTreeHeight`, at
     /// `blockNumber` or, if it is omitted, `undefined` or `null`, at the node's best block (which
     /// may not be finalized yet).
@@ -810,6 +1012,41 @@ impl PolymeshClient {
             .asset_curve_tree_height()
             .await
             .map_err(|e| WasmError::chain(format!("Failed to query asset tree height: {}", e)))?)
+    }
+
+    /// The height of the fee account curve tree:
+    /// `confidentialAssets.feeAccountCurveTreeHeight`, at `blockNumber` or, if it is omitted,
+    /// `undefined` or `null`, at the node's best block (which may not be finalized yet). Pass
+    /// it as the `height` of `new FeeAccountLeafPathBuilder(leafIndex, height, blockNumber)`,
+    /// as `getAccountTreeHeight` is passed to `AccountLeafPathBuilder`.
+    ///
+    /// # Arguments
+    /// * `blockNumber` - Optional: an integer `number` from 0 to 2^32 - 1; anything else
+    ///   rejects with `InvalidInput` naming `blockNumber`.
+    ///
+    /// # Errors
+    /// * Rejects with `Chain` if the node has no block `blockNumber`, or the query fails.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const height = await client.getFeeAccountTreeHeight(blockNumber);
+    /// const builder = new FeeAccountLeafPathBuilder(leafIndex, height, blockNumber);
+    /// ```
+    #[wasm_bindgen(js_name = getFeeAccountTreeHeight)]
+    pub async fn get_fee_account_tree_height(
+        &self,
+        #[wasm_bindgen(js_name = blockNumber, unchecked_optional_param_type = "number | null")]
+        block_number: Option<JsValue>,
+    ) -> Result<u8, JsValue> {
+        let block_number = parse_optional_u32(block_number, "blockNumber")?;
+        Ok(query_at_block(&self.api, block_number)
+            .await?
+            .confidential_assets()
+            .fee_account_curve_tree_height()
+            .await
+            .map_err(|e| {
+                WasmError::chain(format!("Failed to query fee account tree height: {}", e))
+            })?)
     }
 
     /// Get an asset leaf at the given index for a specific block number.
@@ -1126,9 +1363,10 @@ pub(crate) async fn verify_instant_settlement(
             }
         }
     }
+    let ctx = ProofContext::Submitter(submitter).bytes();
     proof
         .verify_with_context(
-            &proof_context(Some(submitter)),
+            &ctx,
             asset_roots,
             account_roots,
             &assets,

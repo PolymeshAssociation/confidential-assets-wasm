@@ -1,8 +1,8 @@
 //! The Polymesh chain API (`Api`, the chain's `types` and `api` call builders), generated at
 //! compile time by polymesh-api's codegen macro.
 //!
-//! It is generated from the checked-in Polymesh v8.2.1 metadata
-//! (`metadata/polymesh-v8.2.1.scale`, see `metadata/README.md`), so building the client needs
+//! It is generated from the checked-in Polymesh v8.2.2 metadata
+//! (`metadata/polymesh-v8.2.2.scale`, see `metadata/README.md`), so building the client needs
 //! no node. The `download_metadata` feature generates it from a running node instead.
 //!
 //! This replaces the `polymesh-api` crate, whose `polymesh_v8` feature bundles an earlier
@@ -20,7 +20,7 @@ pub use polymesh_api_client::ChainApi;
 
 #[cfg_attr(
     not(feature = "download_metadata"),
-    polymesh_api_codegen_macro::codegen_api(metadata_file = "metadata/polymesh-v8.2.1.scale")
+    polymesh_api_codegen_macro::codegen_api(metadata_file = "metadata/polymesh-v8.2.2.scale")
 )]
 #[cfg_attr(
     feature = "download_metadata",
@@ -33,7 +33,7 @@ pub use polymesh::*;
 // The codegen macro reads the metadata file itself, which Cargo doesn't track. Including it here
 // rebuilds this module when the file changes. A `const` that nothing uses isn't in the binary.
 #[cfg(not(feature = "download_metadata"))]
-const _: &[u8] = include_bytes!("../metadata/polymesh-v8.2.1.scale");
+const _: &[u8] = include_bytes!("../metadata/polymesh-v8.2.2.scale");
 
 #[cfg(all(test, not(feature = "download_metadata"), not(target_arch = "wasm32")))]
 mod tests {
@@ -41,17 +41,17 @@ mod tests {
     use frame_metadata::{RuntimeMetadata, RuntimeMetadataPrefixed};
 
     fn metadata() -> frame_metadata::v14::RuntimeMetadataV14 {
-        let bytes = include_bytes!("../metadata/polymesh-v8.2.1.scale");
+        let bytes = include_bytes!("../metadata/polymesh-v8.2.2.scale");
         match RuntimeMetadataPrefixed::decode(&mut &bytes[..]).unwrap().1 {
             RuntimeMetadata::V14(metadata) => metadata,
             _ => panic!("the codegen reads only V14 metadata"),
         }
     }
 
-    /// The metadata is Polymesh v8.2.1's develop runtime: `System.Version` starts with
+    /// The metadata is Polymesh v8.2.2's develop runtime: `System.Version` starts with
     /// `spec_name`, `impl_name`, `authoring_version` and `spec_version`.
     #[test]
-    fn metadata_is_polymesh_v8_2_1() {
+    fn metadata_is_polymesh_v8_2_2() {
         let metadata = metadata();
         let system = metadata
             .pallets
@@ -70,7 +70,7 @@ mod tests {
         let spec_version = u32::decode(&mut input).unwrap();
         assert_eq!(
             (spec_name.as_str(), spec_version),
-            ("polymesh_dev", 8_002_010)
+            ("polymesh_dev", 8_002_020)
         );
     }
 }

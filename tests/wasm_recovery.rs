@@ -76,6 +76,7 @@ fn derived_state_equals_registered_state() {
                 JsValue::from(1),
                 did(VALID_DID),
                 Some(JsValue::from(counter)),
+                None,
             )
             .unwrap()
             .account_asset_state();
@@ -97,7 +98,7 @@ fn derived_state_equals_registered_state() {
     }
     // An omitted or `null` counter is 0, for both.
     let registered = keys
-        .account_asset_registration(JsValue::from(1), did(VALID_DID), None)
+        .account_asset_registration(JsValue::from(1), did(VALID_DID), None, None)
         .unwrap()
         .account_asset_state();
     let derived = keys
@@ -167,7 +168,7 @@ fn counter_out_of_range_rejected() {
             .expect_err(&what);
         assert_eq!(code(err), "InvalidInput", "{}", what);
         let err = keys
-            .account_asset_registration(JsValue::from(1), did(VALID_DID), Some(counter))
+            .account_asset_registration(JsValue::from(1), did(VALID_DID), Some(counter), None)
             .err()
             .expect(&what);
         assert_eq!(code(err), "InvalidInput", "{}", what);
@@ -617,4 +618,59 @@ fn apply_observed_transition_js_shape() {
     // Still usable, and the right update applies.
     state.apply_observed_transition(mint(bigint(1000))).unwrap();
     assert_eq!(state.leaf_index(), Some(7));
+}
+
+const FEE_VECTORS: &str = include_str!("vectors/fee-recovery-v1.json");
+
+#[wasm_bindgen_test]
+fn fee_recovery_vectors_match() {
+    let file: serde_json::Value = serde_json::from_str(FEE_VECTORS).unwrap();
+    assert_eq!(file["version"], 1);
+    let keys: AccountKeys = keys_of(
+        file["mnemonic"].as_str().unwrap(),
+        file["account"].as_u64().unwrap() as u32,
+    );
+    let mut state: FeeAccountState = keys
+        .derive_fee_account_state(
+            JsValue::from(file["amount"].as_u64().unwrap()),
+            did(file["did"].as_str().unwrap()),
+        )
+        .unwrap();
+    let states = file["states"].as_array().unwrap();
+    assert_eq!(states.len(), 3);
+    assert_eq!(state.commitment().unwrap(), states[0]["commitmentHex"]);
+    assert_eq!(state.nullifier().unwrap(), states[0]["nullifierHex"]);
+    // The top-up publishes the initial nullifier; the payment publishes the next one.
+    let upcoming = state.upcoming_nullifiers(JsValue::from(3)).unwrap();
+    assert_eq!(upcoming[1], states[1]["nullifierHex"].as_str().unwrap());
+    assert_eq!(upcoming[2], states[2]["nullifierHex"].as_str().unwrap());
+
+    let transition = |kind: &str, amount: u64, new_commitment: &str, leaf_index: u64| {
+        let object = js_sys::Object::new();
+        js_sys::Reflect::set(&object, &"kind".into(), &kind.into()).unwrap();
+        js_sys::Reflect::set(&object, &"amount".into(), &JsValue::from(amount)).unwrap();
+        js_sys::Reflect::set(&object, &"newCommitment".into(), &new_commitment.into()).unwrap();
+        js_sys::Reflect::set(&object, &"leafIndex".into(), &JsValue::from(leaf_index)).unwrap();
+        object.into()
+    };
+    state
+        .apply_observed_transition(transition(
+            "FeeAccountTopup",
+            file["topupAmount"].as_u64().unwrap(),
+            states[1]["commitmentHex"].as_str().unwrap(),
+            1,
+        ))
+        .unwrap();
+    assert_eq!(state.commitment().unwrap(), states[1]["commitmentHex"]);
+    assert_eq!(state.nullifier().unwrap(), states[1]["nullifierHex"]);
+    state
+        .apply_observed_transition(transition(
+            "FeePayment",
+            file["paymentAmount"].as_u64().unwrap(),
+            states[2]["commitmentHex"].as_str().unwrap(),
+            2,
+        ))
+        .unwrap();
+    assert_eq!(state.commitment().unwrap(), states[2]["commitmentHex"]);
+    assert_eq!(state.nullifier().unwrap(), states[2]["nullifierHex"]);
 }

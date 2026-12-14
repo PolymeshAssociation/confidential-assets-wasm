@@ -148,7 +148,7 @@ impl AssetState {
     /// the asset's mediators are these. An instant settlement's legs take the asset's mediators
     /// when it executes: pass this index of the asset's current state to
     /// `AccountKeys.revealedAssetMediatorAffirmationProof`. A settlement on chain keeps the
-    /// mediators it was created with: use `PolymeshClient.getLegMediatorIndex` for it.
+    /// mediators it was created with: use the client build's `getLegMediatorIndex` for it.
     ///
     /// # Arguments
     /// * `affirmationKey` - The mediator's account public key, as an `AccountPublicKeyLike`.
