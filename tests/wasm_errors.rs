@@ -81,6 +81,7 @@ fn object_usable_after_thrown_error() {
             JsValue::from(1),
             JsValue::from_str("zz").unchecked_into(),
             None,
+            None,
         )
         .err()
         .expect("must be rejected"),
@@ -90,6 +91,7 @@ fn object_usable_after_thrown_error() {
         .account_asset_registration(
             JsValue::from(1),
             JsValue::from_str(VALID_DID).unchecked_into(),
+            None,
             None
         )
         .is_ok());

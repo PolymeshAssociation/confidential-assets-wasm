@@ -1,15 +1,19 @@
-use crate::{proof_context, WasmError, WasmResult};
+use crate::{WasmError, WasmResult};
 use bip39::{Language, Mnemonic};
 use codec::{Decode, Encode};
+use polymesh_dart::key_distribution_proof::KeyDistributionProof as NativeKeyDistributionProof;
 use polymesh_dart::{
     curve_tree::get_account_curve_tree_parameters,
     AccountAssetRegistrationProof as NativeAccountAssetRegistrationProof,
     AccountKeys as NativeAccountKeys, AccountPublicKey as NativeAccountPublicKey,
     AccountPublicKeys as NativeAccountPublicKeys,
     AccountRegistrationProof as NativeAccountRegistrationProof, AssetKeys as NativeAssetKeys,
-    EncryptionKeyPair as NativeEncryptionKeyPair, EncryptionPublicKey as NativeEncryptionPublicKey,
-    LegEncrypted as NativeLegEncrypted, LegRef, LegRole, LegRoleKind,
-    MasterSeed as NativeMasterSeed, MediatorAffirmationProof as NativeMediatorAffirmationProof,
+    EncryptionKeyPair as NativeEncryptionKeyPair,
+    EncryptionKeyRegistrationProof as NativeEncryptionKeyRegistrationProof,
+    EncryptionPublicKey as NativeEncryptionPublicKey, LegEncrypted as NativeLegEncrypted, LegRef,
+    LegRole, LegRoleKind, MasterSeed as NativeMasterSeed,
+    MediatorAffirmationProof as NativeMediatorAffirmationProof, MediatorId,
+    MAX_KEY_DISTRIBUTION_RECIPIENTS,
 };
 use rand::RngCore as _;
 use serde::Serialize;
@@ -18,13 +22,14 @@ use wasm_bindgen::prelude::*;
 
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::account::check_leg;
+use crate::account::{check_leg, check_revealed_asset_id};
 use crate::convert::{
-    optional, parse_account_public_key, parse_account_public_keys, parse_bool, parse_did,
-    parse_encryption_public_key, parse_leg_check, parse_leg_ref, parse_one_of, parse_submitter,
-    parse_u16, parse_u32, parse_uint,
+    name_field, optional, parse_account_public_key, parse_account_public_keys, parse_bool,
+    parse_did, parse_encryption_public_key, parse_leg_check, parse_leg_ref, parse_list,
+    parse_one_of, parse_proof_context, parse_u16, parse_u32, parse_u8, parse_uint,
 };
 use crate::core::codec::{decode_exact, decode_exact_with, hex_decode_with};
+use crate::core::decrypt::{decrypt_as_mediator_or_auditor, decrypts_amount_as};
 use crate::core::parse::{uint_error, ACCOUNT_RANGE, MNEMONIC_WORDS};
 use crate::{
     AccountAssetRegistration, AccountAssetState, DidLike, LegCheck, MediatorAffirmationProof,
@@ -405,9 +410,11 @@ impl AccountKeys {
     /// Builds a mediator affirmation (`accept`) or rejection of the leg `leg_ref`, encrypted as
     /// `leg_enc`, as JavaScript's `mediatorAffirmationProof` does once its arguments are parsed.
     ///
-    /// The mediator's role is only known once the leg is decrypted, so it decrypts with its own
-    /// key search instead of a fixed role, then checks the leg as the account proofs do
-    /// ([`check_leg`]). `ctx` is the proof context, from [`crate::settlement::proof_context`].
+    /// A leg whose asset ID is revealed holds no mediator entries, so it is `NotMediator` before
+    /// any decryption. Otherwise the leg is decrypted with the account's affirmation key, which
+    /// finds its mediator entry and index, and keys that aren't one of its mediators are
+    /// `NotMediator`. The leg is then checked as the account proofs do ([`check_leg`]). `ctx` is
+    /// the proof context, from [`crate::core::proof_context::ProofContext`].
     pub(crate) fn mediator_affirmation(
         &self,
         leg_ref: &LegRef,
@@ -416,40 +423,93 @@ impl AccountKeys {
         check: LegCheck,
         ctx: &[u8],
     ) -> WasmResult<NativeMediatorAffirmationProof> {
-        let (leg, leg_role) = leg_enc
-            .try_decrypt_with_key(
-                &self.inner.enc,
-                None,
-                Some(&self.inner.acct.public),
-                None,
-                None,
-            )
-            .map_err(crate::core::decrypt::leg_decrypt_error)?;
-        check_leg(&leg, check)?;
-
-        // Only mediators can affirm or reject.
+        if leg_enc
+            .is_asset_id_revealed()
+            .map_err(crate::core::decrypt::leg_decrypt_error)?
+        {
+            return Err(WasmError::not_mediator(
+                "The leg's asset ID is revealed, so the leg holds no mediator entries: affirm it \
+                 with revealedAssetMediatorAffirmationProof",
+            ));
+        }
+        let not_mediator =
+            || WasmError::not_mediator("Only mediators can affirm or reject settlement legs");
+        let (leg, leg_role) = decrypt_as_mediator_or_auditor(
+            leg_enc,
+            &self.inner.enc,
+            Some(&self.inner.acct.public),
+            None,
+            None,
+        )?
+        .ok_or_else(not_mediator)?;
         let key_index = match leg_role {
             LegRole {
                 kind: LegRoleKind::Mediator,
                 index: Some(idx),
             } => idx,
-            _ => {
-                return Err(WasmError::not_mediator(
-                    "Only mediators can affirm or reject settlement legs",
-                ))
-            }
+            _ => return Err(not_mediator()),
         };
+        check_leg(&leg, check)?;
 
-        let med_enc = leg_enc.mediator_encryption(key_index).map_err(|e| {
-            WasmError::decrypt_failed(format!("Failed to get mediator encryption: {}", e))
-        })?;
         NativeMediatorAffirmationProof::new_with_context(
             &mut rand::rngs::OsRng,
             leg_ref,
             ctx,
-            &med_enc,
+            leg_enc,
             &self.inner,
             key_index,
+            accept,
+        )
+        .map_err(|e| {
+            WasmError::proof_failed(format!(
+                "Failed to generate mediator affirmation proof: {}",
+                e
+            ))
+        })
+    }
+
+    /// Builds a mediator affirmation (`accept`) or rejection of the leg `leg_ref`, encrypted as
+    /// `leg_enc` with its asset ID revealed, as JavaScript's
+    /// `revealedAssetMediatorAffirmationProof` does once its arguments are parsed.
+    ///
+    /// A leg whose asset ID is hidden is `InvalidInput`. `mediator_index` is the mediator's
+    /// position in the leg's mediators, which the chain holds and the leg doesn't. The leg's public
+    /// asset ID is checked against `check.asset_id`, then `check.amount`, if given, against the
+    /// leg's amount under the account's encryption key ([`decrypts_amount_as`]). `ctx` is the
+    /// proof context, from [`crate::core::proof_context::ProofContext`].
+    pub(crate) fn revealed_asset_mediator_affirmation(
+        &self,
+        leg_ref: &LegRef,
+        leg_enc: &NativeLegEncrypted,
+        mediator_index: MediatorId,
+        accept: bool,
+        check: LegCheck,
+        ctx: &[u8],
+    ) -> WasmResult<NativeMediatorAffirmationProof> {
+        let asset_id = leg_enc
+            .asset_id()
+            .map_err(crate::core::decrypt::leg_decrypt_error)?
+            .ok_or_else(|| {
+                WasmError::invalid_input(
+                    "The leg's asset ID is hidden: affirm it with mediatorAffirmationProof",
+                )
+            })?;
+        check_revealed_asset_id(asset_id, check)?;
+        if let Some(amount) = check.amount {
+            if !decrypts_amount_as(leg_enc, &self.inner.enc, amount)? {
+                return Err(WasmError::amount_mismatch(
+                    "The leg's amount, decrypted with these keys, isn't check.amount: the amount \
+                     differs, or the keys aren't the asset's",
+                ));
+            }
+        }
+        NativeMediatorAffirmationProof::new_with_context(
+            &mut rand::rngs::OsRng,
+            leg_ref,
+            ctx,
+            leg_enc,
+            &self.inner,
+            mediator_index,
             accept,
         )
         .map_err(|e| {
@@ -546,7 +606,7 @@ impl AccountKeys {
     ///   - Hex string with or without "0x" prefix (e.g., "0x1234...")
     ///   - 32-byte `Uint8Array`
     ///
-    /// Submit the proof with `PolymeshSigner.registerAccount()`.
+    /// Submit the proof with the chain's `registerAccounts` extrinsic.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if the DID isn't 32 bytes as a `Uint8Array` or hex.
@@ -576,6 +636,44 @@ impl AccountKeys {
         Ok(AccountRegistrationProof { inner: proof })
     }
 
+    /// Generates a proof registering this account's encryption key under `did`, for the chain's
+    /// `registerEncryptionKeys` extrinsic. The chain rejects a key that is already registered,
+    /// and `registerAccounts` registers each account's encryption key, so this only works for
+    /// an account index that was never registered.
+    ///
+    /// # Arguments
+    /// * `did` - The identity ID (DID) of the key's owner. Accepts a hex string or a 32-byte
+    ///   `Uint8Array`.
+    ///
+    /// # Errors
+    /// * Throws `InvalidInput` if `did` isn't 32 bytes as a `Uint8Array` or hex.
+    /// * Throws `ProofFailed` if proof generation fails.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const proof = keys.encryptionKeyRegistrationProof(myDid);
+    /// ```
+    #[wasm_bindgen(js_name = encryptionKeyRegistrationProof)]
+    pub fn encryption_key_registration_proof(
+        &self,
+        did: DidLike,
+    ) -> Result<EncryptionKeyRegistrationProof, JsValue> {
+        let did = parse_did(&did)?;
+        let proof = NativeEncryptionKeyRegistrationProof::new(
+            &mut rand::rngs::OsRng,
+            std::slice::from_ref(&self.inner.enc),
+            &did.0[..],
+        )
+        .map_err(|e| {
+            WasmError::proof_failed(format!(
+                "Failed to generate encryption key registration proof: {}",
+                e
+            ))
+        })?;
+
+        Ok(EncryptionKeyRegistrationProof { inner: proof })
+    }
+
     /// Generates a zero-knowledge proof for registering this account for a specific asset.
     ///
     /// This proof allows the account to participate in confidential transactions for the
@@ -591,8 +689,12 @@ impl AccountKeys {
     ///   omitted. `deriveAccountAssetState(assetId, did, counter)` re-derives the same initial
     ///   state from the keys, so a host that registers with a counter other than 0 must keep it
     ///   to recover the state.
+    /// * `trusteeKey` - The asset's trustee encryption key, an `EncryptionPublicKeyLike`. The
+    ///   proof then escrows the account's `rho` and `randomness` to it. Omitted, `null` or
+    ///   `undefined` means no escrow. Chains that don't store a trustee key for the asset refuse
+    ///   an escrowed registration.
     ///
-    /// The result holds the proof, to submit with `PolymeshSigner.registerAccountAsset()`, and
+    /// The result holds the proof, for the chain's `registerAccountAssets` extrinsic, and
     /// the account's initial state.
     ///
     /// # Errors
@@ -600,6 +702,8 @@ impl AccountKeys {
     ///   DID isn't 32 bytes as a `Uint8Array` or hex.
     /// * Throws an `InvalidInput` error if `counter` isn't `undefined`, `null` or a number that is
     ///   an integer from 0 to 65535. Nothing is coerced.
+    /// * Throws `InvalidInput` if `trusteeKey` isn't absent, `null`, `undefined` or an
+    ///   `EncryptionPublicKeyLike`.
     /// * Throws `ProofFailed` if proof generation fails.
     ///
     /// # Example
@@ -618,11 +722,19 @@ impl AccountKeys {
         #[wasm_bindgen(js_name = assetId, unchecked_param_type = "number")] asset_id: JsValue,
         did: DidLike,
         #[wasm_bindgen(unchecked_optional_param_type = "number | null")] counter: Option<JsValue>,
+        #[wasm_bindgen(
+            js_name = trusteeKey,
+            unchecked_optional_param_type = "EncryptionPublicKeyLike | null"
+        )]
+        trustee_key: Option<JsValue>,
     ) -> Result<AccountAssetRegistration, JsValue> {
         let mut rng = rand::rngs::OsRng;
         let asset_id = parse_u32(&asset_id, "assetId")?;
         let did = parse_did(&did)?;
         let counter = optional(counter, |v| parse_u16(v, "counter"))?.unwrap_or(0);
+        let trustee_key = optional(trustee_key, |v| {
+            parse_encryption_public_key(v).map_err(|e| name_field("trusteeKey", e))
+        })?;
 
         let params = get_account_curve_tree_parameters();
 
@@ -633,7 +745,7 @@ impl AccountKeys {
             counter,
             &did.0[..],
             params,
-            None,
+            trustee_key,
         )
         .map_err(|e| {
             WasmError::proof_failed(format!(
@@ -664,16 +776,21 @@ impl AccountKeys {
     ///   `InstantSettlementProofBuilder`), an `AccountIdLike`: its 32-byte account ID or its SS58
     ///   address. Leave it out for an affirmation submitted on its own.
     ///
-    /// Submit the proof with `PolymeshSigner.mediatorAffirmation()`, or add an accepting one to an
+    /// Submit the proof with the chain's `mediatorAffirmation` extrinsic, or add an accepting one to an
     /// `InstantSettlementProofBuilder`.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, if one of their fields
     ///   is invalid, if `accept` is not a boolean, or if `submitter` isn't an `AccountIdLike`. The
     ///   arguments are checked in order, before the leg is decrypted.
-    /// * Throws `DecryptFailed` if decryption fails.
+    /// * Throws `DecodeFailed` if the leg is malformed.
+    /// * Throws `NotMediator` if the account is not one of the leg's mediators, whether it can't
+    ///   decrypt the leg or decrypts it as an auditor, or if the leg's asset ID is revealed: such
+    ///   a leg holds no mediator entries, and its mediators affirm with
+    ///   `revealedAssetMediatorAffirmationProof`.
+    /// * Throws `DecryptFailed` if the account is a mediator but the leg doesn't decrypt, which a
+    ///   leg the chain accepted can't cause.
     /// * Throws `AssetMismatch` or `AmountMismatch` if the asset ID or amount does not match.
-    /// * Throws `NotMediator` if the account is not a mediator for the leg.
     /// * Throws `ProofFailed` if proof generation fails.
     ///
     /// # Example
@@ -692,15 +809,91 @@ impl AccountKeys {
         #[wasm_bindgen(js_name = legEnc)] leg_enc: &SettlementLegEncrypted,
         #[wasm_bindgen(unchecked_param_type = "boolean")] accept: JsValue,
         #[wasm_bindgen(unchecked_param_type = "LegCheck")] check: JsValue,
-        #[wasm_bindgen(unchecked_optional_param_type = "AccountIdLike | null")] submitter: Option<
-            JsValue,
-        >,
+        #[wasm_bindgen(unchecked_optional_param_type = "AccountIdLike | RelayerContext | null")]
+        submitter: Option<JsValue>,
     ) -> Result<MediatorAffirmationProof, JsValue> {
         let leg_ref = parse_leg_ref(&leg_ref)?;
         let accept = parse_bool(&accept, "accept")?;
         let check = parse_leg_check(&check)?;
-        let ctx = proof_context(parse_submitter(submitter)?);
+        let ctx = parse_proof_context(submitter)?.bytes();
         let inner = self.mediator_affirmation(&leg_ref, &leg_enc.inner, accept, check, &ctx)?;
+        Ok(MediatorAffirmationProof { inner })
+    }
+
+    /// Generates a mediator's affirmation, or rejection, of a settlement leg whose asset ID is
+    /// revealed.
+    ///
+    /// Such a leg holds no mediator entries: the chain stores the asset's mediators for it when
+    /// the settlement is created, and checks the proof against the account key at
+    /// `mediatorIndex` among them. A leg whose asset ID is hidden is affirmed with
+    /// `mediatorAffirmationProof`.
+    ///
+    /// # Arguments
+    /// * `legRef` - The leg, `{ settlementRef, legId }`, as `mediatorAffirmationProof` takes it.
+    /// * `legEnc` - The encrypted settlement leg.
+    /// * `mediatorIndex` - The mediator's position in the leg's mediators, an integer from 0 to
+    ///   255. For a settlement on chain it is the client build's `getLegMediatorIndex()`. For an
+    ///   instant settlement, whose legs take the asset's mediators when it executes, it is
+    ///   `AssetState.mediatorIndex()` of the asset's current state.
+    /// * `accept` - `true` to accept the leg, `false` to reject it. Only a boolean.
+    /// * `check` - What the leg must hold, `{ assetId, amount? }`, as `mediatorAffirmationProof`
+    ///   takes it. `assetId` is checked against the leg's public asset ID. `amount`, if given,
+    ///   is checked against the leg's amount under the account's encryption key, one of the
+    ///   asset's, in the same time whatever the amount.
+    /// * `submitter` - The account that signs the bundle's `executeInstantSettlement`, an
+    ///   `AccountIdLike`. Leave it out for an affirmation submitted on its own.
+    ///
+    /// # Errors
+    /// * Throws `InvalidInput` if `legRef` isn't a `LegRefLike`, `mediatorIndex` isn't an integer
+    ///   from 0 to 255, `accept` is not a boolean, `check` isn't a `LegCheck`, or `submitter`
+    ///   isn't an `AccountIdLike`, checked in that order, before the leg is read. Also if the
+    ///   leg's asset ID is hidden.
+    /// * Throws `DecodeFailed` if the leg is malformed.
+    /// * Throws `AssetMismatch` if the leg's asset ID is not `check.assetId`.
+    /// * Throws `AmountMismatch` if `check.amount` is given and the account's encryption key
+    ///   doesn't decrypt the leg's amount as `check.amount`: the amount differs, or the key isn't
+    ///   one of the asset's.
+    /// * Throws `ProofFailed` if proof generation fails.
+    ///
+    /// The account and its index are checked only by the chain: a proof from an account that
+    /// isn't the leg's mediator at `mediatorIndex` fails verification there.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const legRef = { settlementRef, legId: 0 };
+    /// const mediatorIndex = await client.getLegMediatorIndex(
+    ///   legRef, mediatorKeys.publicKeys().accountPublicKey());
+    /// if (mediatorIndex !== undefined) {
+    ///   const proof = mediatorKeys.revealedAssetMediatorAffirmationProof(
+    ///     legRef, encryptedLeg, mediatorIndex, true, { assetId });
+    ///   await mediator.mediatorAffirmation(proof);
+    /// }
+    /// ```
+    #[wasm_bindgen(js_name = revealedAssetMediatorAffirmationProof)]
+    pub fn revealed_asset_mediator_affirmation_proof(
+        &self,
+        #[wasm_bindgen(js_name = legRef, unchecked_param_type = "LegRefLike")] leg_ref: JsValue,
+        #[wasm_bindgen(js_name = legEnc)] leg_enc: &SettlementLegEncrypted,
+        #[wasm_bindgen(js_name = mediatorIndex, unchecked_param_type = "number")]
+        mediator_index: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "boolean")] accept: JsValue,
+        #[wasm_bindgen(unchecked_param_type = "LegCheck")] check: JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "AccountIdLike | RelayerContext | null")]
+        submitter: Option<JsValue>,
+    ) -> Result<MediatorAffirmationProof, JsValue> {
+        let leg_ref = parse_leg_ref(&leg_ref)?;
+        let mediator_index = parse_u8(&mediator_index, "mediatorIndex")?;
+        let accept = parse_bool(&accept, "accept")?;
+        let check = parse_leg_check(&check)?;
+        let ctx = parse_proof_context(submitter)?.bytes();
+        let inner = self.revealed_asset_mediator_affirmation(
+            &leg_ref,
+            &leg_enc.inner,
+            mediator_index,
+            accept,
+            check,
+            &ctx,
+        )?;
         Ok(MediatorAffirmationProof { inner })
     }
 
@@ -745,6 +938,64 @@ impl std::fmt::Debug for EncryptionKeyPair {
 
 #[wasm_bindgen]
 impl EncryptionKeyPair {
+    /// Generates a proof distributing this key pair's secret key to `recipients`, for the
+    /// chain's `distributeEncryptionKey` extrinsic. Each recipient decrypts its share with
+    /// `KeyDistributionProof.decrypt`. The chain verifies the proof against the caller's DID
+    /// and rejects a key that is already registered, so pass the DID the proof is submitted
+    /// under and a key from an account index that was never registered (such as
+    /// `deriveAccountKeys(i).encryptionKeyPair()` for an `i` never passed to
+    /// `registerAccounts`).
+    ///
+    /// # Arguments
+    /// * `recipients` - The recipients' encryption public keys, an array of at most 4
+    ///   `EncryptionPublicKeyLike`s.
+    /// * `did` - The DID the proof is submitted under, a `DidLike`. The chain binds the proof
+    ///   to it.
+    ///
+    /// # Errors
+    /// * Throws `InvalidInput` if `recipients` isn't an array of encryption public keys, has
+    ///   more than 4 entries, or `did` isn't 32 bytes.
+    /// * Throws `ProofFailed` if proof generation fails.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const proof = encKeyPair.distributeEncryptionKey([recipientKey], myDid);
+    /// ```
+    #[wasm_bindgen(js_name = distributeEncryptionKey)]
+    pub fn distribute_encryption_key(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "EncryptionPublicKeyLike[]")] recipients: JsValue,
+        did: DidLike,
+    ) -> Result<KeyDistributionProof, JsValue> {
+        let recipients = parse_list(
+            &recipients,
+            "recipients",
+            "encryption public keys",
+            parse_encryption_public_key,
+        )?;
+        if recipients.len() > MAX_KEY_DISTRIBUTION_RECIPIENTS as usize {
+            return Err(WasmError::invalid_input(format!(
+                "recipients: expected at most {} encryption public keys, not {}",
+                MAX_KEY_DISTRIBUTION_RECIPIENTS,
+                recipients.len()
+            ))
+            .into());
+        }
+        let did = parse_did(&did)?;
+        let proof = NativeKeyDistributionProof::new(
+            &mut rand::rngs::OsRng,
+            &self.inner,
+            recipients,
+            &did.0[..],
+            get_account_curve_tree_parameters(),
+        )
+        .map_err(|e| {
+            WasmError::proof_failed(format!("Failed to generate key distribution proof: {}", e))
+        })?;
+
+        Ok(KeyDistributionProof { inner: proof })
+    }
+
     /// Clears the encryption secret key from memory by zeroing it out.
     ///
     /// The `EncryptionKeyPair` instance can't be used after calling this method.
@@ -757,7 +1008,8 @@ impl EncryptionKeyPair {
 /// A zero-knowledge proof for registering a confidential account on-chain.
 ///
 /// This proof demonstrates ownership of the account keys without revealing the secret keys.
-/// It must be submitted via `PolymeshSigner.registerAccount()` to create the account on-chain.
+/// It must be submitted with the chain's `registerAccounts` extrinsic to create the account
+/// on-chain.
 ///
 /// # Example
 /// ```javascript
@@ -771,6 +1023,88 @@ pub struct AccountRegistrationProof {
 }
 
 wasm_codec!(AccountRegistrationProof, inner: NativeAccountRegistrationProof<()>, "registration proof");
+
+/// A zero-knowledge proof registering encryption keys under an identity, for the chain's
+/// `registerEncryptionKeys` extrinsic.
+///
+/// This proof demonstrates ownership of the encryption keys without revealing the secret keys.
+#[wasm_bindgen]
+pub struct EncryptionKeyRegistrationProof {
+    pub(crate) inner: NativeEncryptionKeyRegistrationProof,
+}
+
+wasm_codec!(EncryptionKeyRegistrationProof, inner: NativeEncryptionKeyRegistrationProof, "encryption key registration proof");
+
+#[wasm_bindgen]
+impl EncryptionKeyRegistrationProof {
+    /// The encryption keys the proof registers, in order.
+    #[wasm_bindgen(js_name = keys)]
+    pub fn keys(&self) -> Vec<EncryptionPublicKey> {
+        self.inner
+            .keys
+            .iter()
+            .map(|key| EncryptionPublicKey::from_native(*key))
+            .collect()
+    }
+}
+
+/// A zero-knowledge proof distributing an encryption secret key to its recipients, for the
+/// chain's `distributeEncryptionKey` extrinsic.
+///
+/// Each recipient decrypts its share with its own encryption secret key.
+#[wasm_bindgen]
+pub struct KeyDistributionProof {
+    pub(crate) inner: NativeKeyDistributionProof,
+}
+
+wasm_codec!(KeyDistributionProof, inner: NativeKeyDistributionProof, "key distribution proof");
+
+#[wasm_bindgen]
+impl KeyDistributionProof {
+    /// The public key of the distributed secret key.
+    #[wasm_bindgen(js_name = publicKey)]
+    pub fn public_key(&self) -> EncryptionPublicKey {
+        EncryptionPublicKey::from_native(self.inner.public_key)
+    }
+
+    /// The recipients the secret key is distributed to, in the proof's order.
+    #[wasm_bindgen(js_name = recipients)]
+    pub fn recipients(&self) -> Vec<EncryptionPublicKey> {
+        self.inner
+            .recipient_pks
+            .iter()
+            .map(|key| EncryptionPublicKey::from_native(*key))
+            .collect()
+    }
+
+    /// Decrypts the distributed secret key with `keys`, a recipient's encryption key pair.
+    /// Returns the distributed key pair, whose public key is `publicKey()`.
+    ///
+    /// # Arguments
+    /// * `keys` - An `EncryptionKeyPair` whose public key is one of `recipients()`.
+    ///
+    /// # Errors
+    /// * Throws `InvalidInput` if `keys`' public key is not among `recipients()`.
+    /// * Throws `DecryptFailed` if the decrypted secret does not match `publicKey()`.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const shared = proof.decrypt(recipientKeys);
+    /// ```
+    #[wasm_bindgen(js_name = decrypt)]
+    pub fn decrypt(&self, keys: &EncryptionKeyPair) -> Result<EncryptionKeyPair, JsValue> {
+        let inner = self
+            .inner
+            .decrypt_for_recipient(&keys.inner)
+            .map_err(|e| match e {
+                polymesh_dart::Error::NotAParty => WasmError::invalid_input(
+                    "keys: public key is not a recipient of this key distribution proof",
+                ),
+                e => WasmError::decrypt_failed(format!("Failed to decrypt distributed key: {}", e)),
+            })?;
+        Ok(EncryptionKeyPair { inner })
+    }
+}
 
 /// Contains both the account public key and encryption public key for a confidential account.
 ///
@@ -1307,7 +1641,13 @@ mod vectors {
                 None,
             )
             .unwrap();
-            ledger.verify_registration(&proof, &did.0[..]).unwrap();
+            ledger
+                .verify_registration(
+                    &proof,
+                    &did.0[..],
+                    &polymesh_dart::AssetPkTLookup::default(),
+                )
+                .unwrap();
             assert_eq!(
                 hex_encode(&proof.account_state_commitment.encode()),
                 v.commitment
@@ -1319,5 +1659,42 @@ mod vectors {
             checked += 1;
         }
         assert_eq!(checked, 3);
+    }
+
+    #[test]
+    fn encryption_key_registration_and_distribution_verify() {
+        let keys = crate::test_support::fixed_keys("issuer");
+        let did = [7u8; 32];
+        let proof = NativeEncryptionKeyRegistrationProof::<()>::new(
+            &mut rand::rngs::OsRng,
+            std::slice::from_ref(&keys.enc),
+            &did,
+        )
+        .unwrap();
+        proof.verify(&did).unwrap();
+        assert!(proof.verify(&[9u8; 32]).is_err());
+
+        let recipient = crate::test_support::fixed_keys("recipient");
+        let params = get_account_curve_tree_parameters();
+        let distribution = NativeKeyDistributionProof::<()>::new(
+            &mut rand::rngs::OsRng,
+            &keys.enc,
+            vec![recipient.enc.public],
+            &did,
+            params,
+        )
+        .unwrap();
+        distribution
+            .verify(&did, params, &mut rand::rngs::OsRng)
+            .unwrap();
+        assert!(distribution
+            .verify(&[9u8; 32], params, &mut rand::rngs::OsRng)
+            .is_err());
+        let shared = distribution.decrypt(0, &recipient.enc.secret).unwrap();
+        assert_eq!(shared, keys.enc.secret.inner().0);
+        let pair = distribution.decrypt_for_recipient(&recipient.enc).unwrap();
+        assert_eq!(pair.public, keys.enc.public);
+        assert_eq!(pair.secret.inner().0, keys.enc.secret.inner().0);
+        assert!(distribution.decrypt_for_recipient(&keys.enc).is_err());
     }
 }

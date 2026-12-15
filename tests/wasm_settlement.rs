@@ -22,7 +22,7 @@
 
 mod common;
 
-use common::dart_error;
+use common::{code, dart_error};
 use polymesh_dart_wasm::*;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::*;
@@ -169,6 +169,7 @@ fn receiver_revert_binding_smoke() {
             leg_ref(),
             &leg(),
             check(ASSET_ID, Some(AMOUNT)),
+            None,
         )
         .unwrap();
     assert!(state.has_pending_state());
@@ -192,6 +193,7 @@ fn receiver_revert_binding_smoke() {
             leg_ref(),
             &leg(),
             check(ASSET_ID, None),
+            None,
         )
         .err()
         .unwrap();
@@ -290,8 +292,11 @@ fn assert_checks_like(side: &Side, build: Build, twin: Build) {
 fn receiver_revert_checks_like_receiver_affirm() {
     assert_checks_like(
         &RECEIVER,
-        |s, k, p, r, l, c| s.receiver_revert_affirmation_proof(k, p, r, l, c).map(drop),
-        |s, k, p, r, l, c| s.receiver_affirmation_proof(k, p, r, l, c).map(drop),
+        |s, k, p, r, l, c| {
+            s.receiver_revert_affirmation_proof(k, p, r, l, c, None)
+                .map(drop)
+        },
+        |s, k, p, r, l, c| s.receiver_affirmation_proof(k, p, r, l, c, None).map(drop),
     );
 }
 
@@ -304,7 +309,7 @@ fn instant_receiver_checks_like_receiver_affirm() {
             s.instant_receiver_affirmation_proof(k, p, r, l, c, None)
                 .map(drop)
         },
-        |s, k, p, r, l, c| s.receiver_affirmation_proof(k, p, r, l, c).map(drop),
+        |s, k, p, r, l, c| s.receiver_affirmation_proof(k, p, r, l, c, None).map(drop),
     );
 }
 
@@ -313,8 +318,8 @@ fn instant_receiver_checks_like_receiver_affirm() {
 fn receiver_claim_checks_like_receiver_affirm() {
     assert_checks_like(
         &RECEIVER,
-        |s, k, p, r, l, c| s.receiver_claim_proof(k, p, r, l, c).map(drop),
-        |s, k, p, r, l, c| s.receiver_affirmation_proof(k, p, r, l, c).map(drop),
+        |s, k, p, r, l, c| s.receiver_claim_proof(k, p, r, l, c, None).map(drop),
+        |s, k, p, r, l, c| s.receiver_affirmation_proof(k, p, r, l, c, None).map(drop),
     );
 }
 
@@ -328,7 +333,7 @@ fn instant_sender_checks_like_sender_counter_update() {
             s.instant_sender_affirmation_proof(k, p, r, l, c, None)
                 .map(drop)
         },
-        |s, k, p, r, l, c| s.sender_counter_update_proof(k, p, r, l, c).map(drop),
+        |s, k, p, r, l, c| s.sender_counter_update_proof(k, p, r, l, c, None).map(drop),
     );
 }
 
@@ -531,6 +536,7 @@ fn proof_accessors_match_state() {
                         leg_ref(),
                         &leg(),
                         check(ASSET_ID, None),
+                        None,
                     )
                     .unwrap();
                 accessors!(proof)
@@ -546,6 +552,7 @@ fn proof_accessors_match_state() {
                         leg_ref(),
                         &leg(),
                         check(ASSET_ID, None),
+                        None,
                     )
                     .unwrap();
                 accessors!(proof)
@@ -561,6 +568,7 @@ fn proof_accessors_match_state() {
                         leg_ref(),
                         &leg(),
                         check(ASSET_ID, None),
+                        None,
                     )
                     .unwrap();
                 accessors!(proof)
@@ -612,6 +620,7 @@ fn proof_accessors_match_state() {
                         sender_leg_ref(),
                         &sender_leg(),
                         check(ASSET_ID, None),
+                        None,
                     )
                     .unwrap();
                 accessors!(proof)
@@ -666,6 +675,7 @@ fn proof_accessors_match_state() {
                         affirmed_leg_ref(),
                         &affirmed_leg(),
                         check(ASSET_ID, None),
+                        None,
                     )
                     .unwrap();
                 accessors!(proof)
@@ -683,6 +693,7 @@ fn proof_accessors_match_state() {
                         affirmed_leg_ref(),
                         &affirmed_leg(),
                         check(ASSET_ID, None),
+                        None,
                     )
                     .unwrap();
                 accessors!(proof)
@@ -738,6 +749,7 @@ fn proof_accessors_feed_apply_observed_transition() {
                 leg_ref(),
                 &leg(),
                 check(ASSET_ID, Some(AMOUNT)),
+                None,
             )
             .unwrap()
     };
@@ -805,6 +817,7 @@ fn sender_counter_update_binding_smoke() {
             affirmed_leg_ref(),
             &affirmed_leg(),
             check(ASSET_ID, Some(AMOUNT)),
+            None,
         )
         .unwrap();
     assert!(state.has_pending_state());
@@ -831,6 +844,7 @@ fn sender_revert_binding_smoke() {
             affirmed_leg_ref(),
             &affirmed_leg(),
             check(ASSET_ID, Some(AMOUNT)),
+            None,
         )
         .unwrap();
     assert!(state.has_pending_state());
@@ -857,6 +871,10 @@ fn mediator_affirmation_binding_smoke() {
     .unwrap();
     let settlement_ref = hex::decode(&fixture!("sender_affirmed/settlement_ref.hex")[2..]).unwrap();
     let mediator = keys(2);
+    let mediator_public = <polymesh_dart::AccountPublicKey as Decode>::decode(
+        &mut &mediator.public_keys().account_public_key().to_bytes()[..],
+    )
+    .unwrap();
     for accept in [true, false] {
         let proof: MediatorAffirmationProof = mediator
             .mediator_affirmation_proof(
@@ -883,8 +901,9 @@ fn mediator_affirmation_binding_smoke() {
                 0.0
             )
         );
-        let encryption = leg_enc.mediator_encryption(native.key_index).unwrap();
-        native.verify(&encryption).expect("the proof verifies");
+        native
+            .verify(&leg_enc, |_, _| Ok(mediator_public))
+            .expect("the proof verifies");
     }
 }
 
@@ -900,6 +919,7 @@ fn leg_ref_output_feeds_the_builders() {
             leg_ref(),
             &leg(),
             check(ASSET_ID, None),
+            None,
         )
         .unwrap();
     let leg_ref = affirmation.leg_ref().unwrap();
@@ -910,6 +930,7 @@ fn leg_ref_output_feeds_the_builders() {
             leg_ref.clone(),
             &leg(),
             check(ASSET_ID, Some(AMOUNT)),
+            None,
         )
         .unwrap();
     assert_eq!(
@@ -934,6 +955,7 @@ fn leg_ref_output_feeds_the_builders() {
             leg_ref.clone(),
             &affirmed_leg(),
             check(ASSET_ID, None),
+            None,
         )
         .unwrap();
     assert_eq!(
@@ -967,7 +989,7 @@ fn leg_args_are_parsed_strictly() {
     let settlement_ref = fixture!("receiver/settlement_ref.hex");
     let build = |leg_ref: JsValue, check: JsValue| {
         receiver_state()
-            .receiver_affirmation_proof(&keys(1), &receiver_path(), leg_ref, &leg(), check)
+            .receiver_affirmation_proof(&keys(1), &receiver_path(), leg_ref, &leg(), check, None)
             .map(drop)
             .map_err(dart_error)
     };
@@ -1083,8 +1105,8 @@ fn leg_args_are_parsed_strictly() {
 }
 
 /// `mediatorAffirmationProof` parses its arguments in order, before decrypting: `legRef`, then
-/// `accept`, then `check`. Keys that can't decrypt the leg as its mediator are `DecryptFailed`
-/// only once the arguments are valid.
+/// `accept`, then `check`. Keys that aren't the leg's mediator are `NotMediator` only once the
+/// arguments are valid.
 #[wasm_bindgen_test]
 fn mediator_checks_arguments_before_decrypting() {
     let run = |account: u32, leg_ref: JsValue, accept: JsValue, check: JsValue| {
@@ -1106,7 +1128,7 @@ fn mediator_checks_arguments_before_decrypting() {
     assert_eq!(code, "InvalidInput");
     assert!(message.starts_with("Invalid amount: "), "{message}");
     let (code, _) = run(1, affirmed_leg_ref(), JsValue::TRUE, check(ASSET_ID, None));
-    assert_eq!(code, "DecryptFailed");
+    assert_eq!(code, "NotMediator");
     let (code, message) = run(
         2,
         affirmed_leg_ref(),
@@ -1117,4 +1139,41 @@ fn mediator_checks_arguments_before_decrypting() {
         (code.as_str(), message.as_str()),
         ("AmountMismatch", "Settlement leg amount does not match")
     );
+}
+
+#[wasm_bindgen_test]
+fn batched_settlement_proof_from_codec_fixtures() {
+    let settlement = SettlementProof::from_hex(fixture!("codec/SettlementProof.hex")).unwrap();
+    let sender =
+        SenderAffirmationProof::from_hex(fixture!("codec/SenderAffirmationProof.hex")).unwrap();
+    let receiver =
+        ReceiverAffirmationProof::from_hex(fixture!("codec/ReceiverAffirmationProof.hex")).unwrap();
+
+    let mut builder = BatchedSettlementProofBuilder::new(&settlement);
+    builder.add_sender_affirmation(&sender).unwrap();
+    // The leg's sender affirmation is already added.
+    let err = builder.add_sender_affirmation(&sender).err().unwrap();
+    assert_eq!(code(err), "InvalidInput");
+    builder.add_receiver_affirmation(&receiver).unwrap();
+    let proof: BatchedSettlementProof = builder.build();
+    assert_eq!(proof.settlement().to_hex(), settlement.to_hex());
+    let decoded = BatchedSettlementProof::from_hex(&proof.to_hex()).unwrap();
+    assert_eq!(decoded.to_hex(), proof.to_hex());
+    let decoded_bytes = BatchedSettlementProof::from_bytes(&proof.to_bytes()).unwrap();
+    assert_eq!(decoded_bytes.to_bytes(), proof.to_bytes());
+
+    // A proof for another settlement doesn't fit.
+    let mut builder = BatchedSettlementProofBuilder::new(&settlement);
+    let foreign = sender_state()
+        .sender_affirmation_proof(
+            &keys(0),
+            &sender_path(),
+            sender_leg_ref(),
+            &sender_leg(),
+            check(ASSET_ID, None),
+            None,
+        )
+        .unwrap();
+    let err = builder.add_sender_affirmation(&foreign).err().unwrap();
+    assert_eq!(code(err), "InvalidInput");
 }

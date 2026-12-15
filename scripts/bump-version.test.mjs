@@ -81,7 +81,7 @@ function makeRepo(t) {
   git('config', 'commit.gpgsign', 'false');
   git('config', 'tag.gpgsign', 'false');
   copyFileSync(path.join(repoRoot, 'cliff.toml'), path.join(dir, 'cliff.toml'));
-  copyFileSync(path.join(repoRoot, 'CHANGELOG.md'), path.join(dir, 'CHANGELOG.md'));
+  writeFileSync(path.join(dir, 'CHANGELOG.md'), HEADER);
   writeFileSync(path.join(dir, 'Cargo.toml'), CARGO_TOML);
   writeFileSync(path.join(dir, 'Cargo.lock'), CARGO_LOCK);
   writeFileSync(path.join(dir, 'package.json'), JSON.stringify(PACKAGE_JSON, null, 4) + '\n');

@@ -250,6 +250,7 @@ fn balance_is_bigint() {
             JsValue::from(1),
             JsValue::from_str(VALID_DID).unchecked_into(),
             None,
+            None,
         )
         .unwrap();
     let state = registration.account_asset_state();
@@ -264,7 +265,12 @@ fn bindings_reject_coerced_inputs() {
     let keys = keys();
     // wasm-bindgen's conversion would read a number as 32 zero bytes.
     let err = keys
-        .account_asset_registration(JsValue::from(1), JsValue::from(32).unchecked_into(), None)
+        .account_asset_registration(
+            JsValue::from(1),
+            JsValue::from(32).unchecked_into(),
+            None,
+            None,
+        )
         .err()
         .expect("a number DID must be rejected");
     assert_eq!(code(err), "InvalidInput");
@@ -586,7 +592,10 @@ fn u32_params_reject_strings_and_negatives() {
     let calls: Vec<(&str, Call)> = vec![
         (
             "assetId",
-            Box::new(|bad| keys.account_asset_registration(bad, did(), None).map(drop)),
+            Box::new(|bad| {
+                keys.account_asset_registration(bad, did(), None, None)
+                    .map(drop)
+            }),
         ),
         (
             "assetId",
@@ -694,12 +703,18 @@ fn u32_params_reject_strings_and_negatives() {
         JsValue,
     ) -> Result<(), JsValue>;
     let proofs: [Proof; 8] = [
-        |s, k, p, r, e, c| s.sender_affirmation_proof(k, p, r, e, c).map(drop),
-        |s, k, p, r, e, c| s.sender_counter_update_proof(k, p, r, e, c).map(drop),
-        |s, k, p, r, e, c| s.sender_revert_affirmation_proof(k, p, r, e, c).map(drop),
-        |s, k, p, r, e, c| s.receiver_affirmation_proof(k, p, r, e, c).map(drop),
-        |s, k, p, r, e, c| s.receiver_claim_proof(k, p, r, e, c).map(drop),
-        |s, k, p, r, e, c| s.receiver_revert_affirmation_proof(k, p, r, e, c).map(drop),
+        |s, k, p, r, e, c| s.sender_affirmation_proof(k, p, r, e, c, None).map(drop),
+        |s, k, p, r, e, c| s.sender_counter_update_proof(k, p, r, e, c, None).map(drop),
+        |s, k, p, r, e, c| {
+            s.sender_revert_affirmation_proof(k, p, r, e, c, None)
+                .map(drop)
+        },
+        |s, k, p, r, e, c| s.receiver_affirmation_proof(k, p, r, e, c, None).map(drop),
+        |s, k, p, r, e, c| s.receiver_claim_proof(k, p, r, e, c, None).map(drop),
+        |s, k, p, r, e, c| {
+            s.receiver_revert_affirmation_proof(k, p, r, e, c, None)
+                .map(drop)
+        },
         |s, k, p, r, e, c| {
             s.instant_sender_affirmation_proof(k, p, r, e, c, None)
                 .map(drop)

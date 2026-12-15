@@ -8,13 +8,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use polymesh_dart::{
-    AccountStateUpdate, ReceiverAffirmationProof, ReceiverClaimProof, SenderAffirmationProof,
-    SenderCounterUpdateProof, SenderRevertAffirmationProof,
+    curve_tree::get_account_curve_tree_parameters,
+    AccountAssetRegistrationProof as NativeAccountAssetRegistrationProof, AccountStateUpdate,
+    EncryptionKeyPair as NativeEncryptionKeyPair, ReceiverAffirmationProof, ReceiverClaimProof,
+    SenderAffirmationProof, SenderCounterUpdateProof, SenderRevertAffirmationProof,
 };
 
 use super::*;
 use crate::core::codec::hex_encode;
-use crate::test_support::{mint, settle, setup, Holder, DID};
+use crate::core::decrypt::decrypt_as_mediator_or_auditor;
+use crate::test_support::{fixed_keys, mint, settle, setup, Holder, TestLedger, DID};
 
 /// One indexer row, a `ConfidentialAccountStateUpdate`. Hex values are stored in the canonical
 /// form, `0x` and lowercase hex, which the host's lookups compare as plain strings.
@@ -325,4 +328,90 @@ fn section_2_loop_over_real_proofs() {
     )
     .unwrap();
     ledger.verify_receiver_affirmation(&p, &leg3).unwrap();
+}
+
+#[test]
+fn trustee_replays_a_mint_and_a_sender_affirmation() {
+    use TransitionKind::*;
+
+    let mut rng = rand::rngs::OsRng;
+    let mut ledger = TestLedger::new();
+    let auditor_keys = fixed_keys("auditor");
+    let asset = ledger.create_asset(&[], &[auditor_keys.public_keys().enc]);
+    let trustee = NativeEncryptionKeyPair::rand(&mut rng).unwrap();
+
+    // The issuer registers with an escrow to the trustee.
+    let issuer_keys = fixed_keys("issuer");
+    let (reg_proof, issuer_state) = NativeAccountAssetRegistrationProof::new(
+        &mut rng,
+        &issuer_keys,
+        asset.asset_id,
+        0,
+        &DID,
+        get_account_curve_tree_parameters(),
+        Some(trustee.public),
+    )
+    .unwrap();
+    let mut lookup = polymesh_dart::AssetPkTLookup::new();
+    lookup.add(asset.asset_id, trustee.public);
+    ledger
+        .verify_registration(&reg_proof, &DID, &lookup)
+        .unwrap();
+    let issuer_leaf = ledger.insert_account_leaf(&reg_proof.account_state_commitment);
+    let mut issuer = Holder {
+        keys: issuer_keys,
+        state: issuer_state,
+        leaf_index: issuer_leaf,
+    };
+    let investor = Holder::register(&mut ledger, "investor", &asset);
+
+    // The issuer mints 1000, then affirms a leg of 400 as sender.
+    let mint_proof = mint(&ledger, &mut issuer, 1000);
+    ledger.verify_minting(&mint_proof, &DID).unwrap();
+    issuer.commit(&mut ledger, &mint_proof);
+
+    let (leg_ref, leg) = settle(&ledger, &issuer, &investor, &asset, 400);
+    let path = ledger.account_path(issuer.leaf_index);
+    let affirm = SenderAffirmationProof::new(
+        &mut rng,
+        &issuer.keys,
+        &leg_ref,
+        400,
+        &leg,
+        &mut issuer.state,
+        &path,
+    )
+    .unwrap();
+    ledger.verify_sender_affirmation(&affirm, &leg).unwrap();
+    issuer.commit(&mut ledger, &affirm);
+
+    // The trustee recovers the registration state and replays both updates: the mint amount is
+    // public, the leg amount comes from the asset's auditor.
+    let mut recovered = reg_proof
+        .recover_registration_state(&trustee.secret, &DID)
+        .unwrap();
+    apply_observed_transition(
+        &mut recovered,
+        AssetMinting,
+        Some(1000),
+        &mint_proof.account_state_commitment(),
+    )
+    .unwrap();
+    let (decrypted, _role) =
+        decrypt_as_mediator_or_auditor(&leg, &auditor_keys.enc, None, None, None)
+            .unwrap()
+            .expect("the asset's auditor decrypts the leg");
+    apply_observed_transition(
+        &mut recovered,
+        SenderAffirmation,
+        Some(decrypted.amount),
+        &affirm.account_state_commitment(),
+    )
+    .unwrap();
+
+    assert_eq!(recovered.current_state, issuer.state.current_state);
+    assert_eq!(
+        recovered.current_state.commitment().unwrap(),
+        issuer.state.current_state.commitment().unwrap()
+    );
 }

@@ -4,8 +4,25 @@
 // The `@ts-expect-error` lines fail the check if a parameter is typed `any`.
 
 import {
+    AccountAssetRegistrationProof,
     AccountAssetState,
     AccountKeys,
+    BatchedFeeAccountRegistrationProof,
+    BatchedFeeAccountTopupProof,
+    BatchedProofs,
+    BatchedProofsBuilder,
+    BatchedSettlementProof,
+    BatchedSettlementProofBuilder,
+    DecodedAccountStateUpdate,
+    EncryptionKeyRegistrationProof,
+    FeeAccountLeafPathBuilder,
+    FeeAccountRegistrationProof,
+    FeeAccountState,
+    FeePaymentWithBatchedProofs,
+    KeyDistributionProof,
+    ReceiverAffirmationProof,
+    RelayerContext,
+    SenderAffirmationProof,
     AccountLeafPathAndRoot,
     AccountLeafPathBuilder,
     AccountPublicKey,
@@ -15,7 +32,9 @@ import {
     AssetLeafPathBuilder,
     AssetMintingProof,
     AssetState,
+    EncryptionKeyPair,
     EncryptionPublicKey,
+    TrusteeRecovery,
     AssetTreeRoot,
     FeeAccountLeafPathAndRoot,
     InstantReceiverAffirmationProof,
@@ -30,6 +49,8 @@ import {
     decryptKeyFile,
     encryptKeyFile,
     generateMnemonic,
+    instantAccountStateUpdate,
+    lastAccountStateUpdate,
     nullifierPrefix,
     type AccountPublicKeyLike,
     type AccountIdLike,
@@ -63,6 +84,10 @@ const b = seed.deriveAccountKeys(1).publicKeys();
 const asset = new AssetState(1, { encKeys: [], mediators: [] });
 // The auditors' and mediators' encryption keys together.
 const encryptionKeyCount: number = asset.encryptionKeyCount();
+// A mediator's position among the asset's mediators, or undefined.
+const assetMediatorIndex: number | undefined = asset.mediatorIndex(a.accountPublicKey());
+// @ts-expect-error the index may be undefined
+const assetMediatorIndexSet: number = asset.mediatorIndex(a.accountPublicKey());
 
 // Keys come only from a mnemonic or seed bytes, with an optional passphrase.
 MasterSeed.fromMnemonic(generateMnemonic(), 'passphrase');
@@ -135,6 +160,21 @@ keys.accountAssetRegistration(1, new Uint8Array(32));
 keys.accountAssetRegistration(1, did, 1);
 // @ts-expect-error the registration counter is a number
 keys.accountAssetRegistration(1, did, '1');
+// Trustee escrow and recovery.
+const trusteePair: EncryptionKeyPair = keys.encryptionKeyPair();
+const trusteeKey: EncryptionPublicKey = keys.publicKeys().encryptionPublicKey();
+const escrowed = keys.accountAssetRegistration(1, did, null, trusteeKey);
+const escrowedNull = keys.accountAssetRegistration(1, did, 0, null);
+const hasEscrow: boolean = escrowed.proof().hasTrusteeEscrow();
+const batchProofs: AccountAssetRegistrationProof[] = escrowed.batchedProof().proofs();
+const recoveryResult: TrusteeRecovery = trusteePair.recoverAccountAssetState(escrowed.proof(), did);
+const recoveredState: AccountAssetState = recoveryResult.accountAssetState();
+const recoveredRho: string = recoveryResult.rho();
+const recoveredRandomness: string = recoveryResult.randomness();
+// @ts-expect-error the trustee key is an encryption public key
+keys.accountAssetRegistration(1, did, null, keys.publicKeys().accountPublicKey());
+// @ts-expect-error the DID is a DidLike
+trusteePair.recoverAccountAssetState(escrowed.proof(), 32);
 // Recovery: the initial state, from the keys alone.
 const derived: AccountAssetState = keys.deriveAccountAssetState(1, did);
 keys.deriveAccountAssetState(1, new Uint8Array(32), 0);
@@ -356,6 +396,99 @@ const bundledRef: string = bundled.settlementRef();
 derived.instantSenderAffirmationProof(keys, accountPath, legRef, leg, legCheck, submitter);
 derived.instantReceiverAffirmationProof(keys, accountPath, legRef, leg, legCheck, '0x' + '05'.repeat(32));
 keys.mediatorAffirmationProof(legRef, leg, true, legCheck, undefined);
+// A leg whose asset ID is revealed takes the mediator's index.
+const revealedMediatorProof = keys.revealedAssetMediatorAffirmationProof(legRef, leg, 0, true, legCheck);
+const revealedMediatorLeg: LegRef = revealedMediatorProof.legRef();
+keys.revealedAssetMediatorAffirmationProof(legRef, leg, 0, true, legCheck, submitter);
+// Fee accounts: register, top up, and pay a relayer for a batch built with the fee context.
+const feeRegistration = keys.feeAccountRegistration(1000n, did);
+const feeProof: FeeAccountRegistrationProof = feeRegistration.proof();
+const feeProofAmount: bigint = feeProof.amount();
+const feeProofCommitment: string = feeProof.commitment();
+const feeState: FeeAccountState = feeRegistration.feeAccountState();
+const derivedFee: FeeAccountState = keys.deriveFeeAccountState(1000n, did);
+const feeTopups: BatchedFeeAccountTopupProof = feeState.topupProof(keys, feePathAndRoot, 250n, did);
+const feeTopupBlock: number = feeTopups.rootBlock();
+const feeTopupCount: number = feeTopups.len();
+const mergedFeeTopups: BatchedFeeAccountTopupProof = BatchedFeeAccountTopupProof.merge([feeTopups]);
+const feeContext: RelayerContext = feeState.relayerContext();
+const senderWithFeeContext: SenderAffirmationProof = derived.senderAffirmationProof(
+    keys,
+    accountPath,
+    legRef,
+    leg,
+    legCheck,
+    feeContext,
+);
+const feeBuilder = new BatchedProofsBuilder();
+feeBuilder.addSenderAffirmation(senderWithFeeContext);
+const feeBatch: BatchedProofs = feeBuilder.build();
+const feeBatchLen: number = feeBatch.len();
+const feePayment: FeePaymentWithBatchedProofs = feeState.feePaymentProof(
+    keys,
+    feePathAndRoot,
+    feeBatch,
+    10n,
+    submitter,
+    feeContext,
+);
+const feePaymentBroadcast: boolean = feePayment.isBroadcast();
+const feePaymentBatch: BatchedProofs = feePayment.batchedProofs();
+// Fee paths without a client, and the fee registration batch.
+const feeLeafBuilder = new FeeAccountLeafPathBuilder(0n, 6, 1);
+const feeLeafL: number = feeLeafBuilder.l();
+const feeLeafM: number = feeLeafBuilder.m();
+const feeLeafNodes: Uint8Array[] = feeLeafBuilder.nodeLocations();
+const feeLeafIndexes: BigUint64Array = feeLeafBuilder.leafIndices();
+const feeLeafMin: bigint = feeLeafBuilder.minLeafIndex();
+const feeLeafMax: bigint = feeLeafBuilder.maxLeafIndex();
+feeLeafBuilder.setLeaf(0n, null);
+feeLeafBuilder.setNodeAtIndex(0, null);
+feeLeafBuilder.setRoot(new Uint8Array(32));
+const feeBuiltPath: FeeAccountLeafPathAndRoot = feeLeafBuilder.buildLeafPathWithRoot();
+const feeRegBatch: BatchedFeeAccountRegistrationProof = feeRegistration.batchedProof();
+const feeRegProofs: FeeAccountRegistrationProof[] = feeRegBatch.proofs();
+const feeRegLen: number = feeRegBatch.len();
+const feeRegEmpty: boolean = feeRegBatch.isEmpty();
+const mergedFeeReg: BatchedFeeAccountRegistrationProof = BatchedFeeAccountRegistrationProof.merge([feeRegBatch]);
+// Key sharing.
+const encRegProof: EncryptionKeyRegistrationProof = keys.encryptionKeyRegistrationProof(did);
+const encRegKeys: EncryptionPublicKey[] = encRegProof.keys();
+const distProof: KeyDistributionProof = keys
+    .encryptionKeyPair()
+    .distributeEncryptionKey([trusteeKey], did);
+const distPk: EncryptionPublicKey = distProof.publicKey();
+const distRecipients: EncryptionPublicKey[] = distProof.recipients();
+const sharedKey: EncryptionKeyPair = distProof.decrypt(keys.encryptionKeyPair());
+// Batched settlement, and a decrypted leg's mediators.
+const receiverForBatch: ReceiverAffirmationProof = derived.receiverAffirmationProof(
+    keys,
+    accountPath,
+    legRef,
+    leg,
+    legCheck,
+    feeContext,
+);
+const batchedSettlementBuilder = new BatchedSettlementProofBuilder(bundled);
+batchedSettlementBuilder.addSenderAffirmation(senderWithFeeContext);
+batchedSettlementBuilder.addReceiverAffirmation(receiverForBatch);
+const batchedSettlement: BatchedSettlementProof = batchedSettlementBuilder.build();
+const batchedSettlementProof: SettlementProof = batchedSettlement.settlement();
+const decryptedLegForMediators = leg.tryDecryptAsMediatorOrAuditor(enc, {
+    affirmationKey: accountKey,
+});
+const mediatorList: AccountPublicKey[] | undefined = decryptedLegForMediators!.mediators();
+const decodedUpdate = new DecodedAccountStateUpdate(5n, commitment, new Uint8Array(66));
+const decodedLeaf: bigint = decodedUpdate.leafIndex();
+const decodedCommitment: string = decodedUpdate.commitment();
+const lastUpdate: DecodedAccountStateUpdate | undefined = lastAccountStateUpdate([decodedUpdate]);
+const instantUpdate: DecodedAccountStateUpdate | undefined = instantAccountStateUpdate(
+    [decodedUpdate],
+    'Sender',
+    legRef,
+);
+// @ts-expect-error the mediator index is a number
+keys.revealedAssetMediatorAffirmationProof(legRef, leg, 0n, true, legCheck);
 const instantBuilder = new InstantSettlementProofBuilder(bundled);
 instantBuilder.addSenderAffirmation(instantSend);
 instantBuilder.addReceiverAffirmation(instantReceive);

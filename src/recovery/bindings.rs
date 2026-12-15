@@ -6,6 +6,7 @@ use codec::Encode;
 
 use polymesh_dart::{AccountStateCommitment, Balance};
 
+use super::fee::derive_initial_fee_state;
 use super::{
     commitment_from_hex, derive_initial_state, nullifier_from_hex, upcoming_nullifiers,
     TransitionKind, COUNT_RANGE,
@@ -15,7 +16,7 @@ use crate::convert::{
     parse_uint, PlainObject,
 };
 use crate::core::codec::hex_encode;
-use crate::{AccountAssetState, AccountKeys, DidLike, WasmError, WasmResult};
+use crate::{AccountAssetState, AccountKeys, DidLike, FeeAccountState, WasmError, WasmResult};
 
 #[wasm_bindgen]
 impl AccountKeys {
@@ -56,12 +57,47 @@ impl AccountKeys {
         let state = derive_initial_state(&self.inner, asset_id, &did, counter)?;
         Ok(AccountAssetState::new(state))
     }
+
+    /// Derives the fee account state that registering this account's fee account created, from
+    /// the keys alone: the first step of recovering a lost fee state.
+    ///
+    /// The result is the state `feeAccountRegistration(amount, did)` returns, without generating
+    /// a proof. It has no pending state and no leaf index: find the registration on chain (its
+    /// fee tree leaf is `commitment()`), then call `setLeafIndex`.
+    ///
+    /// # Arguments
+    /// * `amount` - The initial balance the fee account was registered with, a `BalanceLike`.
+    ///   The registration's `FeeAccountStateUpdated` event names it.
+    /// * `did` - The identity ID (DID) the fee account was registered with: a `0x` hex string or
+    ///   a 32-byte `Uint8Array`.
+    ///
+    /// # Errors
+    /// * Throws an `InvalidInput` error if `amount` is malformed or over the maximum fee
+    ///   balance, or if the DID is invalid. Nothing is coerced.
+    ///
+    /// # Example
+    /// ```javascript
+    /// const feeState = keys.deriveFeeAccountState(registrationAmount, myDid);
+    /// // Look up feeState.commitment() on chain to find the registration's leaf index.
+    /// feeState.setLeafIndex(leafIndex);
+    /// ```
+    #[wasm_bindgen(js_name = deriveFeeAccountState)]
+    pub fn derive_fee_account_state(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "BalanceLike")] amount: JsValue,
+        did: DidLike,
+    ) -> Result<FeeAccountState, JsValue> {
+        let amount = parse_balance(&amount, "amount")?;
+        let did = parse_did(&did)?;
+        let (state, _rho_randomness) = derive_initial_fee_state(&self.inner.acct, &did, amount)?;
+        Ok(FeeAccountState::new(state))
+    }
 }
 
 /// A nullifier count argument: a number that is an integer from 1 to 256. Nothing is coerced:
 /// `undefined`, `null`, `true`, `"5"`, `5n` and `5.5` are rejected with `InvalidInput`
 /// `Invalid count: expected an integer from 1 to 256, not …`.
-fn parse_count(count: &JsValue) -> WasmResult<usize> {
+pub(crate) fn parse_count(count: &JsValue) -> WasmResult<usize> {
     Ok(parse_uint(count, "count", COUNT_RANGE)? as usize)
 }
 

@@ -1,0 +1,27 @@
+{
+  "account": 0,
+  "amount": 1000,
+  "description": "Polymesh DART fee account state recovery test vectors (polymesh-dart-wasm). The account keys are derived from `mnemonic` (BIP-39, empty passphrase) at path m/44'/595'/{account}'/0/0. `deriveFeeAccountState(amount, did)` gives the initial fee state: `states[0]` is its commitment and nullifier. A top-up of `topupAmount` leaves `states[1]`, a payment of `paymentAmount` leaves `states[2]`; each state's nullifier is the one the next update publishes. Commitments and nullifiers are `0x` + the lowercase hex of their 32-byte SCALE encoding.",
+  "did": "0x0707070707070707070707070707070707070707070707070707070707070707",
+  "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+  "paymentAmount": 400,
+  "states": [
+    {
+      "commitmentHex": "0x38dd52aa596b4fdbc725aa7f94ebd65de80699359717a3cee19018b0c07d1002",
+      "label": "registration",
+      "nullifierHex": "0x70c3033f234aeebf4aeae258c85a52906b8c238416464228b329970d0977fb01"
+    },
+    {
+      "commitmentHex": "0x9d7fe1f83523b38f2723b8a5181a4d17d8c056677fefdf94cab31d938c0cd9b3",
+      "label": "topup",
+      "nullifierHex": "0x27c3da80a603a160eedc0a6e95608fb3a4e2b63970bd2f1c7758682ec760e80e"
+    },
+    {
+      "commitmentHex": "0xb7dcb35b0d59f97a84e3fceaebb187a73a4834149fcb9cb7c17e7d0e83ddfd83",
+      "label": "payment",
+      "nullifierHex": "0x43d936d6b0b7eb11ff190fca18bb35f1a3edb883e15f4e32557a886c48ba25ab"
+    }
+  ],
+  "topupAmount": 250,
+  "version": 1
+}

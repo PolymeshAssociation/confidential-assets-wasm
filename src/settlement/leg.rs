@@ -100,7 +100,7 @@ proof_accessors!(ReceiverClaimProof, inner, leg);
 ///
 /// It takes away the pending transaction counter that the sender's affirmation added; the balance
 /// is unchanged, as the affirmation already took the leg amount. Submitted via the
-/// `senderCounterUpdate` transaction.
+/// `senderUpdateCounter` transaction.
 ///
 /// # Example
 /// ```javascript
@@ -140,7 +140,7 @@ proof_accessors!(SenderCounterUpdateProof, inner, leg);
 /// library can't check the settlement's status, so a refused revert still builds a proof: discard
 /// its pending state if the chain refuses the transaction (README "Pending state").
 ///
-/// Submit it with `PolymeshSigner.senderRevert()`.
+/// Submit it with the chain's `senderRevertAffirmation` extrinsic.
 ///
 /// # Example
 /// ```javascript
@@ -179,7 +179,7 @@ proof_accessors!(SenderRevertAffirmationProof, inner, leg);
 /// The library can't check the settlement's status, so a refused revert still builds a proof:
 /// discard its pending state if the chain refuses the transaction (README "Pending state").
 ///
-/// Submit it with `PolymeshSigner.receiverRevert()`, or as the
+/// Submit it with the chain's `receiverRevertAffirmation` extrinsic, or as the
 /// `confidentialAssets.receiverRevertAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
 ///
 /// # Example
@@ -227,7 +227,7 @@ proof_accessors!(ReceiverRevertAffirmationProof, inner, leg);
 /// `InstantSettlementProof` (`InstantSettlementProofBuilder.addSenderAffirmation()`), which
 /// creates and settles the settlement in one transaction, with none of the conditions above.
 ///
-/// Submit it with `PolymeshSigner.instantSenderAffirmation()`, or as the
+/// Submit it with the chain's `instantSenderAffirmation` extrinsic, or as the
 /// `confidentialAssets.instantSenderAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
 ///
 /// # Example
@@ -275,7 +275,7 @@ proof_accessors!(InstantSenderAffirmationProof, inner, leg);
 /// `InstantSettlementProof` (`InstantSettlementProofBuilder.addReceiverAffirmation()`), which
 /// creates and settles the settlement in one transaction, with none of the conditions above.
 ///
-/// Submit it with `PolymeshSigner.instantReceiverAffirmation()`, or as the
+/// Submit it with the chain's `instantReceiverAffirmation` extrinsic, or as the
 /// `confidentialAssets.instantReceiverAffirmation` extrinsic with Polkadot.js (`proof.toHex()`).
 ///
 /// # Example

@@ -8,6 +8,9 @@
 import type {
     AccountPublicKey,
     AccountPublicKeys,
+    BatchedFeeAccountRegistrationProof,
+    BatchedFeeAccountTopupProof,
+    BatchedProofs,
     EncryptionPublicKey,
     AccountRegistrationProof,
     AccountStateResult,
@@ -15,11 +18,15 @@ import type {
     AssetLeafPathAndRoot,
     CreateAssetResult,
     CreateSettlementResult,
+    FeeAccountRegistrationProof,
+    FeeAccountStateResult,
+    FeePaymentWithBatchedProofs,
     InstantSettlementProof,
     InstantSettlementResult,
     MediatorAffirmationProof,
     PolymeshClient,
     PolymeshSigner,
+    RelayerSubmitResult,
 } from '../pkg-node-client/polymesh_dart_wasm.js';
 
 declare const client: PolymeshClient;
@@ -35,6 +42,11 @@ declare const settlementResult: CreateSettlementResult;
 declare const assetTree: AssetCurveTree;
 declare const instantProof: InstantSettlementProof;
 declare const instantResult: InstantSettlementResult;
+declare const feeRegistrationProof: FeeAccountRegistrationProof;
+declare const feeRegistrationBatch: BatchedFeeAccountRegistrationProof;
+declare const feeTopupBatch: BatchedFeeAccountTopupProof;
+declare const batchedProofs: BatchedProofs;
+declare const feePayment: FeePaymentWithBatchedProofs;
 
 // The signer's SS58 address.
 const accountId: string = signer.accountId();
@@ -86,9 +98,18 @@ async function asyncReturns() {
     // @ts-expect-error the block hash is a string
     const affirmedNumber: number = await signer.mediatorAffirmation(mediatorProof);
 
+    // A mediator's index on a leg whose asset ID is revealed, or undefined.
+    const legMediatorIndex: number | undefined = await client.getLegMediatorIndex(
+        { settlementRef, legId: 0 }, key);
+    // @ts-expect-error the index may be undefined
+    const legMediatorIndexSet: number = await client.getLegMediatorIndex({ settlementRef, legId: 0 }, key);
+    // @ts-expect-error an AccountPublicKeys is not an affirmation key: pass its accountPublicKey()
+    await client.getLegMediatorIndex({ settlementRef, legId: 0 }, signerKeys);
+
     // Tree heights: numbers, at an optional block.
     const accountHeight: number = await client.getAccountTreeHeight();
     const assetHeight: number = await client.getAssetTreeHeight(12);
+    const feeAccountHeight: number = await client.getFeeAccountTreeHeight(12);
     await client.getAccountTreeHeight(null);
     // @ts-expect-error a tree height is a number
     const assetHeightString: string = await client.getAssetTreeHeight();
@@ -102,4 +123,42 @@ async function asyncReturns() {
     await signer.createAsset('Name', 'TKN', 0, [signerKeys, '0x' + '00'.repeat(64)], [auditorKey], 'data');
     // @ts-expect-error the mediators are an array
     await signer.createAsset('Name', 'TKN', 0, signerKeys, [], 'data');
+
+    // Fee accounts and batches: a registration's result, one per top-up proof, the batch's
+    // account updates, and the relayer submission's outcome.
+    const feeRegistered: FeeAccountStateResult[] = await signer.registerFeeAccounts(feeRegistrationBatch);
+    const feeRegisteredOne: FeeAccountStateResult = feeRegistered[0];
+    const feeLeaf: bigint = feeRegisteredOne.leafIndex();
+    // @ts-expect-error a leaf index is a bigint
+    const feeLeafNumber: number = feeRegisteredOne.leafIndex();
+    const feeCommitment: string = feeRegisteredOne.commitment();
+    // @ts-expect-error a commitment is a string
+    const feeCommitmentNumber: number = feeRegisteredOne.commitment();
+    const feeToppedUp: FeeAccountStateResult[] = await signer.topupFeeAccounts(feeTopupBatch);
+    // @ts-expect-error a top-up batch result is an array
+    const feeToppedUpSingle: FeeAccountStateResult = await signer.topupFeeAccounts(feeTopupBatch);
+    const batchStates: AccountStateResult[] = await signer.submitBatchedProofs(batchedProofs);
+    // @ts-expect-error a batched submission's results are an array
+    const batchStateSingle: AccountStateResult = await signer.submitBatchedProofs(batchedProofs);
+    const relayed: RelayerSubmitResult = await signer.relayerSubmitBatchedProofs(feePayment);
+    const relayFeeState: FeeAccountStateResult = relayed.feeAccountState();
+    const relaySucceeded: boolean = relayed.batchSucceeded();
+    // @ts-expect-error batchSucceeded is a boolean
+    const relaySucceededString: string = relayed.batchSucceeded();
+    const relayError: string | undefined = relayed.batchError();
+    // @ts-expect-error batchError may be undefined
+    const relayErrorSet: string = relayed.batchError();
+    const relayStates: AccountStateResult[] = relayed.accountStates();
+    // @ts-expect-error the relayer result's block hash is a string
+    const relayBlockNumber: number = relayed.blockHash();
+
+    // The relayer fee estimate is a plain object of bigints, priced at a block number.
+    const estimate = await client.estimateRelayerFee(batchedProofs, 12);
+    const refTime: bigint = estimate.refTime;
+    // @ts-expect-error refTime is a bigint
+    const refTimeNumber: number = estimate.refTime;
+    const proofSize: bigint = estimate.proofSize;
+    const estimatedFee: bigint = estimate.fee;
+    // @ts-expect-error the block number is a number
+    await client.estimateRelayerFee(batchedProofs, '12');
 }
