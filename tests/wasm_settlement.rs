@@ -1149,6 +1149,21 @@ fn leg_args_are_parsed_strictly() {
     let (code, message) = build(leg_ref(), js("({ assetId: 0, amount: -1 })")).unwrap_err();
     assert_eq!(code, "InvalidInput");
     assert!(message.starts_with("Invalid amount: "), "{message}");
+    // A field `check` doesn't have is rejected, so a misspelled check is never skipped.
+    for (check, field) in [
+        (js("({ assetId: 0, reciever: null })"), "reciever"),
+        (js("({ assetID: 0 })"), "assetID"),
+    ] {
+        let (code, message) = build(leg_ref(), check).unwrap_err();
+        assert_eq!(code, "InvalidInput");
+        assert!(message.starts_with("Invalid check: "), "{message}");
+        assert!(message.contains(field), "{message}");
+    }
+    let (code, _) = build(leg_ref(), js("({ assetId: 0, [Symbol('receiver')]: 1 })")).unwrap_err();
+    assert_eq!(code, "InvalidInput");
+    let throws = "new Proxy({ assetId: 0 }, { ownKeys() { throw new Error('boom') } })";
+    let (code, _) = build(leg_ref(), js(throws)).unwrap_err();
+    assert_eq!(code, "InvalidInput");
     for field in ["sender", "receiver"] {
         let check = js(&format!("({{ assetId: 0, {field}: 5 }})"));
         let (code, message) = build(leg_ref(), check).unwrap_err();

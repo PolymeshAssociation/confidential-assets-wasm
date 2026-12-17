@@ -66,7 +66,7 @@ export interface LegRefLike {
     /** The leg's index in the settlement, an integer from 0 to 255. */
     legId: number;
 }
-/** What a leg proof builder checks the decrypted leg against. Take the values from what the user agreed to, not from the decrypted leg. A key that is not a point on the curve throws `DecodeFailed`. It must be a plain object; other properties are ignored. */
+/** What a leg proof builder checks the decrypted leg against. Take the values from what the user agreed to, not from the decrypted leg. A key that is not a point on the curve throws `DecodeFailed`. It must be a plain object; any other property throws `InvalidInput`. */
 export interface LegCheck {
     /** The leg's asset, an integer from 0 to 2^32 - 1: a leg of another asset throws `AssetMismatch`. */
     assetId: number;
