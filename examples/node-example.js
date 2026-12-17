@@ -447,7 +447,7 @@ async function main() {
             issuerAccountLeafPath,
             { settlementRef, legId: 0 },
             encryptedLeg,
-            { assetId },
+            { assetId, amount: transferAmount, receiver: investorPublicKeys.encryptionPublicKey() },
         );
         console.log('   Proof generation took', Date.now() - timed_proof, 'ms');
         console.log('   ✓ Generated sender affirmation proof');
@@ -488,7 +488,7 @@ async function main() {
             investorAccountLeafPath,
             { settlementRef, legId: 0 },
             encryptedLeg,
-            { assetId },
+            { assetId, amount: transferAmount, sender: issuerPublicKeys.encryptionPublicKey() },
         );
         console.log('   Proof generation took', Date.now() - timed_proof, 'ms');
         console.log('   ✓ Generated receiver affirmation proof');

@@ -140,7 +140,7 @@ if (state.leafIndex() === undefined) { /* not registered */ }
 
 ### Leg proofs take a `LegRef` and a check object
 
-The leg proofs are named after the proof type they return, and take the leg as one `LegRef` argument and the values to check as one `LegCheck` object: `(keys, path, legRef, legEnc, check)`, and `(legRef, legEnc, accept, check)` for the mediator. `legRef` is `{ settlementRef, legId }`; a proof's `legRef()` passes back as it is. `check` is `{ assetId, amount? }`, with `amount` optional.
+The leg proofs are named after the proof type they return, and take the leg as one `LegRef` argument and the values to check as one `LegCheck` object: `(keys, path, legRef, legEnc, check)`, and `(legRef, legEnc, accept, check)` for the mediator. `legRef` is `{ settlementRef, legId }`; a proof's `legRef()` passes back as it is. `check` is `{ assetId, amount?, sender?, receiver? }`: `sender` and `receiver` are encryption public keys, and a field that is left out is not checked. Any other property, such as a misspelled field, throws `InvalidInput`.
 
 ```diff
 -state.senderAffirmProof(keys, path, settlementRef, legId, legEnc, assetId, amount);

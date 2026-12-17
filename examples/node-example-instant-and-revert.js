@@ -144,7 +144,14 @@ async function main() {
         const settlementRef = (await issuer.createSettlement(builder.build())).settlementRef();
         const leg = (await client.getSettlementLegs(settlementRef)).getLeg(0);
         if (leg === undefined) throw new Error('The settlement has no leg 0');
-        return { settlementRef, leg };
+        // What the two parties agreed to: each affirms only a leg that matches it.
+        const check = {
+            assetId,
+            amount,
+            sender: issuerPublicKeys.encryptionPublicKey(),
+            receiver: investorPublicKeys.encryptionPublicKey(),
+        };
+        return { settlementRef, leg, check };
     }
 
     // 1. The issuer affirms the ordinary way, then the investor's instant affirmation is the
@@ -153,10 +160,10 @@ async function main() {
     // `confidentialAssets.settlementPendingAffirmations(settlementRef)` is 1; otherwise the chain
     // refuses it with `NotLastPendingAffirmation` (and the fee is still paid).
     {
-        const { settlementRef, leg } = await createSettlement('Instant receiver', 300n);
-        const affirm = issuerState.senderAffirmationProof(issuerKeys, await pathOf(issuerState), { settlementRef, legId: 0 }, leg, { assetId });
+        const { settlementRef, leg, check } = await createSettlement('Instant receiver', 300n);
+        const affirm = issuerState.senderAffirmationProof(issuerKeys, await pathOf(issuerState), { settlementRef, legId: 0 }, leg, check);
         await submitAndCommit(issuerState, () => issuer.senderAffirmation(affirm));
-        const instant = investorState.instantReceiverAffirmationProof(investorKeys, await pathOf(investorState), { settlementRef, legId: 0 }, leg, { assetId });
+        const instant = investorState.instantReceiverAffirmationProof(investorKeys, await pathOf(investorState), { settlementRef, legId: 0 }, leg, check);
         await submitAndCommit(investorState, () => investor.instantReceiverAffirmation(instant));
         // The issuer affirmed the ordinary way, so it still updates its counter.
         // A proof's legRef() is the leg it is for, in the form the builders take.
@@ -169,8 +176,8 @@ async function main() {
     // rejects the whole settlement: it is not a harmless undo. The issuer never affirmed, so
     // nothing else is owed.
     {
-        const { settlementRef, leg } = await createSettlement('Receiver revert', 100n);
-        const affirm = investorState.receiverAffirmationProof(investorKeys, await pathOf(investorState), { settlementRef, legId: 0 }, leg, { assetId });
+        const { settlementRef, leg, check } = await createSettlement('Receiver revert', 100n);
+        const affirm = investorState.receiverAffirmationProof(investorKeys, await pathOf(investorState), { settlementRef, legId: 0 }, leg, check);
         await submitAndCommit(investorState, () => investor.receiverAffirmation(affirm));
         const revert = investorState.receiverRevertAffirmationProof(investorKeys, await pathOf(investorState), affirm.legRef(), leg, { assetId });
         await submitAndCommit(investorState, () => investor.receiverRevert(revert));
@@ -180,10 +187,10 @@ async function main() {
     // 3. The investor affirms the ordinary way, then the issuer's instant affirmation executes
     // the settlement and debits the issuer, with no counter update. The investor then claims.
     {
-        const { settlementRef, leg } = await createSettlement('Instant sender', 200n);
-        const affirm = investorState.receiverAffirmationProof(investorKeys, await pathOf(investorState), { settlementRef, legId: 0 }, leg, { assetId });
+        const { settlementRef, leg, check } = await createSettlement('Instant sender', 200n);
+        const affirm = investorState.receiverAffirmationProof(investorKeys, await pathOf(investorState), { settlementRef, legId: 0 }, leg, check);
         await submitAndCommit(investorState, () => investor.receiverAffirmation(affirm));
-        const instant = issuerState.instantSenderAffirmationProof(issuerKeys, await pathOf(issuerState), { settlementRef, legId: 0 }, leg, { assetId });
+        const instant = issuerState.instantSenderAffirmationProof(issuerKeys, await pathOf(issuerState), { settlementRef, legId: 0 }, leg, check);
         await submitAndCommit(issuerState, () => issuer.instantSenderAffirmation(instant));
         const claim = investorState.receiverClaimProof(investorKeys, await pathOf(investorState), affirm.legRef(), leg, { assetId });
         await submitAndCommit(investorState, () => investor.receiverClaim(claim));
@@ -194,9 +201,9 @@ async function main() {
     // `NotLastPendingAffirmation`. A refusal is `TransactionRefused`, never `Chain`, so
     // submitAndCommit discards the pending update and the state is as it was.
     {
-        const { settlementRef, leg } = await createSettlement('Refused instant', 50n);
+        const { settlementRef, leg, check } = await createSettlement('Refused instant', 50n);
         const balance = investorState.balance();
-        const instant = investorState.instantReceiverAffirmationProof(investorKeys, await pathOf(investorState), { settlementRef, legId: 0 }, leg, { assetId });
+        const instant = investorState.instantReceiverAffirmationProof(investorKeys, await pathOf(investorState), { settlementRef, legId: 0 }, leg, check);
         /** @type {any} */
         let refusal;
         try {

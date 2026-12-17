@@ -429,6 +429,7 @@ fn dump_receiver_fixtures() {
             LegCheck {
                 asset_id: asset.asset_id,
                 amount: Some(LEG_AMOUNT),
+                ..LegCheck::default()
             },
         )
         .expect("receiver revert proof");
@@ -532,6 +533,7 @@ fn dump_sender_fixtures() {
             LegCheck {
                 asset_id: asset.asset_id,
                 amount: Some(LEG_AMOUNT),
+                ..LegCheck::default()
             },
             &[],
         )

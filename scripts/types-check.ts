@@ -319,7 +319,7 @@ const partyRole: LegRole | undefined = leg.identifyRole(keys);
 // @ts-expect-error the account may be neither party
 const roleSet: 'Sender' | 'Receiver' = leg.identifyRole(keys);
 // The leg proofs take the leg as one LegRefLike `{ settlementRef, legId }` (`settlementRef` any
-// BytesLike) and the check values as one LegCheck `{ assetId, amount? }`.
+// BytesLike) and the check values as one LegCheck `{ assetId, amount?, sender?, receiver? }`.
 const settlementRef: BytesLike = '0x' + '00'.repeat(32);
 const settlementRefBytes = new Uint8Array(32);
 const legRef: LegRefLike = { settlementRef, legId: 0 };
@@ -346,6 +346,11 @@ derived.senderCounterUpdateProof(keys, accountPath, legRef, leg, { assetId: 1, a
 derived.senderRevertAffirmationProof(keys, accountPath, legRef, leg, { assetId: 1, amount: '10' });
 derived.receiverAffirmationProof(keys, accountPath, legRef, leg, { assetId: 1, amount: 10 });
 derived.receiverClaimProof(keys, accountPath, legRef, leg, { assetId: 1, amount: undefined });
+const counterparty = keys.publicKeys().encryptionPublicKey();
+derived.senderAffirmationProof(keys, accountPath, legRef, leg, { assetId: 1, amount: 10n, receiver: counterparty });
+derived.receiverAffirmationProof(keys, accountPath, legRef, leg, { assetId: 1, sender: counterparty.toHex(), receiver: null });
+// @ts-expect-error a party is an encryption public key, not an account public key
+derived.senderAffirmationProof(keys, accountPath, legRef, leg, { assetId: 1, receiver: keys.publicKeys().accountPublicKey() });
 const instantSend: InstantSenderAffirmationProof = derived.instantSenderAffirmationProof(keys, accountPath, legRef, leg, legCheck);
 const instantSendKind: TransitionKind = instantSend.updateKind();
 const instantReceive: InstantReceiverAffirmationProof = derived.instantReceiverAffirmationProof(keys, accountPath, legRef, leg, legCheck);

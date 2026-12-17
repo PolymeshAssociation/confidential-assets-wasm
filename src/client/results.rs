@@ -646,6 +646,7 @@ mod tests {
         let check = || LegCheck {
             asset_id: asset.asset_id,
             amount: None,
+            ..LegCheck::default()
         };
         let send = AccountAssetState::new(sender.state.clone())
             .instant_sender_affirmation(

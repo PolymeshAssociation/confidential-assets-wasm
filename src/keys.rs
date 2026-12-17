@@ -26,7 +26,7 @@ use crate::convert::{
     parse_u16, parse_u32, parse_u8, parse_uint,
 };
 use crate::core::codec::{decode_exact, decode_exact_with, hex_decode_with};
-use crate::core::decrypt::{decrypt_as_mediator_or_auditor, decrypts_amount_as};
+use crate::core::decrypt::{decrypt_as_mediator_or_auditor, decrypts_as, LegValue};
 use crate::core::parse::{uint_error, ACCOUNT_RANGE, MNEMONIC_WORDS};
 use crate::{
     AccountAssetRegistration, AccountAssetState, DidLike, LegCheck, MediatorAffirmationProof,
@@ -446,7 +446,7 @@ impl AccountKeys {
             } => idx,
             _ => return Err(not_mediator()),
         };
-        check_leg(&leg, check)?;
+        check_leg(&leg.into(), check)?;
 
         let med_enc = leg_enc.mediator_encryption(key_index).map_err(|e| {
             WasmError::decrypt_failed(format!("Failed to get mediator encryption: {}", e))
@@ -474,8 +474,9 @@ impl AccountKeys {
     ///
     /// A leg whose asset ID is hidden is `InvalidInput`. `mediator_index` is the mediator's
     /// position in the leg's mediators, which the chain holds and the leg doesn't. The leg's public
-    /// asset ID is checked against `check.asset_id`, then `check.amount`, if given, against the
-    /// leg's amount under the account's encryption key ([`decrypts_amount_as`]). `ctx` is the
+    /// asset ID is checked against `check.asset_id`, then `check.amount`, `check.sender` and
+    /// `check.receiver`, if given, against the leg's under the account's encryption key
+    /// ([`decrypts_as`]). `ctx` is the
     /// proof context, from [`crate::settlement::proof_context`].
     pub(crate) fn revealed_asset_mediator_affirmation(
         &self,
@@ -496,11 +497,24 @@ impl AccountKeys {
             })?;
         check_revealed_asset_id(asset_id, check)?;
         if let Some(amount) = check.amount {
-            if !decrypts_amount_as(leg_enc, &self.inner.enc, amount)? {
+            if !decrypts_as(leg_enc, &self.inner.enc, LegValue::Amount(amount))? {
                 return Err(WasmError::amount_mismatch(
                     "The leg's amount, decrypted with these keys, isn't check.amount: the amount \
                      differs, or the keys aren't the asset's",
                 ));
+            }
+        }
+        for (party, value) in [
+            ("sender", check.sender.map(LegValue::Sender)),
+            ("receiver", check.receiver.map(LegValue::Receiver)),
+        ] {
+            if let Some(value) = value {
+                if !decrypts_as(leg_enc, &self.inner.enc, value)? {
+                    return Err(WasmError::party_mismatch(format!(
+                        "The leg's {party}, decrypted with these keys, isn't check.{party}: the \
+                         {party} differs, or the keys aren't the asset's"
+                    )));
+                }
             }
         }
         NativeMediatorAffirmationProof::new_revealed_with_context(
@@ -716,9 +730,10 @@ impl AccountKeys {
     /// * `legEnc` - The encrypted settlement leg.
     /// * `accept` - `true` to accept the leg, `false` to reject it. Only a boolean: `"true"`,
     ///   `1` or a Codec throws `InvalidInput`.
-    /// * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
-    ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
-    ///   `null` or `undefined`), the leg's amount.
+    /// * `check` - What the decrypted leg must hold, a `LegCheck`
+    ///   `{ assetId, amount?, sender?, receiver? }`: `assetId`, an integer from 0 to 2^32 - 1, must
+    ///   be the leg's asset, and each of `amount`, a `BalanceLike`, and `sender` and `receiver`,
+    ///   each an `EncryptionPublicKeyLike`, if given (not `null` or `undefined`), the leg's.
     /// * `submitter` - The account that signs the bundle's `executeInstantSettlement` (see
     ///   `InstantSettlementProofBuilder`), an `AccountIdLike`: its 32-byte account ID or its SS58
     ///   address. Leave it out for an affirmation submitted on its own.
@@ -737,7 +752,8 @@ impl AccountKeys {
     ///   `revealedAssetMediatorAffirmationProof`.
     /// * Throws `DecryptFailed` if the account is a mediator but the leg doesn't decrypt, which a
     ///   leg the chain accepted can't cause.
-    /// * Throws `AssetMismatch` or `AmountMismatch` if the asset ID or amount does not match.
+    /// * Throws `AssetMismatch`, `AmountMismatch` or `PartyMismatch` if the asset ID, the amount,
+    ///   or the sender or receiver does not match.
     /// * Throws `ProofFailed` if proof generation fails.
     ///
     /// # Example
@@ -784,10 +800,10 @@ impl AccountKeys {
     ///   instant settlement, whose legs take the asset's mediators when it executes, it is
     ///   `AssetState.mediatorIndex()` of the asset's current state.
     /// * `accept` - `true` to accept the leg, `false` to reject it. Only a boolean.
-    /// * `check` - What the leg must hold, `{ assetId, amount? }`, as `mediatorAffirmationProof`
-    ///   takes it. `assetId` is checked against the leg's public asset ID. `amount`, if given,
-    ///   is checked against the leg's amount under the account's encryption key, one of the
-    ///   asset's, in the same time whatever the amount.
+    /// * `check` - What the leg must hold, a `LegCheck`, as `mediatorAffirmationProof` takes it.
+    ///   `assetId` is checked against the leg's public asset ID. `amount`, `sender` and
+    ///   `receiver`, if given, are checked against the leg's under the account's encryption key,
+    ///   one of the asset's, in the same time whatever the amount.
     /// * `submitter` - The account that signs the bundle's `executeInstantSettlement`, an
     ///   `AccountIdLike`. Leave it out for an affirmation submitted on its own.
     ///
@@ -801,6 +817,8 @@ impl AccountKeys {
     /// * Throws `AmountMismatch` if `check.amount` is given and the account's encryption key
     ///   doesn't decrypt the leg's amount as `check.amount`: the amount differs, or the key isn't
     ///   one of the asset's.
+    /// * Throws `PartyMismatch` if `check.sender` or `check.receiver` is given and the account's
+    ///   encryption key doesn't decrypt the leg's as it, for the same reasons.
     /// * Throws `ProofFailed` if proof generation fails.
     ///
     /// The account and its index are checked only by the chain: a proof from an account that

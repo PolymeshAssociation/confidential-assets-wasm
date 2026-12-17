@@ -209,7 +209,8 @@ await transact(state, 'senderAffirmation', () =>
     senderPath,
     { settlementRef: created.settlementRef, legId: 0 },
     leg,
-    { assetId, amount: 250n }, // the leg must be for this asset and amount
+    // the leg must be for this asset, amount and receiver
+    { assetId, amount: 250n, receiver: receiverPublicKeys.encryptionPublicKey() },
   ),
 );
 

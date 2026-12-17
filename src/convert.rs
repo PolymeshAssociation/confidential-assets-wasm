@@ -375,14 +375,24 @@ pub fn parse_leg_ref(v: &JsValue) -> WasmResult<LegRef> {
     Ok(LegRef::new(settlement_ref, leg_id))
 }
 
-/// A leg proof builder's `check` argument, a `LegCheck` `{ assetId, amount? }`: a
-/// [`PlainObject`] whose `assetId` is read as [`parse_u32`] reads one, and whose optional
-/// `amount` as [`parse_balance`] reads one.
+/// A leg proof builder's `check` argument, a `LegCheck`
+/// `{ assetId, amount?, sender?, receiver? }`: a [`PlainObject`] whose `assetId` is read as
+/// [`parse_u32`] reads one, its optional `amount` as [`parse_balance`] reads one, and its optional
+/// `sender` and `receiver` as [`parse_encryption_public_key`] reads one. Any other property is
+/// `InvalidInput`: a misspelled field would otherwise be a check that is silently skipped.
 pub fn parse_leg_check(v: &JsValue) -> WasmResult<LegCheck> {
-    let check = PlainObject::parse(v, "check", "{ assetId, amount? }")?;
+    let check = PlainObject::parse(v, "check", "{ assetId, amount?, sender?, receiver? }")?;
+    check.only(&["assetId", "amount", "sender", "receiver"])?;
     let asset_id = check.required("assetId", |v| parse_u32(v, "assetId"))?;
     let amount = check.optional("amount", |v| parse_balance(v, "amount"))?;
-    Ok(LegCheck { asset_id, amount })
+    let sender = check.optional("sender", parse_encryption_public_key)?;
+    let receiver = check.optional("receiver", parse_encryption_public_key)?;
+    Ok(LegCheck {
+        asset_id,
+        amount,
+        sender,
+        receiver,
+    })
 }
 
 /// An identity as `0x` + lowercase hex.
@@ -484,7 +494,8 @@ pub fn is_non_array_object(v: &JsValue) -> bool {
 
 /// An object argument whose fields are read with `Reflect.get`: an options object such as
 /// `DecryptOptions`, `legRef`, `check` or `ObservedTransition`, or the object form of a key type
-/// (`{ accountPublicKey, encryptionPublicKey }`). Other properties are ignored.
+/// (`{ accountPublicKey, encryptionPublicKey }`). Other properties are ignored, unless
+/// [`PlainObject::only`] rejects them.
 ///
 /// It must be a plain object: one whose prototype is `null` (`Object.create(null)`) or has the
 /// prototype `null`: `Object.prototype`, of this realm or of another (a `vm` context, an
@@ -544,6 +555,26 @@ impl PlainObject {
         example: &str,
     ) -> WasmResult<Option<PlainObject>> {
         optional(v, |v| PlainObject::parse(v, name, example))
+    }
+
+    /// Checks that the object has no property of its own but `fields`: any other, a symbol
+    /// included, is `InvalidInput` naming it.
+    pub fn only(&self, fields: &[&str]) -> WasmResult<()> {
+        let invalid =
+            |reason: String| WasmError::invalid_input(format!("Invalid {}: {}", self.name, reason));
+        let keys = js_sys::Reflect::own_keys(&self.object)
+            .map_err(|_| invalid("reading its properties threw".into()))?;
+        match keys.iter().find(|key| {
+            !key.as_string()
+                .is_some_and(|key| fields.contains(&key.as_str()))
+        }) {
+            Some(key) => Err(invalid(format!(
+                "unknown field {}; its fields are {}",
+                describe(&key),
+                fields.join(", ")
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// The field `field` read with `parse`. An absent field is given to `parse` as it is, so
