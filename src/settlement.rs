@@ -1502,9 +1502,18 @@ mod tests {
 
     /// A leg of `amount` of `asset` with its asset ID revealed, which `LegBuilder` doesn't build.
     fn encrypt_revealed_leg(asset: &AssetState, amount: u64) -> SettlementLegEncrypted {
+        encrypt_revealed_leg_between(&new_keys(), &new_keys(), asset, amount)
+    }
+
+    fn encrypt_revealed_leg_between(
+        sender: &AccountKeys,
+        receiver: &AccountKeys,
+        asset: &AssetState,
+        amount: u64,
+    ) -> SettlementLegEncrypted {
         let mut leg = LegBuilder::new(
-            &new_keys().public_keys(),
-            &new_keys().public_keys(),
+            &sender.public_keys(),
+            &receiver.public_keys(),
             asset,
             JsValue::from_f64(amount as f64).unchecked_into(),
         )
@@ -1529,7 +1538,7 @@ mod tests {
         ])
     }
 
-    /// `{ assetId, amount? }`.
+    /// A `LegCheck` of the asset and, if given, the amount.
     fn leg_check(asset_id: u32, amount: Option<u64>) -> JsValue {
         let mut fields = vec![("assetId", JsValue::from(asset_id))];
         if let Some(amount) = amount {
@@ -1725,6 +1734,40 @@ mod tests {
             .inner
             .verify_revealed_with_context(&[], mediator_key)
             .is_err());
+    }
+
+    /// `revealedAssetMediatorAffirmationProof` checks each party `check` names, under the
+    /// account's key.
+    #[wasm_bindgen_test]
+    fn revealed_asset_mediator_affirmation_checks_the_parties() {
+        let (mediator, sender, receiver) = (new_keys(), new_keys(), new_keys());
+        let asset = asset_with_mediator(&mediator);
+        let leg = encrypt_revealed_leg_between(&sender, &receiver, &asset, 100);
+        let build =
+            |keys: &AccountKeys, parties: &[(&str, &AccountKeys)]| {
+                let mut check = vec![("assetId", JsValue::from(7))];
+                check.extend(parties.iter().map(|(field, keys)| {
+                    (*field, keys.public_keys().encryption_public_key().into())
+                }));
+                keys.revealed_asset_mediator_affirmation_proof(
+                    some_leg_ref(),
+                    &leg,
+                    JsValue::from(0),
+                    JsValue::TRUE,
+                    object(&check),
+                    None,
+                )
+                .map(drop)
+                .map_err(|e| dart_error(e).0)
+            };
+        let mismatch = Err("PartyMismatch".to_string());
+        assert_eq!(
+            build(&mediator, &[("sender", &sender), ("receiver", &receiver)]),
+            Ok(())
+        );
+        assert_eq!(build(&mediator, &[("sender", &receiver)]), mismatch);
+        assert_eq!(build(&mediator, &[("receiver", &sender)]), mismatch);
+        assert_eq!(build(&new_keys(), &[("sender", &sender)]), mismatch);
     }
 
     /// `AssetState.mediatorIndex` is each mediator's position in the asset's mediator set, and

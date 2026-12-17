@@ -60,6 +60,8 @@ error_codes! {
     AssetMismatch => asset_mismatch,
     /// A settlement leg has a different amount than expected.
     AmountMismatch => amount_mismatch,
+    /// A settlement leg has a different sender or receiver than expected, or hides it.
+    PartyMismatch => party_mismatch,
     /// The key isn't a mediator of the leg.
     NotMediator => not_mediator,
     /// The state has no pending update to commit or roll back.

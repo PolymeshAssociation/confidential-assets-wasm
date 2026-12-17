@@ -66,12 +66,16 @@ export interface LegRefLike {
     /** The leg's index in the settlement, an integer from 0 to 255. */
     legId: number;
 }
-/** What a leg proof builder checks the decrypted leg against. It must be a plain object; other properties are ignored. */
+/** What a leg proof builder checks the decrypted leg against. Take the values from what the user agreed to, not from the decrypted leg. A key that is not a point on the curve throws `DecodeFailed`. It must be a plain object; other properties are ignored. */
 export interface LegCheck {
     /** The leg's asset, an integer from 0 to 2^32 - 1: a leg of another asset throws `AssetMismatch`. */
     assetId: number;
     /** The leg's amount: a leg with another amount throws `AmountMismatch`. `null`, `undefined` or absent skips the check. */
     amount?: BalanceLike | null;
+    /** The sender's encryption public key: a leg with another sender, or one that hides its sender from these keys, throws `PartyMismatch`. `null`, `undefined` or absent skips the check. */
+    sender?: EncryptionPublicKeyLike | null;
+    /** The receiver's encryption public key: a leg with another receiver, or one that hides its receiver from these keys, throws `PartyMismatch`. `null`, `undefined` or absent skips the check. */
+    receiver?: EncryptionPublicKeyLike | null;
 }
 /** The options of `tryDecryptAsMediatorOrAuditor`, on `SettlementLegEncrypted` and `SettlementLegsEncrypted`. It must be a plain object. `null` and `undefined`, for the object or any field, mean the option is absent; other properties are ignored. */
 export interface DecryptOptions {

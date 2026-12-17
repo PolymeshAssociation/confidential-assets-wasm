@@ -78,6 +78,21 @@ fn check(asset_id: u32, amount: Option<u64>) -> JsValue {
     check_js(asset_id, amount.map_or(JsValue::UNDEFINED, bigint))
 }
 
+/// The encryption public key of account `account`, as its hex.
+fn enc_key(account: u32) -> JsValue {
+    JsValue::from_str(&keys(account).public_keys().encryption_public_key().to_hex())
+}
+
+/// The `LegCheck` of a leg of `AMOUNT` from account `sender` to account `receiver`.
+fn check_parties(sender: u32, receiver: u32) -> JsValue {
+    object(&[
+        ("assetId", JsValue::from(ASSET_ID)),
+        ("amount", bigint(AMOUNT)),
+        ("sender", enc_key(sender)),
+        ("receiver", enc_key(receiver)),
+    ])
+}
+
 /// Account `account` of the fixture mnemonic: 0 is the leg's sender, 1 its receiver, and 2 the
 /// mediator of the `sender_affirmed/` leg.
 fn keys(account: u32) -> AccountKeys {
@@ -259,6 +274,18 @@ fn assert_checks_like(side: &Side, build: Build, twin: Build) {
         (other, good_ref(), wrong_asset(), "DecryptFailed"),
         (side.account, good_ref(), wrong_asset(), "AssetMismatch"),
         (side.account, good_ref(), wrong_amount(), "AmountMismatch"),
+        (
+            side.account,
+            good_ref(),
+            check_parties(2, 1),
+            "PartyMismatch",
+        ),
+        (
+            side.account,
+            good_ref(),
+            check_parties(0, 2),
+            "PartyMismatch",
+        ),
     ];
     for (account, leg_ref, check, expected) in cases {
         let mut state = (side.state)();
@@ -282,6 +309,34 @@ fn assert_checks_like(side: &Side, build: Build, twin: Build) {
             !state.has_pending_state(),
             "{expected}: no proof was started"
         );
+    }
+}
+
+/// The sender and the receiver each affirm a leg whose `check` names its parties, and neither
+/// affirms one whose `check` names another counterparty.
+#[wasm_bindgen_test]
+fn affirmations_check_the_parties() {
+    let sender: Build = |s, k, p, r, l, c| s.sender_affirmation_proof(k, p, r, l, c).map(drop);
+    let receiver: Build = |s, k, p, r, l, c| s.receiver_affirmation_proof(k, p, r, l, c).map(drop);
+    for (side, build, other) in [
+        (SENDER, sender, check_parties(0, 2)),
+        (RECEIVER, receiver, check_parties(2, 1)),
+    ] {
+        let mut state = (side.state)();
+        let mut run = |check| {
+            let keys = keys(side.account);
+            build(
+                &mut state,
+                &keys,
+                &(side.path)(),
+                (side.leg_ref)(),
+                &(side.leg)(),
+                check,
+            )
+        };
+        let (code, _) = dart_error(run(other).unwrap_err());
+        assert_eq!(code, "PartyMismatch");
+        run(check_parties(0, 1)).unwrap();
     }
 }
 
@@ -999,6 +1054,20 @@ fn leg_args_are_parsed_strictly() {
         assert_eq!(build(leg_ref(), check), Ok(()));
     }
 
+    for check in [
+        js("({ assetId: 0, sender: null, receiver: undefined })"),
+        check_parties(0, 1),
+        object(&[
+            ("assetId", JsValue::from(ASSET_ID)),
+            (
+                "sender",
+                keys(0).public_keys().encryption_public_key().into(),
+            ),
+        ]),
+    ] {
+        assert_eq!(build(leg_ref(), check), Ok(()));
+    }
+
     // `legRef`: v0.1's positional `settlementRef` lands here, and is rejected.
     assert_eq!(
         build(JsValue::from_str(settlement_ref), good_check()),
@@ -1063,11 +1132,11 @@ fn leg_args_are_parsed_strictly() {
     // shape fails earlier; a number here is rejected.
     assert_eq!(
         build(leg_ref(), JsValue::from(ASSET_ID)),
-        invalid("Invalid check: expected an object such as { assetId, amount? }, not 0")
+        invalid("Invalid check: expected an object such as { assetId, amount?, sender?, receiver? }, not 0")
     );
     assert_eq!(
         build(leg_ref(), JsValue::UNDEFINED),
-        invalid("Invalid check: expected an object such as { assetId, amount? }, not undefined")
+        invalid("Invalid check: expected an object such as { assetId, amount?, sender?, receiver? }, not undefined")
     );
     assert_eq!(
         build(leg_ref(), js("({ amount: 250n })")),
@@ -1080,6 +1149,15 @@ fn leg_args_are_parsed_strictly() {
     let (code, message) = build(leg_ref(), js("({ assetId: 0, amount: -1 })")).unwrap_err();
     assert_eq!(code, "InvalidInput");
     assert!(message.starts_with("Invalid amount: "), "{message}");
+    for field in ["sender", "receiver"] {
+        let check = js(&format!("({{ assetId: 0, {field}: 5 }})"));
+        let (code, message) = build(leg_ref(), check).unwrap_err();
+        assert_eq!(code, "InvalidInput");
+        assert!(
+            message.starts_with(&format!("Invalid {field}: ")),
+            "{message}"
+        );
+    }
 }
 
 /// `mediatorAffirmationProof` parses its arguments in order, before decrypting: `legRef`, then
@@ -1117,4 +1195,8 @@ fn mediator_checks_arguments_before_decrypting() {
         (code.as_str(), message.as_str()),
         ("AmountMismatch", "Settlement leg amount does not match")
     );
+    for parties in [check_parties(2, 1), check_parties(0, 2)] {
+        let (code, _) = run(2, affirmed_leg_ref(), JsValue::TRUE, parties);
+        assert_eq!(code, "PartyMismatch");
+    }
 }

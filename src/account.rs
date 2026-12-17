@@ -6,7 +6,7 @@ use polymesh_dart::{
     AccountState as NativeAccountState, AccountStateCommitment, AccountStateNullifier,
     AssetMintingProof as NativeAssetMintingProof, Balance, DecryptedLeg as NativeDecryptedLeg,
     InstantReceiverAffirmationProof as NativeInstantReceiverAffirmationProof,
-    InstantSenderAffirmationProof as NativeInstantSenderAffirmationProof, Leg as NativeLeg,
+    InstantSenderAffirmationProof as NativeInstantSenderAffirmationProof,
     LegEncrypted as NativeLegEncrypted, LegRef,
     ReceiverAffirmationProof as NativeReceiverAffirmationProof,
     ReceiverClaimProof as NativeReceiverClaimProof,
@@ -15,7 +15,7 @@ use polymesh_dart::{
     SenderCounterUpdateProof as NativeSenderCounterUpdateProof,
     SenderRevertAffirmationProof as NativeSenderRevertAffirmationProof,
 };
-use polymesh_dart::{AssetId, LegRole};
+use polymesh_dart::{AssetId, EncryptionPublicKey, LegRole};
 use rand::rngs::OsRng;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -341,16 +341,21 @@ pub(crate) fn commitment_hex_of(commitment: &AccountStateCommitment) -> String {
     hex_encode(&commitment.encode())
 }
 
-/// What a leg proof builder checks the decrypted leg against: its asset, and its amount if one is
-/// given. JavaScript passes it as a `LegCheck`, `{ assetId, amount? }`, which
-/// [`crate::convert::parse_leg_check`] reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a leg proof builder checks the decrypted leg against: its asset, and its amount, sender and
+/// receiver if they are given. JavaScript passes it as a `LegCheck`,
+/// `{ assetId, amount?, sender?, receiver? }`, which [`crate::convert::parse_leg_check`] reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LegCheck {
     /// The leg's asset: any other is `AssetMismatch`.
     pub asset_id: AssetId,
     /// The leg's amount, if the caller gives one: any other is `AmountMismatch`. With `None` the
     /// leg's amount is taken as it is.
     pub amount: Option<Balance>,
+    /// The sender's encryption public key, if the caller gives one: any other, or a sender the leg
+    /// hides from the keys that decrypt it, is `PartyMismatch`.
+    pub sender: Option<EncryptionPublicKey>,
+    /// The receiver's encryption public key, checked as `sender` is.
+    pub receiver: Option<EncryptionPublicKey>,
 }
 
 /// The messages of a leg check's `AssetMismatch` and `AmountMismatch` errors.
@@ -436,14 +441,16 @@ fn prepare_leg(
     let leg = decrypt_as_role(leg_enc, keys, expected)?.ok_or_else(|| {
         WasmError::decrypt_failed(format!("The keys are not the leg's {:?}", expected))
     })?;
-    check_leg_with(leg.asset_id, leg.amount, check, kind.mismatch)?;
+    check_leg_with(&leg, check, kind.mismatch)?;
     Ok(leg)
 }
 
 /// Checks a decrypted leg against `check`: `AssetMismatch` if its asset is not `check.asset_id`,
-/// then, if `check.amount` is given, `AmountMismatch` if the leg's amount differs.
-pub(crate) fn check_leg(leg: &NativeLeg, check: LegCheck) -> WasmResult<()> {
-    check_leg_with(leg.asset_id, leg.amount, check, &LEG_MISMATCH)
+/// then, if `check.amount` is given, `AmountMismatch` if the leg's amount differs, then, for each
+/// of `check.sender` and `check.receiver` that is given, `PartyMismatch` if the leg's party
+/// differs or is hidden.
+pub(crate) fn check_leg(leg: &NativeDecryptedLeg, check: LegCheck) -> WasmResult<()> {
+    check_leg_with(leg, check, &LEG_MISMATCH)
 }
 
 /// Checks the public asset ID of a leg whose asset ID is revealed: `AssetMismatch` if it is not
@@ -456,16 +463,26 @@ pub(crate) fn check_revealed_asset_id(asset_id: AssetId, check: LegCheck) -> Was
 }
 
 fn check_leg_with(
-    asset_id: AssetId,
-    amount: Balance,
+    leg: &NativeDecryptedLeg,
     check: LegCheck,
     messages: &MismatchMessages,
 ) -> WasmResult<()> {
-    if asset_id != check.asset_id {
+    if leg.asset_id != check.asset_id {
         return Err(WasmError::asset_mismatch(messages.asset));
     }
-    if check.amount.is_some_and(|expected| amount != expected) {
+    if check.amount.is_some_and(|expected| leg.amount != expected) {
         return Err(WasmError::amount_mismatch(messages.amount));
+    }
+    for (party, expected, actual) in [
+        ("sender", check.sender, leg.sender),
+        ("receiver", check.receiver, leg.receiver),
+    ] {
+        if expected.is_some() && actual != expected {
+            return Err(WasmError::party_mismatch(match actual {
+                Some(_) => format!("Settlement leg {} does not match", party),
+                None => format!("Settlement leg hides its {} from these keys", party),
+            }));
+        }
     }
     Ok(())
 }
@@ -915,9 +932,10 @@ impl AccountAssetState {
     ///   with an optional `0x`/`0X` prefix, and `legId` the leg's index in the settlement, an
     ///   integer from 0 to 255.
     /// * `legEnc` - The encrypted settlement leg.
-    /// * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
-    ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
-    ///   `null` or `undefined`), the leg's amount.
+    /// * `check` - What the decrypted leg must hold, a `LegCheck`
+    ///   `{ assetId, amount?, sender?, receiver? }`: `assetId`, an integer from 0 to 2^32 - 1, must
+    ///   be the leg's asset, and each of `amount`, a `BalanceLike`, and `sender` and `receiver`,
+    ///   each an `EncryptionPublicKeyLike`, if given (not `null` or `undefined`), the leg's.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
@@ -925,6 +943,8 @@ impl AccountAssetState {
     /// * Throws `DecryptFailed` if the keys can't decrypt the leg as its sender.
     /// * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
     /// * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
+    /// * Throws `PartyMismatch` if `check.sender` or `check.receiver` is given and isn't the leg's,
+    ///   or the leg hides it from this account.
     /// * Throws `ProofFailed` if proof generation fails.
     ///
     /// # Example
@@ -939,7 +959,7 @@ impl AccountAssetState {
     ///   path,
     ///   { settlementRef, legId: 0 },
     ///   encryptedLeg,
-    ///   { assetId }, // no amount: take the leg's
+    ///   { assetId, amount, receiver }, // as agreed, not read from the leg
     /// );
     ///
     /// const results = await sender.senderAffirmation(senderProof);
@@ -975,9 +995,10 @@ impl AccountAssetState {
     ///   with an optional `0x`/`0X` prefix, and `legId` the leg's index in the settlement, an
     ///   integer from 0 to 255.
     /// * `legEnc` - The encrypted settlement leg.
-    /// * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
-    ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
-    ///   `null` or `undefined`), the leg's amount.
+    /// * `check` - What the decrypted leg must hold, a `LegCheck`
+    ///   `{ assetId, amount?, sender?, receiver? }`: `assetId`, an integer from 0 to 2^32 - 1, must
+    ///   be the leg's asset, and each of `amount`, a `BalanceLike`, and `sender` and `receiver`,
+    ///   each an `EncryptionPublicKeyLike`, if given (not `null` or `undefined`), the leg's.
     ///
     /// Submit the proof with `PolymeshSigner.senderCounterUpdate()`.
     ///
@@ -987,6 +1008,8 @@ impl AccountAssetState {
     /// * Throws `DecryptFailed` if the keys can't decrypt the leg as its sender.
     /// * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
     /// * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
+    /// * Throws `PartyMismatch` if `check.sender` or `check.receiver` is given and isn't the leg's,
+    ///   or the leg hides it from this account.
     /// * Throws `ProofFailed` if proof generation fails.
     ///
     /// # Example
@@ -1059,9 +1082,10 @@ impl AccountAssetState {
     ///   with an optional `0x`/`0X` prefix, and `legId` the leg's index in the settlement, an
     ///   integer from 0 to 255.
     /// * `legEnc` - The encrypted settlement leg.
-    /// * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
-    ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
-    ///   `null` or `undefined`), the leg's amount.
+    /// * `check` - What the decrypted leg must hold, a `LegCheck`
+    ///   `{ assetId, amount?, sender?, receiver? }`: `assetId`, an integer from 0 to 2^32 - 1, must
+    ///   be the leg's asset, and each of `amount`, a `BalanceLike`, and `sender` and `receiver`,
+    ///   each an `EncryptionPublicKeyLike`, if given (not `null` or `undefined`), the leg's.
     ///
     /// Submit the proof with `PolymeshSigner.senderRevert()`.
     ///
@@ -1071,6 +1095,8 @@ impl AccountAssetState {
     /// * Throws `DecryptFailed` if the keys can't decrypt the leg as its sender.
     /// * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
     /// * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
+    /// * Throws `PartyMismatch` if `check.sender` or `check.receiver` is given and isn't the leg's,
+    ///   or the leg hides it from this account.
     /// * Throws `ProofFailed` if proof generation fails.
     ///
     /// # Example
@@ -1129,9 +1155,10 @@ impl AccountAssetState {
     ///   with an optional `0x`/`0X` prefix, and `legId` the leg's index in the settlement, an
     ///   integer from 0 to 255.
     /// * `legEnc` - The encrypted settlement leg.
-    /// * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
-    ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
-    ///   `null` or `undefined`), the leg's amount.
+    /// * `check` - What the decrypted leg must hold, a `LegCheck`
+    ///   `{ assetId, amount?, sender?, receiver? }`: `assetId`, an integer from 0 to 2^32 - 1, must
+    ///   be the leg's asset, and each of `amount`, a `BalanceLike`, and `sender` and `receiver`,
+    ///   each an `EncryptionPublicKeyLike`, if given (not `null` or `undefined`), the leg's.
     ///
     /// Submit the proof with `PolymeshSigner.receiverAffirmation()`.
     ///
@@ -1141,6 +1168,8 @@ impl AccountAssetState {
     /// * Throws `DecryptFailed` if the keys can't decrypt the leg as its receiver.
     /// * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
     /// * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
+    /// * Throws `PartyMismatch` if `check.sender` or `check.receiver` is given and isn't the leg's,
+    ///   or the leg hides it from this account.
     /// * Throws `ProofFailed` if proof generation fails.
     ///
     /// # Example
@@ -1155,7 +1184,7 @@ impl AccountAssetState {
     ///   path,
     ///   { settlementRef, legId: 0 },
     ///   encryptedLeg,
-    ///   { assetId }, // no amount: take the leg's
+    ///   { assetId, amount, sender }, // as agreed, not read from the leg
     /// );
     ///
     /// const results = await receiver.receiverAffirmation(receiverProof);
@@ -1193,9 +1222,10 @@ impl AccountAssetState {
     ///   with an optional `0x`/`0X` prefix, and `legId` the leg's index in the settlement, an
     ///   integer from 0 to 255.
     /// * `legEnc` - The encrypted settlement leg.
-    /// * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
-    ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
-    ///   `null` or `undefined`), the leg's amount.
+    /// * `check` - What the decrypted leg must hold, a `LegCheck`
+    ///   `{ assetId, amount?, sender?, receiver? }`: `assetId`, an integer from 0 to 2^32 - 1, must
+    ///   be the leg's asset, and each of `amount`, a `BalanceLike`, and `sender` and `receiver`,
+    ///   each an `EncryptionPublicKeyLike`, if given (not `null` or `undefined`), the leg's.
     ///
     /// Submit the proof with `PolymeshSigner.receiverClaim()`.
     ///
@@ -1205,6 +1235,8 @@ impl AccountAssetState {
     /// * Throws `DecryptFailed` if the keys can't decrypt the leg as its receiver.
     /// * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
     /// * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
+    /// * Throws `PartyMismatch` if `check.sender` or `check.receiver` is given and isn't the leg's,
+    ///   or the leg hides it from this account.
     /// * Throws `ProofFailed` if proof generation fails.
     ///
     /// # Example
@@ -1294,9 +1326,10 @@ impl AccountAssetState {
     ///   with an optional `0x`/`0X` prefix, and `legId` the leg's index in the settlement, an
     ///   integer from 0 to 255.
     /// * `legEnc` - The encrypted settlement leg.
-    /// * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
-    ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
-    ///   `null` or `undefined`), the leg's amount.
+    /// * `check` - What the decrypted leg must hold, a `LegCheck`
+    ///   `{ assetId, amount?, sender?, receiver? }`: `assetId`, an integer from 0 to 2^32 - 1, must
+    ///   be the leg's asset, and each of `amount`, a `BalanceLike`, and `sender` and `receiver`,
+    ///   each an `EncryptionPublicKeyLike`, if given (not `null` or `undefined`), the leg's.
     ///
     /// # Errors
     /// * Throws `InvalidInput` if `legRef` or `check` isn't a plain object, or one of their fields
@@ -1304,6 +1337,8 @@ impl AccountAssetState {
     /// * Throws `DecryptFailed` if the keys can't decrypt the leg as its receiver.
     /// * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
     /// * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
+    /// * Throws `PartyMismatch` if `check.sender` or `check.receiver` is given and isn't the leg's,
+    ///   or the leg hides it from this account.
     /// * Throws `ProofFailed` if proof generation fails, for example when `counter()` is 0, so
     ///   there is no affirmation to revert.
     ///
@@ -1402,9 +1437,10 @@ impl AccountAssetState {
     ///   with an optional `0x`/`0X` prefix, and `legId` the leg's index in the settlement, an
     ///   integer from 0 to 255.
     /// * `legEnc` - The encrypted settlement leg.
-    /// * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
-    ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
-    ///   `null` or `undefined`), the leg's amount.
+    /// * `check` - What the decrypted leg must hold, a `LegCheck`
+    ///   `{ assetId, amount?, sender?, receiver? }`: `assetId`, an integer from 0 to 2^32 - 1, must
+    ///   be the leg's asset, and each of `amount`, a `BalanceLike`, and `sender` and `receiver`,
+    ///   each an `EncryptionPublicKeyLike`, if given (not `null` or `undefined`), the leg's.
     /// * `submitter` - The account that signs the bundle's `executeInstantSettlement` (see
     ///   `InstantSettlementProofBuilder`), an `AccountIdLike`: its 32-byte account ID or its SS58
     ///   address. Leave it out for a proof submitted on its own.
@@ -1416,6 +1452,8 @@ impl AccountAssetState {
     /// * Throws `DecryptFailed` if the keys can't decrypt the leg as its sender.
     /// * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
     /// * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
+    /// * Throws `PartyMismatch` if `check.sender` or `check.receiver` is given and isn't the leg's,
+    ///   or the leg hides it from this account.
     /// * Throws `ProofFailed` if proof generation fails, for example when the balance is below
     ///   the leg amount.
     ///
@@ -1442,7 +1480,7 @@ impl AccountAssetState {
     ///   path,
     ///   { settlementRef, legId: 0 },
     ///   encryptedLeg,
-    ///   { assetId }, // no amount: take the leg's
+    ///   { assetId, amount, receiver }, // as agreed, not read from the leg
     /// );
     ///
     /// let results;
@@ -1536,9 +1574,10 @@ impl AccountAssetState {
     ///   with an optional `0x`/`0X` prefix, and `legId` the leg's index in the settlement, an
     ///   integer from 0 to 255.
     /// * `legEnc` - The encrypted settlement leg.
-    /// * `check` - What the decrypted leg must hold, `{ assetId, amount? }`: `assetId`, an integer
-    ///   from 0 to 2^32 - 1, must be the leg's asset, and `amount`, a `BalanceLike`, if given (not
-    ///   `null` or `undefined`), the leg's amount.
+    /// * `check` - What the decrypted leg must hold, a `LegCheck`
+    ///   `{ assetId, amount?, sender?, receiver? }`: `assetId`, an integer from 0 to 2^32 - 1, must
+    ///   be the leg's asset, and each of `amount`, a `BalanceLike`, and `sender` and `receiver`,
+    ///   each an `EncryptionPublicKeyLike`, if given (not `null` or `undefined`), the leg's.
     /// * `submitter` - The account that signs the bundle's `executeInstantSettlement` (see
     ///   `InstantSettlementProofBuilder`), an `AccountIdLike`: its 32-byte account ID or its SS58
     ///   address. Leave it out for a proof submitted on its own.
@@ -1550,6 +1589,8 @@ impl AccountAssetState {
     /// * Throws `DecryptFailed` if the keys can't decrypt the leg as its receiver.
     /// * Throws `AssetMismatch` if the leg's asset isn't `check.assetId`.
     /// * Throws `AmountMismatch` if `check.amount` is given and isn't the leg's amount.
+    /// * Throws `PartyMismatch` if `check.sender` or `check.receiver` is given and isn't the leg's,
+    ///   or the leg hides it from this account.
     /// * Throws `ProofFailed` if proof generation fails.
     ///
     /// # Example
@@ -1575,7 +1616,7 @@ impl AccountAssetState {
     ///   path,
     ///   { settlementRef, legId: 0 },
     ///   encryptedLeg,
-    ///   { assetId }, // no amount: take the leg's
+    ///   { assetId, amount, sender }, // as agreed, not read from the leg
     /// );
     ///
     /// let results;
@@ -1900,6 +1941,7 @@ mod tests {
                 LegCheck {
                     asset_id: asset.asset_id,
                     amount: Some(400),
+                    ..LegCheck::default()
                 },
             )
             .expect("receiver revert proof");
@@ -1942,6 +1984,7 @@ mod tests {
         let check = LegCheck {
             asset_id: asset.asset_id,
             amount: Some(400),
+            ..LegCheck::default()
         };
 
         let mut sender = AccountAssetState::new(issuer.state.clone());
@@ -1985,6 +2028,7 @@ mod tests {
                 LegCheck {
                     asset_id: asset.asset_id,
                     amount: Some(400),
+                    ..LegCheck::default()
                 },
                 &[],
             )
@@ -2010,6 +2054,7 @@ mod tests {
                 LegCheck {
                     asset_id: asset.asset_id,
                     amount: None,
+                    ..LegCheck::default()
                 },
                 &[],
             )
@@ -2033,6 +2078,7 @@ mod tests {
             let check = LegCheck {
                 asset_id: asset.asset_id,
                 amount,
+                ..LegCheck::default()
             };
             prepare_leg(&investor.keys, &leg_enc, check, &RECEIVER_AFFIRMATION)
         };
@@ -2045,6 +2091,48 @@ mod tests {
         assert_eq!(prepare(None).expect("no amount to check").amount, 400);
     }
 
+    /// A leg that hides a party from the account is `PartyMismatch` once `check` names that party,
+    /// even by its real key, and decrypts if `check` doesn't. The account's own side is never
+    /// hidden from it.
+    #[test]
+    fn prepare_leg_names_a_hidden_party() {
+        let (ledger, asset, issuer, investor) = setup("issuer", "investor");
+        let (from, to) = (issuer.keys.enc.public, investor.keys.enc.public);
+        let proof = polymesh_dart::SettlementBuilder::<()>::new(b"test")
+            .leg(polymesh_dart::LegBuilder {
+                sender: issuer.keys.public_keys(),
+                receiver: investor.keys.public_keys(),
+                asset: asset.clone(),
+                amount: 400,
+                config: polymesh_dart::LegConfig {
+                    visibility: polymesh_dart::PartyVisibility::OnlyReceiverSeesSender,
+                    ..Default::default()
+                },
+                public_enc_keys: vec![],
+            })
+            .encrypt_and_prove(&mut OsRng, ledger.asset_tree())
+            .expect("settlement proof");
+        let leg_enc = proof.legs[0].leg_enc();
+        let prepare = |keys, kind, sender, receiver| {
+            let check = LegCheck {
+                asset_id: asset.asset_id,
+                amount: Some(400),
+                sender,
+                receiver,
+            };
+            prepare_leg(keys, leg_enc, check, kind).map_err(|e| e.code)
+        };
+
+        let mismatch = Some(ErrorCode::PartyMismatch);
+        let send = |receiver| prepare(&issuer.keys, &SENDER_AFFIRMATION, Some(from), receiver);
+        assert_eq!(send(Some(to)).err(), mismatch);
+        assert_eq!(send(None).expect("no receiver to check").receiver, None);
+
+        let receive = |sender| prepare(&investor.keys, &RECEIVER_AFFIRMATION, sender, Some(to));
+        assert_eq!(receive(Some(from)).expect("matches").sender, Some(from));
+        assert_eq!(receive(Some(to)).err(), mismatch);
+    }
+
     /// `prepare_leg` raises its failures in order: decryption, then the asset ID, then the
     /// amount. The amount comes already parsed: a bad one was rejected at the boundary.
     #[test]
@@ -2054,6 +2142,7 @@ mod tests {
         let wrong = LegCheck {
             asset_id: asset.asset_id + 1,
             amount: Some(399),
+            ..LegCheck::default()
         };
 
         // The issuer is not the receiver: decryption fails before any other check.
@@ -2074,6 +2163,7 @@ mod tests {
         let wrong_amount = LegCheck {
             asset_id: asset.asset_id,
             amount: Some(399),
+            ..LegCheck::default()
         };
         let err = prepare_leg(&issuer.keys, &leg_enc, wrong_amount, &SENDER_AFFIRMATION)
             .expect_err("another amount");
@@ -2087,6 +2177,7 @@ mod tests {
         let check = LegCheck {
             asset_id: asset.asset_id,
             amount: None,
+            ..LegCheck::default()
         };
         let leg = prepare_leg(&issuer.keys, &leg_enc, check, &SENDER_COUNTER_UPDATE)
             .expect("the sender's leg");
@@ -2158,6 +2249,7 @@ mod tests {
         let check = LegCheck {
             asset_id: asset.asset_id,
             amount: Some(400),
+            ..LegCheck::default()
         };
         let mut sender = AccountAssetState::new(issuer.state.clone());
         sender.set_leaf_index(issuer.leaf_index);
@@ -2222,6 +2314,7 @@ mod tests {
         let check = LegCheck {
             asset_id: asset.asset_id,
             amount: None,
+            ..LegCheck::default()
         };
         let p = path(&ledger, &sender);
         let proof = sender
@@ -2252,6 +2345,7 @@ mod tests {
         let check = LegCheck {
             asset_id: asset.asset_id,
             amount: Some(400),
+            ..LegCheck::default()
         };
         let mut state = AccountAssetState::new(issuer.state.clone());
         state.set_leaf_index(issuer.leaf_index);
@@ -2320,6 +2414,7 @@ mod tests {
         let check = LegCheck {
             asset_id: asset.asset_id,
             amount: None,
+            ..LegCheck::default()
         };
         let err = state
             .sender_affirmation(&issuer.keys, &path, &leg_ref, &leg_enc, check)

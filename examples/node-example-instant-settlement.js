@@ -143,14 +143,19 @@ async function main() {
         // The settlement isn't on chain yet: its reference and legs come from the proof.
         const legRef = { settlementRef: settlement.settlementRef(), legId: 0 };
         const leg = required(settlement.encryptedLegs().getLeg(0), 'The settlement leg');
-        const check = { assetId, amount };
+        const check = {
+            assetId,
+            amount,
+            sender: from.keys.publicKeys().encryptionPublicKey(),
+            receiver: to.keys.publicKeys().encryptionPublicKey(),
+        };
 
         // Each party builds its own affirmation, for the same submitter, and hands it to the
         // submitter, which bundles them in any order.
         const builder = new InstantSettlementProofBuilder(settlement);
         builder.addSenderAffirmation(from.state.instantSenderAffirmationProof(from.keys, await pathOf(from.state), legRef, leg, check, submitter));
         builder.addReceiverAffirmation(to.state.instantReceiverAffirmationProof(to.keys, await pathOf(to.state), legRef, leg, check, submitter));
-        builder.addMediatorAffirmation(mediatorKeys.mediatorAffirmationProof(legRef, leg, true, { assetId }, submitter));
+        builder.addMediatorAffirmation(mediatorKeys.mediatorAffirmationProof(legRef, leg, true, check, submitter));
         const proof = builder.build();
 
         let result;

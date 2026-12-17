@@ -691,7 +691,7 @@ impl PolymeshSigner {
     ///     senderPath,
     ///     { settlementRef, legId: 0 },
     ///     encryptedLeg,
-    ///     { assetId }, // no amount: take the leg's
+    ///     { assetId, amount, receiver }, // as agreed, not read from the leg
     /// );
     ///
     /// // Submit affirmation
@@ -952,7 +952,7 @@ impl PolymeshSigner {
     ///     receiverPath,
     ///     { settlementRef, legId: 0 },
     ///     encryptedLeg,
-    ///     { assetId }, // no amount: take the leg's
+    ///     { assetId, amount, sender }, // as agreed, not read from the leg
     /// );
     ///
     /// // Submit affirmation
@@ -1091,7 +1091,7 @@ impl PolymeshSigner {
     ///     path,
     ///     { settlementRef, legId: 0 },
     ///     encryptedLeg,
-    ///     { assetId }, // no amount: take the leg's
+    ///     { assetId, amount, receiver }, // as agreed, not read from the leg
     /// );
     ///
     /// let results;
@@ -1178,7 +1178,7 @@ impl PolymeshSigner {
     ///     path,
     ///     { settlementRef, legId: 0 },
     ///     encryptedLeg,
-    ///     { assetId }, // no amount: take the leg's
+    ///     { assetId, amount, sender }, // as agreed, not read from the leg
     /// );
     ///
     /// let results;
@@ -1440,6 +1440,7 @@ mod tests {
                 LegCheck {
                     asset_id: asset.asset_id,
                     amount: None,
+                    ..LegCheck::default()
                 },
                 &[],
             )
@@ -1457,6 +1458,7 @@ mod tests {
                 LegCheck {
                     asset_id: asset.asset_id,
                     amount: None,
+                    ..LegCheck::default()
                 },
                 &[],
             )
@@ -1501,6 +1503,7 @@ mod tests {
                 LegCheck {
                     asset_id: asset.asset_id,
                     amount: None,
+                    ..LegCheck::default()
                 },
             )
             .expect("receiver revert proof");

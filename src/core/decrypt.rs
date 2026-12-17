@@ -4,7 +4,8 @@
 use ark_ec::{AffineRepr as _, CurveGroup as _};
 use polymesh_dart::{
     dart_gens, AccountKeys, AccountPublicKey, AssetId, Balance, DecryptedLeg, EncryptionKeyPair,
-    Error as DartError, Leg, LegEncrypted, LegRole, LegRoleKind, PallasScalar, MAX_BALANCE,
+    EncryptionPublicKey, Error as DartError, Leg, LegEncrypted, LegRole, LegRoleKind, PallasScalar,
+    MAX_BALANCE,
 };
 
 use crate::{WasmError, WasmResult};
@@ -101,22 +102,45 @@ pub fn decrypt_as_role(
     })
 }
 
-/// Returns whether `keys` is one of the leg's asset encryption keys and the leg's amount is
-/// `amount`: whether `sk * (ct_amount - amount * G_v)` equals a key entry's ephemeral key
-/// `r_3 * pk_i`, one scalar multiplication whatever the amount.
+/// A value a leg encrypts to each of its asset's encryption keys.
+#[derive(Clone, Copy, Debug)]
+pub enum LegValue {
+    Sender(EncryptionPublicKey),
+    Receiver(EncryptionPublicKey),
+    Amount(Balance),
+}
+
+/// Returns whether `keys` is one of the leg's asset encryption keys and the leg holds `value`:
+/// whether `sk * (ct - value)`, with `ct` the value's ciphertext and an amount taken as
+/// `amount * G_v`, equals a key entry's ephemeral key for that ciphertext. It is one scalar
+/// multiplication whatever the value, with no search for the amount.
 ///
 /// # Errors
-/// `DecodeFailed` when the leg doesn't decode.
-pub fn decrypts_amount_as(
+/// `DecodeFailed` when the leg, or a key in `value`, doesn't decode.
+pub fn decrypts_as(
     leg: &LegEncrypted,
     keys: &EncryptionKeyPair,
-    amount: Balance,
+    value: LegValue,
 ) -> WasmResult<bool> {
     let leg = leg.decode().map_err(leg_decrypt_error)?;
-    let amount_point = dart_gens().leg_asset_value_gen() * PallasScalar::from(amount);
-    let eph_r3 =
-        ((leg.ct_amount().into_group() - amount_point) * keys.secret.inner().0).into_affine();
-    Ok(leg.eph_pk_enc_keys.iter().any(|eph| eph.r3 == eph_r3))
+    let party = |key: EncryptionPublicKey| key.get_affine().map_err(leg_decrypt_error);
+    let difference = match value {
+        LegValue::Sender(key) => leg.ct_s().into_group() - party(key)?,
+        LegValue::Receiver(key) => leg.ct_r().into_group() - party(key)?,
+        LegValue::Amount(amount) => {
+            leg.ct_amount().into_group()
+                - dart_gens().leg_asset_value_gen() * PallasScalar::from(amount)
+        }
+    };
+    let expected = (difference * keys.secret.inner().0).into_affine();
+    Ok(leg.eph_pk_enc_keys.iter().any(|eph| {
+        expected
+            == match value {
+                LegValue::Sender(_) => eph.r1,
+                LegValue::Receiver(_) => eph.r2,
+                LegValue::Amount(_) => eph.r3,
+            }
+    }))
 }
 
 #[cfg(test)]
@@ -309,7 +333,7 @@ mod tests {
     /// The asset's encryption key finds a leg's exact amount, revealed asset ID or hidden, and no
     /// other amount; another key finds none.
     #[test]
-    fn decrypts_amount_as_only_the_amount() {
+    fn decrypts_as_only_the_amount() {
         let mediator = fixed_keys("mediator");
         let asset = asset(&mediator);
         let (sender, receiver) = (fixed_keys("sender"), fixed_keys("receiver"));
@@ -319,13 +343,44 @@ mod tests {
                 visibility: PartyVisibility::FullVisibility,
             };
             let leg = encrypt_between(&sender, &receiver, &asset, config);
-            let decrypts =
-                |keys: &AccountKeys, amount| decrypts_amount_as(&leg, &keys.enc, amount).unwrap();
+            let decrypts = |keys: &AccountKeys, amount| {
+                decrypts_as(&leg, &keys.enc, LegValue::Amount(amount)).unwrap()
+            };
             assert!(decrypts(&mediator, 100), "{config:?}");
             for amount in [0, 99, 101, MAX_BALANCE] {
                 assert!(!decrypts(&mediator, amount), "{config:?}, {amount}");
             }
             assert!(!decrypts(&sender, 100), "{config:?}");
+        }
+    }
+
+    /// The asset's encryption key finds a leg's sender and receiver, each only on its own side,
+    /// revealed asset ID or hidden, also when the parties are hidden from each other; another key
+    /// finds neither.
+    #[test]
+    fn decrypts_as_only_the_parties() {
+        let mediator = fixed_keys("mediator");
+        let asset = asset(&mediator);
+        let (sender, receiver) = (fixed_keys("sender"), fixed_keys("receiver"));
+        for reveal_asset_id in [false, true] {
+            for visibility in [
+                PartyVisibility::FullVisibility,
+                PartyVisibility::NoVisibility,
+            ] {
+                let config = LegConfig {
+                    reveal_asset_id,
+                    visibility,
+                };
+                let leg = encrypt_between(&sender, &receiver, &asset, config);
+                let decrypts =
+                    |keys: &AccountKeys, value| decrypts_as(&leg, &keys.enc, value).unwrap();
+                let (from, to) = (sender.enc.public, receiver.enc.public);
+                assert!(decrypts(&mediator, LegValue::Sender(from)), "{config:?}");
+                assert!(decrypts(&mediator, LegValue::Receiver(to)), "{config:?}");
+                assert!(!decrypts(&mediator, LegValue::Sender(to)), "{config:?}");
+                assert!(!decrypts(&mediator, LegValue::Receiver(from)), "{config:?}");
+                assert!(!decrypts(&sender, LegValue::Sender(from)), "{config:?}");
+            }
         }
     }
 

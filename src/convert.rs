@@ -375,14 +375,22 @@ pub fn parse_leg_ref(v: &JsValue) -> WasmResult<LegRef> {
     Ok(LegRef::new(settlement_ref, leg_id))
 }
 
-/// A leg proof builder's `check` argument, a `LegCheck` `{ assetId, amount? }`: a
-/// [`PlainObject`] whose `assetId` is read as [`parse_u32`] reads one, and whose optional
-/// `amount` as [`parse_balance`] reads one.
+/// A leg proof builder's `check` argument, a `LegCheck`
+/// `{ assetId, amount?, sender?, receiver? }`: a [`PlainObject`] whose `assetId` is read as
+/// [`parse_u32`] reads one, its optional `amount` as [`parse_balance`] reads one, and its optional
+/// `sender` and `receiver` as [`parse_encryption_public_key`] reads one.
 pub fn parse_leg_check(v: &JsValue) -> WasmResult<LegCheck> {
-    let check = PlainObject::parse(v, "check", "{ assetId, amount? }")?;
+    let check = PlainObject::parse(v, "check", "{ assetId, amount?, sender?, receiver? }")?;
     let asset_id = check.required("assetId", |v| parse_u32(v, "assetId"))?;
     let amount = check.optional("amount", |v| parse_balance(v, "amount"))?;
-    Ok(LegCheck { asset_id, amount })
+    let sender = check.optional("sender", parse_encryption_public_key)?;
+    let receiver = check.optional("receiver", parse_encryption_public_key)?;
+    Ok(LegCheck {
+        asset_id,
+        amount,
+        sender,
+        receiver,
+    })
 }
 
 /// An identity as `0x` + lowercase hex.

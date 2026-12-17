@@ -409,6 +409,7 @@ mod tests {
                 LegCheck {
                     asset_id: asset.asset_id,
                     amount: None,
+                    ..LegCheck::default()
                 },
                 &[],
             )
@@ -435,6 +436,7 @@ mod tests {
                 LegCheck {
                     asset_id: asset.asset_id,
                     amount: None,
+                    ..LegCheck::default()
                 },
                 &[],
             )
